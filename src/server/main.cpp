@@ -120,6 +120,7 @@ struct Peer {
     Clock::time_point management{}, lastChat{};
     int outfit = 126;
     bool flashCapable = false, flash = false;
+    bool swimCapable = false;
     int posture = 0;
     uint32_t seatId = 0;
     uint32_t boatId = 0;
@@ -964,6 +965,13 @@ class Server {
             if (!(s >> m.vertical >> m.pitch) || m.vertical < -1 || m.vertical > 1 ||
                 !(fabs(m.pitch) <= 1.571))
                 return false;
+            // Older clients send only vertical and pitch. A held ascent
+            // cannot trigger jumps, including on the first tick at the surface.
+            s >> std::ws;
+            if (!s.eof()) {
+                if (!(s >> m.waterJump)) return false;
+                p.swimCapable = true;
+            }
             m.flying = p.flying;
             if (!p.boatId && (m.forward || m.strafe || m.vertical)) p.stand();
             p.seq = m.seq;
@@ -985,7 +993,7 @@ class Server {
                 }
                 Vec before = p.body.foot;
                 std::vector<Body*> neighbors;
-                if (world.planet.avatars && !m.flying && (m.forward || m.strafe))
+                if (world.planet.avatars && !m.flying && !p.body.swimming(world.planet) && (m.forward || m.strafe))
                     for (auto& peer : players)
                         if (&peer != &p && peer.ready && !peer.flying && !peer.sync && !peer.boatId &&
                             (peer.body.foot-before).length2()<5.) neighbors.push_back(&peer.body);
@@ -1007,7 +1015,9 @@ class Server {
                     p.stride = fmod(p.stride + (p.body.foot - before).length() * 2.73, 6.2831853);
                 p.yaw = m.yaw;
                 p.pitch = m.pitch;
-            } else if (m.vertical > 0 && !m.flying && !p.body.swimming(world.planet)) {
+            } else if (!m.flying && !p.boatId &&
+                       (p.body.swimming(world.planet) ? m.waterJump && p.body.atSurface(world.planet)
+                                                      : m.vertical > 0)) {
                 // A packet burst can exhaust movement credit. Keep the
                 // one-shot press for the next paid tick without moving early.
                 p.body.jumpBuffer = Body::bufferTicks;
@@ -1099,7 +1109,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.6.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.7.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1160,6 +1170,11 @@ public:
                                     gear += other.flash ? " 1 " : " 0 ";
                                     gear += std::to_string(other.posture);
                                     if (other.seatId) gear += " " + std::to_string(other.seatId);
+                                    // Only standing poses need a swim flag. A flying player
+                                    // or someone launching out of the water can be submerged.
+                                    if (player.swimCapable && !other.posture)
+                                        gear += (!other.boatId && !other.flying && other.body.swimming(world.planet))
+                                            ? " 1" : " 0";
                                 }
                                 player.net.sendLine("VISITOR", other.id, other.body.foot,
                                                     other.boatId ? other.body.axes.forward(0.) :

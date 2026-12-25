@@ -70,7 +70,7 @@ float noise(vec2 p){
 float smallWave(vec2 p){
     return .044*noise(p*vec2(1.41,2.85)+phase*.83)+.018*noise(p*vec2(4.,6.5)-phase*1.26);
 }
-vec3 ocean(vec3 base, vec3 ray, float d){
+vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag){
     float dy=dot(radial,ray);
     float level=altitude-swell(eye.xz);
     float disc=dy*dy-2.*level/radius;
@@ -107,8 +107,19 @@ vec3 ocean(vec3 base, vec3 ray, float d){
         surface+=vec3(.74,.82,.72)*pow(max(dot(ray,sun),0.),38.);
         surface*=.21+.79*day;
         if(t<d)base=surface;
-        vec3 extinction=exp(-distanceInWater*vec3(.215,.083,.069));
-        vec3 c=mix(deep,base*vec3(.71,1.,1.07),extinction);
+        // Project shallow caustics onto real surfaces, including moving
+        // clothes. Fade before the ripples fall below a pixel.
+        float below=max(0.,-level-d*dy);
+        float glow=day*smoothstep(.04,.56,sun.y)*(1.-smoothstep(2.,14.,below));
+        if(d<t && d<24. && glow>0.){
+            vec2 q=eye.xz+ray.xz*d+sun.xz*below*.61;
+            vec2 pulse=sin(q.yx*4.2+phase*.71)+sin(q*3.1-phase*.46);
+            float curve=sin(q.x*6.2+pulse.y)+cos(q.y*5.7+.64*pulse.x);
+            float net=exp(-18.*curve*curve);
+            base+=glow*(1.-smoothstep(5.,24.,d))*(.19+.46*net)*sqrt(max(base,vec3(0.)))*vec3(.75,.95,1.);
+        }
+        vec3 extinction=exp(-distanceInWater*vec3(.184,.081,.067));
+        vec3 c=mix(deep,base*vec3(.86,1.04,1.09),extinction);
         float shafts=noise(ray.xz*vec2(11.,2.)+eye.xz*.09+phase*.16);
         c+=vec3(.06,.19,.167)*shafts*shafts*smoothstep(-.62,.78,dy)*day;
         return c*max(.27,exp(level*.047));
@@ -173,7 +184,8 @@ vec3 ocean(vec3 base, vec3 ray, float d){
     float foam=(1.-smoothstep(.02,.41,edge))*smoothstep(.20,.54,crest);
     foam+=.38*(1.-smoothstep(.005,.093,abs(edge-.42)))*crest;
     // Narrow pilings and boats interrupt the water without a surf line.
-    foam*=mix(1.,.13,max(reflectedBank,smoothstep(16.,38.,t)));
+    float bank=smoothstep(.79,.98,surfaceTag);
+    foam*=mix(.025,1.,bank)*mix(1.,.13,max(reflectedBank,smoothstep(16.,38.,t)));
     c=mix(c,vec3(.933,.983,.941)*(.23+.77*day),clamp(foam,0.,1.)*(.17+.81*(1.-smoothstep(18.,136.,t))));
     return mix(c,sky,smoothstep(135.,2100.,t)*.68);
 }
@@ -197,8 +209,9 @@ void main(){
     vec3 path=front+scale*((uv.x*2.-1.)*aspect*rightDir+(uv.y*2.-1.)*upDir);
     float distanceToScene=depth(uv)*length(path);
     vec3 ray=normalize(path);
-    c=contacts(dx,dy,c);
-    if(radius>0. && (surface.a>.25 || altitude<0.))c=ocean(c,ray,distanceToScene);
+    float diffuseSkin=1.-smoothstep(.054,.135,abs(surface.a-.52));
+    c=mix(contacts(dx,dy,c),c,.68*diffuseSkin);
+    if(radius>0. && (surface.a>.25 || altitude<0.))c=ocean(c,ray,distanceToScene,surface.a);
     if(radius<=0.||altitude>swell(eye.xz)){
         float storm=weather.x,fog=weather.y,dust=weather.z;
         float airPath=distanceToScene;

@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.6.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.7.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.6.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.7.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -59,11 +59,11 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.6.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.6.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.7.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.7.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
-3. **Explore.** Walk with **WASD**, hold **Shift** to sprint and drag with the right mouse button to steer. In deep water, hold **Ctrl** to dive and **Space** to surface.
+3. **Explore.** Walk with **WASD**, hold **Shift** to sprint and drag with the right mouse button to steer. In deep water, hold **Ctrl** to dive and **Space** to surface. Release **Space**, swim toward a low pier and tap **Space** again to jump onto it.
 4. **Build something.** Press **E**, open **Building**, pick Wood Plank and click in the world to place it. **E** closes the inventory, **Tab** toggles building and **M** opens the map.
 
 Press **Esc** for the menu. Closing the client leaves the server running. Use **quit** in the server console to save positions and stop hosting.
@@ -106,16 +106,21 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 
 Each online player needs a distinct name. `Chris` and `chris` count as the same name while connected. Once a player leaves, the name becomes available. Use the same spelling to return to a saved position. Names accept 1–16 ASCII letters, digits, underscores or hyphens. Leave your name blank for a temporary guest session with a unique label.
 
+## Swimming and getting ashore
+
+![Swimming up toward the light](https://www.zipfx.net/images/skybox/guide/swim-rise.jpg)
+
+Leave the controls alone to tread water. Swim forward for a crawl at the surface or dive for a longer underwater pull. Other players can see the strokes too. Aim at a dock or riverbank about a metre or less above the waterline. Keep moving toward it and tap **Space** once. Holding **Space** while you rise stops you at the surface until you press again.
+
 ## Object packs
 
-Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **103 free items**. The 32 new pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
+Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **102 free items**. The 32 waterfront pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
 
 For a collection such as the Jungle Foliage Starter Pack, extract the outer ZIP first. Drop each **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Leave the individual `.skypack` files intact. In **E**, look under **Building**, **Decorations**, **Foliage** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
 
-| CRT TV and Lit Table | Jade Cluster |
-| :---: | :---: |
-| ![TV static on a glowing orange table at dusk](https://www.zipfx.net/images/skybox/guide/studio.jpg) | ![The downloadable Jade Cluster in the inventory and placed in Meadow](https://www.zipfx.net/images/skybox/guide/live-jade.jpg) |
-| Both packs come with Skybox. Place the TV on the tabletop. In Play, click the TV to turn it on or off. | [Download Jade-Cluster.skypack](https://www.zipfx.net/downloads/skybox/Jade-Cluster.skypack) or [inspect the source](https://github.com/ChrisToumanian/Skybox/tree/main/examples/jade). |
+![TV static on a glowing orange table at dusk](https://www.zipfx.net/images/skybox/guide/studio.jpg)
+
+Both packs come with Skybox. Place the TV on the tabletop. In Play, click the TV to turn it on or off.
 
 A pack is a ZIP with a different extension. **Keep `asset.json` at the archive root.** To make a new TV, copy `assets/CRT-TV.skypack`, open the copy as a ZIP, change its `id` and `name` in `asset.json`, and replace `screen.gif`. Repack the files with the `.skypack` extension. Keep the same ID to update an existing object and use a new ID for a separate inventory item.
 
@@ -124,18 +129,18 @@ A [Yucca pack](server/assets/yucca/asset.json) shows how to reuse a native plant
 <details>
 <summary>Make a pack from an OBJ model</summary>
 
-The [Jade example](https://github.com/ChrisToumanian/Skybox/tree/main/examples/jade) contains a Y-up OBJ mesh, a short interaction script and this manifest.
+The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/examples/vase) contains a Y-up OBJ mesh, a short interaction script and this manifest.
 
 ```json
 {
   "format": 1,
-  "id": "example.jade",
-  "name": "Jade Cluster",
+  "id": "example.vase",
+  "name": "Celadon Vase",
   "kind": "prop",
-  "model": "cluster.obj",
+  "model": "vase.obj",
   "icon": "icon.png",
-  "size": 0.82,
-  "color": "42AC91",
+  "size": 0.64,
+  "color": "75B6A3",
   "script": "script.py"
 }
 ```
@@ -143,7 +148,7 @@ The [Jade example](https://github.com/ChrisToumanian/Skybox/tree/main/examples/j
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.6.0\assets\Jade-Cluster.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.7.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -151,7 +156,7 @@ After the first build, run the packer from the repository.
 - Include an `icon.png` in the pack and reference it from `icon` in the manifest. Use a square PNG up to 128 × 128 and 16 KiB. The bundled icons use transparent backgrounds at 96 × 96. The Blocks manifest has six entries in `icons`, one for each material or prop. Replacing an icon updates connected inventories.
 - For **TVs**, supply a JPEG `texture` and an animated GIF `screen`. For OBJ TVs, use `usemtl screen` and UV coordinates on the screen faces. The client follows GIF frame delays and uses the screen colors to illuminate nearby surfaces. Keep animations within 256 frames and 18 million pixels across the frames.
 - An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The server still enforces reach, collisions and build permissions.
-- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A server supports 88 additional object IDs across its save history, four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
+- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A world has 120 object IDs beyond the eight reserved slots. The bundled packs use 94 of those, leaving 26 for new items in a fresh world. Removing a pack keeps its ID reserved for existing saves. A server supports four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
 - Renaming a file preserves its identity. Removing a pack hides the inventory item and leaves a placeholder for placed objects. Restoring that ID brings the visuals back. Keep `worlds/<world name>/data/asset-ids.json` with your saves.
 
 </details>
@@ -162,7 +167,7 @@ After the first build, run the packer from the repository.
 | --- | --- |
 | WASD / Shift | Walk / sprint |
 | Left drag / right drag | Orbit in third-person play / turn and steer |
-| Space / Ctrl | Jump on land. Swim up / dive. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
+| Space / Ctrl | Jump on land. Hold to swim up / dive. At the surface, tap Space to jump onto a low ledge. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
 | V | Show or hide nearby players and their names |
 | Middle button in play | Tap to toggle auto-run. Hold to walk and drag to steer. |
 | Wheel in play | Zoom between first person and third person |
@@ -174,7 +179,7 @@ After the first build, run the packer from the repository.
 | Tab | Switch between Play and Build |
 | 1–9, 0 in Play | Use actions 1 through 10 |
 | F | Use the equipped flashlight |
-| 1 while building | Place the selected item |
+| 1 while building | Select the placement tool for the current item |
 | 2–6 while building | Select, Move, Rotate, Paint, Stretch |
 | Left click in Building | Place the selected item or pick an existing object with a control |
 | Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
@@ -392,7 +397,7 @@ worlds/
 
 Stop both applications and keep a backup before upgrading. Extract the new build into a fresh folder.
 
-- From 0.5.0, update the server and all clients together. Keep your own world folders, settings, profiles and custom packs. If you already have a world called Venice, keep it separate from the example. Never merge the two data folders.
+- From 0.6.0 or 0.5.0, update the server and all clients together. Use the new bundled packs to get the revised models. Keep your own world folders, settings, profiles and custom packs. If you already have a world called Venice, keep it separate from the example. Never merge the two data folders.
 - From 0.4.0, update both the client and server. Copy your settings, profiles, `worlds` and custom packs to the new folder. Keep the new `CRT-TV.skypack` for the static screen and the 44 included foliage packs in `assets` to make them available in the backpack.
 - From 0.3.0, copy `world.yaml`, `admins.yaml`, `world/data`, profiles and custom assets. Merge any edits to the old standalone `blocks.yaml` into the file inside `assets/Blocks.skypack`.
 - From 0.2.6 or 0.2.7, use `Server/world/data` and `Client/world/profile.txt` as the source. For earlier versions use `Server/data` and `Client/profile.txt`. Copy the world and admin settings from the server folder.
@@ -410,16 +415,17 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.6.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.7.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py` to author the additional meshes and icons. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.6.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. These optional checks use temporary local servers and hidden OpenGL windows.
+The build packs `server/assets` and runs `tools/venice.py` to author the additional meshes and icons. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.7.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.6.0"
+$package = ".\dist\Skybox-0.7.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package
 & $python tests\canoe.py $package
+& $python tests\water.py $package
 & $python tests\venice.py $package
 & $python tests\foliage.py $package
 & $python tests\world_admin.py $package
@@ -429,7 +435,7 @@ $python = ".\build\python\python.exe"
 & $python tests\gallery.py $package
 ```
 
-The integration test exercises player movement, inventory, building, multiplayer, shared saves and live pack downloads. The remaining tests check object updates, concurrent profiles, ten moving clients and a fixed set of screenshots. The traffic test measures the simulation separately from visual downloads.
+The water test swims away from the sample pier, dives, resurfaces and jumps back onto the dock. The integration test exercises player movement, inventory, building, multiplayer, shared saves and live pack downloads. The remaining tests check object updates, concurrent profiles, ten moving clients and a fixed set of screenshots. The traffic test measures the simulation separately from visual downloads.
 
 ## Source layout
 

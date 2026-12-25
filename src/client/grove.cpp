@@ -39,13 +39,20 @@ void limb(Mesh& m, Vec tint, Vec a, Vec b, Vec c, Vec end, double radius, double
         Vec side = unit(cross(axis, across));
         across = cross(side, axis);
         double r = mix(radius, tip, t) * (1. + .33 * s * s * s * s);
+        double taper=(radius-tip+1.32*radius*s*s*s)/std::max(.001,length);
         for (int k = 0; k <= sides; k++) {
             double u = double(k) / sides;
             double phi = tau * u;
             Vec n = across * cos(phi) + side * sin(phi);
-            double ridge = 1. + .105 * cos(5 * phi + t * 1.02);
-            auto col = paint(bark, tint * ((.78 + .21 * t) * (.95 + .05 * cos(4 * phi))));
-            m.vertices.push_back({point + n * (r * ridge), n, col, {u, t * length, 0.}});
+            // Fluting fades into the leader. Follow the slope of the
+            // growing trunk instead of lighting it as a cylinder.
+            double ribs=5.*phi+t*1.02, ridge=cos(ribs);
+            double depth=(bark==PalmTrunk?.033:.084)*(.46+.54*s);
+            Vec slope=n+axis*taper;
+            if(sides>=10) slope=slope+cross(axis,n)*(depth*3.2*sin(ribs));
+            double shade=(.72+.28*t)*(.95+.045*cos(4.*phi)+.066*ridge);
+            auto col=paint(bark,tint*shade+Vec{.016,.019,.036}*(1.-t));
+            m.vertices.push_back({point+n*(r*(1.+depth*ridge)),unit(slope),col,{u,t*length,0.}});
             if (k && j) {
                 auto i = first + j * (sides + 1) + k;
                 connect(m, i - sides - 2, i - sides - 1, i - 1, i);
@@ -61,31 +68,38 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
     double spin = shape.roll() * tau;
     Vec major = radial(spin), minor = cross(up, major);
     double h = aspect * shape.range(.77, 1.12);
-    double core = .706 + .27 * smooth(34., 93., dist);
-    int rings = dist < 32 ? 5 : dist < 64 ? 4 : 3;
-    int sides = dist < 32 ? 9 : dist < 64 ? 7 : 5;
+    double core = .642 + .334 * smooth(28., 93., dist);
+    // Share the poles. Three six-vertex belts take the same memory as
+    // the old pentagonal far crown and avoid all its collapsed triangles.
+    int rings = dist < 15 ? 6 : dist < 64 ? 5 : 4;
+    int sides = dist < 15 ? 11 : dist < 32 ? 9 : dist < 64 ? 8 : 6;
     double skew = shape.range(-.22, .22);
     auto start = uint32_t(m.vertices.size());
-    for (int j = 0; j <= rings; ++j) {
+    m.vertices.push_back({center-up*(h*r*core),up*(-1.),paint(Crown,tint*.51),{0.,spin,.019}});
+    m.vertices.push_back({center+up*(h*r*core),up,paint(Crown,tint),{1.,spin,.048}});
+    for (int j = 1; j < rings; ++j) {
         double v = double(j) / rings, phi = (v - .5) * tau * .5;
         double breadth = cos(phi) * (.94 + .12 * sin(tau * v));
         for (int k = 0; k < sides; k++) {
-            double a = tau * k / sides;
-            double edge = 1. + .166 * sin(3 * a + spin) + .105 * cos(5 * a + 1.9 * v);
+            double a = tau * (k+.41*(j%2)) / sides;
+            double irregular=.166*sin(3*a+spin)+.105*cos(5*a+1.9*v);
+            double edge=1.+irregular*(sides<=6?.58:1.);
             double dy = .086 * cos(2 * a + spin) * breadth;
             Vec n = major * cos(a) + minor * sin(a);
             Vec p = (major * (cos(a) * 1.09) + minor * (sin(a) * .86)) * (breadth * edge);
             p = p + up * ((sin(phi) + dy) * h + skew * p.x);
             Vec normal = unit(n * (cos(phi) * .82) + up * (sin(phi) * .95 + .45));
-            double gradient = .66 + .43 * v + .06 * cos(3 * a + spin);
+            double gradient = .505 + .49 * v + .059 * cos(3 * a + spin);
             double bend = .019 + .029 * v;
             m.vertices.push_back(
-                {center + p * (r * core), normal, paint(Crown, tint * gradient), {v, spin, bend}});
-            if (j) {
-                auto lo = start + (j - 1) * sides;
-                int next = (k + 1) % sides;
-                connect(m, lo + k, lo + next, lo + sides + k, lo + sides + next);
-            }
+                {center + p * (r * core), normal, paint(Crown, tint * gradient+Vec{.013,.014,.038}*(1.-v)),
+                 {v, spin, bend}});
+            auto row=start+2+(j-1)*sides;
+            auto a0=row+k,a1=row+(k+1)%sides;
+            if(j==1) m.indices.insert(m.indices.end(),{start,a1,a0});
+            else if(j%2) connect(m,a0-sides,a1-sides,a0,a1);
+            else connect(m,a0,a0-sides,a1,a1-sides);
+            if(j==rings-1) m.indices.insert(m.indices.end(),{a0,a1,start+1});
         }
     }
     if (dist > 89)
@@ -93,7 +107,10 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
     int count = dist < 31 ? 49 : dist < 51 ? 26 : dist < 73 ? 13 : 6;
     for (int j = 0; j < count; j++) {
         double a = j * spiral + spin;
-        double phi = shape.range(-1.16, 1.32);
+        // A second irrational step distributes the sprays from pole to
+        // pole even when a shorter prefix is used for a distant crown.
+        double band=fmod(.41421356237*j+spin/tau,1.);
+        double phi=asin(mix(-.935,.968,band)+shape.range(-.03,.03));
         Vec d = major * cos(a) + minor * sin(a);
         Vec n = unit(d * cos(phi) + up * sin(phi));
         double edge = 1. + .166 * sin(3 * a + spin) + .105 * cos(5 * a + 1.9 * (phi / 3.142 + .5));
@@ -104,21 +121,30 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
         Vec across = azimuth * cos(twist) + cross(n, azimuth) * sin(twist);
         Vec out = unit(n * shape.range(.33, .84) + cross(across, n) + up * .21);
         Vec normal = unit(n + up * .54);
-        double size = r * shape.range(.64, 1.028);
+        double size=r*shape.range(.658,1.049)*std::max(1.,.86+.19*h);
         Vec root = center + point * (.966 * r) - out * (size * .375) - n * (r * .071);
-        double shade = shape.range(.86, 1.15) * (.955 + .12 * sin(phi));
+        double shade = shape.range(.83, 1.12) * (.95 + .155 * sin(phi));
+        // Droop alternate sprays over the crown. Tip light is warmer
+        // than the underside and reads as layered groups of leaves.
+        int rows=dist<18. && j%2==0 ? 2:1;
         auto base = uint32_t(m.vertices.size());
-        for (int t = 0; t < 2; t++) {
-            Vec pigment = paint(Spray, tint * (shade * (.8 + .24 * t)));
+        for (int row=0;row<=rows;row++) {
+            double t=double(row)/rows, bow=4.*t*(1.-t);
+            Vec glow=Vec{.051,.023,.01}*t+Vec{.007,.012,.047}*(1.-t);
+            Vec pigment = paint(Spray, tint * (shade * (.708 + .358 * t))+glow);
             for (int s : {-1, 1}) {
-                Vec p = root + (out * t + across * (.50 * s)) * size;
+                double bank=.136*s*t*cos(a*3.);
+                Vec p=root+(out*t+across*((.436+.093*t)*s)+normal*(.116*bow+bank))*size;
                 m.vertices.push_back({p,
-                                      unit(normal + across * (.27 * s)),
+                                      unit(normal + across * (.36 * s)+out*(.56*t-.29)),
                                       pigment,
-                                      {s * .5 + .5, double(t), .023 + .041 * t}});
+                                      {s * .5 + .5, t, .023 + .041 * t}});
+            }
+            if(row) {
+                connect(m,base,base+1,base+2,base+3);
+                base+=2;
             }
         }
-        connect(m, base, base + 1, base + 2, base + 3);
     }
 }
 // The oldest blades hang below the living crown in a dry skirt. The
@@ -127,7 +153,7 @@ void fan(Mesh& m, Vec center, Vec axis, double size, uint32_t key, double distan
     Dice rng{key};
     Vec e = unit(cross(axis, {0, 0, 1})), f = cross(axis, e);
     int count = distance < 22 ? 104 : distance < 47 ? 52 : 22;
-    int rows = distance < 22 ? 3 : 2;
+    int rows = distance < 11 ? 4 : distance < 22 ? 3 : 2;
     Vec green = Vec{.416, .49, .176} * rng.range(.84, 1.17);
     for (int i = 0; i < count; i++) {
         double t = (i + rng.roll() * .78) / count;
@@ -142,14 +168,15 @@ void fan(Mesh& m, Vec center, Vec axis, double size, uint32_t key, double distan
             (t < .266 ? Vec{.548, .348, .175} : green + Vec{.218, .181, .023} * t) * rng.range(.77, 1.17);
         for (int j = 0; j <= rows; j++) {
             double u = double(j) / rows;
-            Vec point = base + leaf * (length * u) + axis * ((t < .31 ? .23 : .076) * size * 4. * u * (1. - u));
+            double arch=t<.31 ? .23 : .076;
+            Vec point=base+leaf*(length*u)+(axis*arch+side*(.041*sin(a)))*(size*4.*u*(1.-u));
             Vec normal = unit(axis * cos(elevation) - out * sin(elevation) + axis * (.36 * u));
             for (int sign : {-1, 1}) {
-                Vec p = point + side * (width * sign * (1. - u * u * u));
+                Vec p = point + side * (width * sign * (1. - u * u));
                 m.vertices.push_back({p,
                                       unit(normal + side * (.52 * sign)),
-                                      paint(Blade, tone * (.53 + .54 * u)),
-                                      {.5 + sign * .41, u, .039 * length * u}});
+                                      paint(Blade,tone*(.49+.61*u+.06*sign)),
+                                      {.5 + sign * .48, u, .039 * length * u}});
             }
             if (j) {
                 auto k = uint32_t(m.vertices.size()) - 4;
@@ -188,7 +215,7 @@ void joshua(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
     Vec fork = base + (up * rng.range(.34, .56) + lean * .073) * h;
     bool close = dist < 34.;
     limb(m, bark, base - up * (h * .11), base + up * (h * .12), fork - (lean * .081 + up * .13) * h, fork,
-         h * .052, h * .037, close ? 10 : 6, close ? 6 : 3, JoshuaBark);
+         h * .052, h * .037, close ? 14 : 6, close ? 9 : 3, JoshuaBark);
     int arms = 3 + int(rng.roll() * 3);
     for (int i = 0; i < arms; i++) {
         Vec d = radial(angle + i * spiral);
@@ -229,7 +256,7 @@ void broadleaf(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm
     double radius = h * (pale ? .015 : tropical ? .032 : .035);
     bool near = dist < 39;
     limb(m, trunk, base - up * (.17 * h), crook - up * (.19 * h), crook + up * (.067 * h), fork,
-         1.27 * radius, radius * .68, near ? 11 : 6, near ? 7 : 4, bark);
+         1.27 * radius, radius * .68, near ? 16 : 6, near ? 9 : 4, bark);
     Vec leaderStart = fork - up * (radius * .5), leaderBend = fork + up * (h * .113) - turn * (.09 * h),
         leaderTip = lead - up * (.135 * h);
     limb(m, trunk, leaderStart, leaderBend, leaderTip, lead, radius * .66, .008, near ? 7 : 4,
@@ -249,7 +276,7 @@ void broadleaf(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm
     if (pale)
         green = {.552, .681, .152};
     double hue = std::clamp(autumn + rng.range(-.17, .17), 0., 1.);
-    Vec gold = {.996, .665, .071}, ember = {.936, .201, .066};
+    Vec gold = {.925, .594, .098}, ember = {.848, .205, .079};
     Vec tint = green + (gold - green) * smooth(.18, .60, hue) + (ember - gold) * smooth(.61, .99, hue);
     tint = tint * rng.range(.86, 1.06);
     int count = pale ? 10 : 9;
@@ -306,10 +333,10 @@ void spreading(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm
     bool close = dist < 39;
     limb(m, trunk, base - up * (.14 * h), base + up * (.19 * h) - wind * (.043 * h),
          fork - up * (.079 * h) + drift * (.097 * h), fork, 1.21 * radius, .79 * radius,
-         close ? 10 : 5, close ? 7 : 4, Bark);
+         close ? 14 : 5, close ? 9 : 4, Bark);
     Vec tint = scrub ? Vec{.372, .452, .179} : thorn ? Vec{.491, .559, .196}
                  : maple ? Vec{.811, .178, .071} : Vec{.344, .526, .143};
-    Vec autumn = maple ? Vec{.994, .492, .071} : Vec{.911, .735, .124};
+    Vec autumn = maple ? Vec{.954, .433, .087} : Vec{.844, .626, .145};
     if (!dry)
         tint = tint + (autumn - tint) * smooth(-.29, .52, season + rng.range(-.19, .16));
     int count = scrub ? 5 : thorn ? 6 : 7;
@@ -344,7 +371,7 @@ void spreading(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm
 void birch(Mesh& m, Vec base, double h, uint32_t seed, double dist, double season) {
     Dice rng{seed};
     double angle = tau * rng.roll();
-    Vec white{.928, .895, .818}, gold{.968, .723, .105}, lime{.524, .664, .166};
+    Vec white{.928, .895, .818}, gold{.871, .647, .149}, lime{.49, .621, .187};
     Vec green = lime + (gold - lime) * smooth(-.18, .47, season + rng.range(-.13, .11));
     bool close = dist < 42.;
     for (int stem = 0; stem < 2; ++stem) {
@@ -394,7 +421,7 @@ void compactFir(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
     Vec tip = base + axis * h;
     limb(m, bark, base - up * (.12 * h), base + axis * (.31 * h), base + axis * (.64 * h),
          tip, .017 * h, .0013 * h, close ? 6 : 4, close ? 3 : 1, Bark);
-    int levels = young ? 6 : 9;
+    int levels = young ? (close?8:6) : 9;
     for (int i = 0; i < levels; ++i) {
         double f = (i + .19) / levels;
         Vec root = base + axis * (h * mix(bare, 1., f));
@@ -405,11 +432,18 @@ void compactFir(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
             Vec side = cross(up, out);
             double reach = width * pow(1.-f,.69) * mix(.85,1.14,roll());
             Vec end = root + (out + up * (.51 * f - droop + .31 * roll() - .13)) * reach;
-            Vec arc = up * (-.09 * reach);
-            leaf(m, Spruce, tint, root, end, (side + up * .29) * (reach * (close ? .37 : .586)),
-                 arc, .039, close ? 2 : 1);
+            Vec arc=up*(-.09*reach);
+            Vec joint=root+up*(.031*h*sin(i*2.13+j*4.73));
+            leaf(m,Spruce,tint,joint,end,(side+up*.29)*(reach*(close?.394:.586)),
+                 arc,.039,close?2:1,dist<10.?.043*reach:0.);
             if (close || j % 2 == 0)
-                leaf(m, Fir, tint * .89, root, end, (up - side * .32) * (.35 * reach), arc, .034);
+                leaf(m,Fir,tint*.89,joint,end,(up-side*.32)*(.35*reach),arc,.034);
+            if (close && i<levels-1) {
+                Vec p=joint+(end-joint)*.49+arc;
+                Vec twig=out*.21+side*(j%2?.33:-.33)+up*(.23*f-.19);
+                leaf(m,Fir,tint*1.086,p,p+twig*reach,(side+up*.61)*(.164*reach),
+                     arc*.21,.04,1,0.,.01);
+            }
         }
     }
     for (int i = 0; i < 2; ++i)
@@ -480,7 +514,7 @@ void needleTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeFor
                 Vec lower = end + out * (.056 * h) - up * (.017 * h);
                 double breadth = (.059 * h + .208 * reach);
                 leaf(m, Spruce, tint * .78, medium ? joint : start, lower, side * breadth,
-                     arc * .31, .04, close ? 2 : 1);
+                     arc * .31, .04, close ? 2 : 1, dist<12.?.083*breadth:0.);
                 leaf(m, Fir, tint * .81, medium ? joint : start, lower, up * (.58 * breadth),
                      arc * .31, .04, close ? 2 : 1);
                 for (int k = 0; k < (close ? 9 : medium ? 6 : 3); ++k) {
@@ -493,7 +527,8 @@ void needleTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeFor
                 continue;
             }
             double width = reach * (medium ? .381 : .504);
-            leaf(m, cedar ? Spruce : Fir, tint, start, end, side * width, arc, .048, medium ? 3 : 1);
+            leaf(m, cedar ? Spruce : Fir, tint, start, end, side * width, arc, .048, medium ? 3 : 1,
+                 dist<12.?.118*width:0.);
             leaf(m, Fir, tint * .844, start, end, unit(up + side * .42) * (.7 * width),
                  arc, .05, close ? 3 : 1);
             if (medium) {
@@ -539,9 +574,9 @@ void fanPalm(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
             Vec along = d * cos(spread) + side * sin(spread);
             Vec across = side * cos(spread) - d * sin(spread);
             double size = h * frond.range(.12, .15) * (1. - .184 * spread * spread);
-            Vec end = tip + along * size - up * (.019 * h);
-            leaf(m, Blade, green * (j % 2 ? .93 : 1.03), tip, end, across * (size * 1.13 / blades),
-                 up * (.018 * h), .057, close ? 4 : 2);
+            Vec end=tip+along*size-up*(h*(.018+.006*cos(6.37*i+2.12*j)));
+            leaf(m,Blade,green*(j%2?.92:1.04),tip,end,across*(size*1.29/blades),
+                 up*(.018*h),.057,close?5:2,dist<11.?.28*size/blades:0.);
         }
     }
 }
@@ -578,7 +613,8 @@ void pandanus(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
             Vec green = (t < .151 ? Vec{.639,.364,.172} : Vec{.172,.416,.157} +
                          Vec{.239,.194,.021} * t) * blades.range(.87,1.19);
             leaf(m, Blade, green, hub, end, cross(up, out) * (h * (close ? .024 : .043)),
-                 up * (h * (.132 - .089 * t)), .051, close ? 5 : 2, close ? .005 * h : 0.);
+                 up * (h * (.132 - .089 * t)), .051, dist<11. ? 7 : close ? 5 : 2,
+                 close ? .007 * h : 0.);
         }
     }
 }

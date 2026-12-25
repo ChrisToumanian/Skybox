@@ -319,6 +319,10 @@ vec3 weatheredTimber(vec2 p,float part,inout vec3 n) {
     vec3 along=dFdy(pos)*dFdx(p.x)-dFdx(pos)*dFdy(p.x);
     along*=inversesqrt(max(dot(along,along),1.e-16));
     n=normalize(n+along*detail*(streak*.22+pores*.16+rings*.064));
+    // Sun-bleached ridges and narrow, dark checks in sawn timber.
+    float pale=smoothstep(.49,.81,age+.16*grain);
+    wood=mix(wood,vec3(.695,.593,.467),.21*pale);
+    n=reliefNormal(n,detail*(.00075*streak-.0019*mark-.00057*whorl));
     return wood*(part>.5?.84:1.);
 }
 void shadeScene(){
@@ -575,8 +579,8 @@ void shadeScene(){
                     }
                 } else if(part==40 || part==21) {
                     float weave=noise(st*vec2(21.,135.))+noise(st*vec2(152.,16.))-1.;
-                    albedo*=1.+.092*detail*weave;
-                    relief=weave*.0006*detail;
+                    albedo*=1.+.039*detail*weave;
+                    relief=weave*.00015*detail;
                 } else if(part==14){
                     vec2 courses=st*vec2(6.3,3.6);
                     float ribs=.5+.5*cos(courses.x*6.2832);
@@ -593,6 +597,8 @@ void shadeScene(){
             }else albedo=mat.x<5. ? weatheredTimber(uv.xy,mat.y,n) : vec3(fract(mat.x),mat.yz);
             if(mat.x>=6.&&mat.x<7.){
                 float brushed=noise(uv.xy*vec2(76.,380.));
+                float tarnish=layer(uv.xy*vec2(19.,8.));
+                albedo=mix(albedo,vec3(.142,.271,.253),.22*smoothstep(.57,.81,tarnish));
                 float patina=layer(uv.xy*vec2(15.,23.));
                 albedo*=.895+.12*brushed+.105*patina;
                 if(uv.y>.18&&uv.y<.455){
@@ -617,10 +623,13 @@ void shadeScene(){
                     albedo=vec3(.95,.47,.23);
                 }else if(mat.y>.5 && mat.y<1.5){
                     vec3 picture=texture(screenFrames,vec3(uv.xy,float(screenFrame))).rgb;
+                    float tube=dot(uv.xy-.5,uv.xy-.5);
+                    picture*=1.04-.47*tube;
                     float scan=.5+.5*cos(uv.y*6.28318*168.);
                     picture*=1.-.055*scan*(1.-smoothstep(.002,.006,fwidth(uv.y)));
                     float rim=pow(1.-abs(dot(ray,n)),3.);
-                    vec3 glass=vec3(.12,.18,.25)*(.12+rim+.27*smoothstep(.36,.79,reflect(ray,n).y));
+                    float glancing=exp(-45.*abs(uv.y-.71-.15*uv.x));
+                    vec3 glass=.085*glancing*vec3(.61,.72,.82)*climate.x+vec3(.12,.18,.25)*(.12+rim+.27*smoothstep(.36,.79,reflect(ray,n).y));
                     color=vec4(mix(vec3(.014,.018,.022),picture*1.07,mat.z)+glass,1.);
                     return;
                 }else{
@@ -630,6 +639,9 @@ void shadeScene(){
                     if(casing){
                         float grainLine=smoothstep(.01,.24,pigment.r-pigment.b);
                         vec3 oak=vec3(.35,.17,.083)+pigment*vec3(1.18,1.08,.9);
+                        vec2 fiber=uv.xy*vec2(23.,206.);
+                        float grain=layer(fiber+.65*noise(uv.xy*12.))-.5;
+                        oak*=1.+.132*grain*(1.-smoothstep(.24,1.1,fwidth(fiber.y)));
                         albedo=mix(vec3(.105,.10,.118)+pigment*.81,oak,grainLine);
                     }else if(dial){
                         albedo=vec3(.28,.234,.187)+pigment*vec3(.88,.8,.68);
@@ -677,22 +689,35 @@ void shadeScene(){
                     albedo*=.57;
                 albedo*=1.-.19*(1.-smoothstep(.0,.017,abs(y-.424)));
                 albedo*=.87+.13*smoothstep(-.486,-.36,y);
-                n=normalize(n+vec3(0.,.022*turn*detail,0.));
+                n=reliefNormal(n,.00079*detail*(turn*.17+trim+.42*scallop));
+                albedo+=vec3(.072,.048,.012)*trim*smoothstep(.21,.72,dot(reflect(ray,n),sun));
             }
             if(dot(n,ray)>0.)n=-n;
-        }else if(mat.y<1.5)albedo=concrete(d);
-        else if(mat.y<3.5){
+        }else if(mat.y<1.5){
+            albedo=concrete(d);
+            float cement=layer(uv.xy*mat.z*vec2(7.,29.));
+            float pits=smoothstep(.72,.915,noise(uv.xy*mat.z*39.));
+            albedo*=.949+.102*cement;
+            n=reliefNormal(n,(.0006*cement-.0012*pits)*(1.-smoothstep(2.,11.,d)));
+        }else if(mat.y<3.5){
             vec2 p=uv.xy*mat.z;
             float vein=layer(p*vec2(1.1,9.)+layer(p*3.));
             albedo=mix(vec3(.712,.559,.407),vec3(.992,.919,.778),vein);
-            albedo-=.18*smoothstep(.75,.917,noise(p*vec2(71.,145.)));
+            float voids=smoothstep(.75,.917,noise(p*vec2(71.,145.)));
+            float beds=smoothstep(.29,.68,layer(p*vec2(1.5,11.)+vein));
+            albedo-=.15*voids+.087*beds;
+            n=reliefNormal(n,(.0011*vein-.00076*voids-.0013*beds)*(1.-smoothstep(2.,9.,d)));
             if(mat.y>2.5)albedo*=vec3(.68,.715,.737);
         }else if(mat.y>11.5){
-            albedo=architecture(uv,mat.y);
+            float carved;
+            albedo=architecture(uv,mat.y,carved);
+            n=reliefNormal(n,carved);
         }else if(mat.y>9.5){
             vec2 tile=(uv.xy+.9999)*2.;
             vec2 seam=abs(fract(tile+.5)-.5);
             float border=smoothstep(.011,.026+fwidth(tile.x),min(seam.x,seam.y));
+            float glaze=layer(tile*2.7);
+            n=reliefNormal(n,.0036*border+.00074*glaze);
             float glint=pow(max(0.,dot(reflect(ray,n),sun)),22.);
             vec3 tint=mat.y<10.5?tileColor:vec3(.18,.47,.495);
             tint*=.93+.07*noise(floor(tile)*9.7);
@@ -712,13 +737,16 @@ void shadeScene(){
             float join=1.-smoothstep(.006,.034+fwidth(st.x),joint);
             vec3 stain=coating.a>0.?coating.rgb:vec3(.689,.434,.249);
             albedo=stain*(.7+.51*grainLine+.115*seed+ring-.16*exp(-9.*knot))*(1.-.51*join);
+            n=reliefNormal(n,(.00076*grainLine-.0024*join+.00032*ring)*(1.-smoothstep(3.,15.,d)));
             if(mat.y>4.5&&coating.a==0.)albedo*=vec3(.51,.474,.419);
         }
     }
 
     if(coating.a>0.&&!(mat.x>2.5&&mat.x<3.5&&mat.y>3.5&&mat.y<5.5))albedo=mix(albedo,coating.rgb*(.44+.83*dot(albedo,vec3(.28,.56,.16))),.91);
     float nl=dot(n,sun);
-    float light=visibility(mat.x<.5 ? face : n);
+    // Use geometric receiver normals on carved, painted and upholstered
+    // surfaces. Fine grain in the shading normal must not shift the shadow.
+    float light=visibility(mat.x<.5 || (mat.x>4.5 && mat.x<4.7) ? face : n);
     bool traveler=mat.x>=5. && mat.x<6.;
     if(thirdPerson!=0 && sun.y>.01){
         vec3 q=pos-localFoot-vec3(0.,.94,0.);
@@ -814,10 +842,27 @@ void shadeScene(){
             // A bright reflector remains visible to its holder's companions.
             emission=vec3(1.6,1.52,1.31)*smoothstep(.38,.82,albedo.x);
         }else if(uv.z>6.5){
-            float lens=pow(glint,125.)*light;
-            float closeEye=1.-smoothstep(1.1,3.9,d);
-            rgb*=.65+.35*closeEye;
-            finish+=closeEye*(albedo*.126+vec3(.65,.79,1.)*(.015+.18*lens+.02*shade));
+            // Eye space in iris radii. Lid shadows and the tear duct travel
+            // with the mesh, while both irises can turn together underneath.
+            float r=length(p);
+            float aa=clamp(.57*fwidth(r),.018,.52);
+            float nearEye=1.-smoothstep(1.8,6.,d);
+            float angle=atan(p.y,p.x+.0001);
+            float striae=.058*sin(29.*angle+r*5.)+.047*sin(47.*angle-r*4.);
+            vec3 iris=mix(vec3(.711,.461,.242),vec3(.252,.501,.426),
+                          smoothstep(.38,.91,r+nearEye*striae));
+            iris*=.47+.72*smoothstep(-.46,.78,-p.y)+striae*nearEye;
+            iris=mix(iris,vec3(.112,.118,.092),smoothstep(.76-aa,.95+aa,r));
+            iris=mix(vec3(.058,.045,.049),iris,smoothstep(.43-aa,.48+aa,r));
+            vec3 filterColor=mix(iris,vec3(1.),smoothstep(.99-aa,.99+aa,r));
+            vec2 skyPoint=p-vec2(-.295,.29);
+            float spot=exp(-dot(skyPoint,skyPoint)*37.);
+            vec2 lowerPoint=p-vec2(.415,-.43);
+            spot+=.32*exp(-dot(lowerPoint,lowerPoint)*88.);
+            float lens=pow(glint,128.)*light;
+            rgb*=filterColor*(.71+.29*nearEye);
+            finish=filterColor*(finish+.12*albedo*nearEye)+nearEye*
+                   vec3(.86,.94,1.)*(.853*spot+.15*lens+.023*shade);
         }else if(uv.z>5.5){
             float sky=reflect(ray,n).y;
             float polish=smoothstep(.26,.77,sky);
@@ -826,24 +871,37 @@ void shadeScene(){
                     +tint*(shine+.36*pow(glint,10.)*light+.22*edge);
         }else if(uv.z>4.5){
             // A band of diffuse sheen across each lock, perpendicular to
-            // the strand. Direction comes from the root-to-tip coordinates.
+            // the strand. Project the root-to-tip derivative onto the
+            // smooth tangent plane to blend the highlights between rings.
             vec3 tangent=dFdy(pos)*dFdx(p.x)-dFdx(pos)*dFdy(p.x);
+            tangent-=n*dot(n,tangent);
             tangent*=inversesqrt(max(1.e-18,dot(tangent,tangent)));
             float fibers=noise(p*vec2(316.,12.))-.5;
             float parallel=dot(tangent,halfDir);
-            float silk=exp(-9.*parallel*parallel);
+            float silk=exp(-6.7*parallel*parallel);
             float bend=dot(tangent,-ray);
-            float gloss=exp(-10.*bend*bend);
-            rgb*=.975+detail*(.25*fibers+.14*(noise(p*vec2(84.,7.))-.5));
-            finish+=tint*((.094+.125*detail*fibers)*silk*lit+.196*edge);
-            finish+=vec3(.98,.649,.49)*(.048+.04*fibers)*gloss*(.3+.7*shade);
+            float gloss=exp(-7.1*bend*bend);
+            rgb*=.976+detail*(.26*fibers+.18*(noise(p*vec2(84.,7.))-.5));
+            finish+=tint*((.082+.121*detail*fibers)*silk*lit+.128*edge);
+            finish+=vec3(.98,.649,.49)*(.038+.042*fibers)*gloss*(.3+.7*shade);
         }else if(uv.z>3.5){
             // Soft sky fill on skin below a hat and warm transmitted light
             // at the terminator. Retain contrast on the dark brows and lids.
             float skin=smoothstep(.25,.66,albedo.r);
-            float scatter=smoothstep(-.64,.28,nl)*(1.-smoothstep(.18,.8,nl));
-            finish+=skin*(vec3(.216,.174,.146)*albedo*(1.-lit)+.039*tint*pow(glint,23.)*light+
-                    vec3(.064,.042,.03)*scatter*light+.051*tint*edge);
+            // Approximate diffusion with a wide, warm red lobe and
+            // sharper cool light. The sky return follows the head, keeping
+            // the features legible under the brim and under overhangs.
+            float frontFill=clamp(-dot(n,ray),0.,1.);
+            vec3 softKey=smoothstep(vec3(-.72,-.51,-.38),vec3(1.28,1.17,1.09),vec3(nl));
+            vec3 fill=mix(vec3(.49,.35,.343),vec3(.586,.646,.716),shade);
+            vec3 bounce=fill*(1.-.27*cover)+vec3(.114,.061,.043)*(1.-shade);
+            vec3 skinLight=albedo*(bounce+(.13+.87*light)*softKey*tint*.618);
+            skinLight+=vec3(.028,.031,.049)*shade+.034*frontFill*albedo;
+            vec3 hot=max(skinLight-.714,vec3(0.));
+            skinLight+=hot/(1.+2.9*hot)-hot;
+            rgb=mix(rgb,skinLight,.91*skin*climate.x);
+            finish+=skin*(tint*(.023*pow(glint,47.)+.019*pow(glint,12.))*light+
+                    vec3(.054,.021,.013)*softKey.r*(1.-softKey.b)*light+.052*tint*edge);
         }else if(uv.z>.5){
             float wear=layer(p*vec2(58.,39.))-.5;
             float fiber=noise(p*183.)-.5;
@@ -902,7 +960,8 @@ void shadeScene(){
             +vec3(.047,.088,.054)*(height*.65+facing*.35)
             +vec3(.065,.144,.085)*inside-vec3(.058,.097,.045)*rim;
         if(coating.a>.5) apricot=mix(apricot,coating.rgb*.86+vec3(.12),.82);
-        rgb=apricot*(1.-.17*climate.x)+rgb*(.045+.18*climate.x);
+        vec3 sheen=vec3(1.,.86,.69)*pow(max(0.,dot(reflect(ray,n),sun)),19.)*light;
+        rgb=apricot*(1.-.17*climate.x)+rgb*(.045+.18*climate.x)+.079*climate.x*sheen;
     }
     if(d<20.){
         for(int i=0;i<lampCount;++i){
@@ -1005,7 +1064,10 @@ void shadeScene(){
     // Mark the opaque hull in the spare scene alpha channel. The ocean
     // composite must not flood the canoe's floor through its gunwales.
     bool hull=mat.x>4.5 && mat.x<4.7 && mat.z>.5;
-    color=vec4(rgb,hull ? 0. : 1.);
+    // Keep actor silhouettes separate from the shoreline foam. Skin
+    // receives less screen-space occlusion than hard surfaces.
+    bool complexion=traveler && uv.z>3.5 && uv.z<4.5;
+    color=vec4(rgb,hull ? 0. : complexion ? .52 : traveler ? .72 : 1.);
 }
 void main(){
     shadeScene();

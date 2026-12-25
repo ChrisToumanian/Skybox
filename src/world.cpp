@@ -261,13 +261,38 @@ double walkRadius(const Planet& p, Vec up) {
 }
 
 namespace {
-constexpr double bodyWidth = .31, bodyHeight = 1.8, stepHeight = .41;
+constexpr double bodyHeight = 1.8, stepHeight = .41;
 constexpr double gravity = 20., jumpSpeed = 6.9, terminalSpeed = 26.;
 
-// Vector from the closest point on a block's footprint to the cylinder axis.
-Vec separation(Vec local, Vec extent) {
-    return {local.x - std::clamp(local.x, -extent.x, extent.x), 0,
-            local.z - std::clamp(local.z, -extent.z, extent.z)};
+// A box swept by a disk in the object's XZ plane. Trim only round props,
+// leaving walls, decks and rectangular furniture flush along every edge.
+struct Footprint {
+    Vec core;
+    double radius;
+
+    Vec separation(Vec local) const {
+        return {local.x - std::clamp(local.x, -core.x, core.x), 0,
+                local.z - std::clamp(local.z, -core.z, core.z)};
+    }
+    bool contains(Vec local, double width) const {
+        return separation(local).length2() < (radius + width) * (radius + width);
+    }
+    double support(Vec axis) const {
+        double reach = core.x * fabs(axis.x) + core.y * fabs(axis.y) + core.z * fabs(axis.z);
+        return radius ? reach + radius * sqrt(axis.x * axis.x + axis.z * axis.z) : reach;
+    }
+};
+Footprint footprint(const Block& o) {
+    Vec r = o.collisionHalf();
+    int slot = o.finish / 2;
+    int kind = slot > litTable ? assets[slot].kind : 0;
+    // Compact decor includes the bentwood seats, cafe tables and fountain.
+    // Long decor such as the trellis retains its rectangular footprint.
+    double minor = std::min(r.x, r.z);
+    bool roundDecor = kind == 21 && std::max(r.x, r.z) <= 1.2 * minor;
+    if (slot == 3 || slot == 4 || diffuser(slot) || kind == 22 || kind == 23 || roundDecor)
+        return {{r.x - minor, r.y, r.z - minor}, minor};
+    return {r, 0.};
 }
 // Intersect the vertical line through a player's feet with the tilted box
 // expanded by the player's horizontal disk. The interval gives both the
@@ -277,11 +302,12 @@ struct Contact {
     Vec push;
 };
 bool tiltedContact(const Block& o, Vec delta, Vec up, double width, double step, Contact& hit) {
+    auto shape = footprint(o);
     auto test = [&](Vec axis) {
         double side = dot(delta, axis), vertical = dot(axis, up);
         Vec flat = axis - up * vertical;
         double length = flat.length();
-        double reach = o.support(axis) + width * length;
+        double reach = shape.support(o.axes.local(axis)) + width * length;
         if (fabs(vertical) < 1.e-8) {
             if (fabs(side) >= reach) return false;
         } else {
@@ -307,7 +333,7 @@ bool tiltedContact(const Block& o, Vec delta, Vec up, double width, double step,
         if (edge.length2() > 1.e-12 && !test(unit(edge))) return false;
     }
     // Round off the corners of the horizontal footprint.
-    Vec r = o.collisionHalf();
+    Vec r = shape.core;
     for (double x : {-r.x, r.x})
         for (double y : {-r.y, r.y})
             for (double z : {-r.z, r.z}) {
@@ -340,10 +366,11 @@ Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, dou
             continue;
         }
         Vec local = o.axes.local(delta);
-        if (separation(local, o.collisionHalf()).length2() >= bodyWidth * bodyWidth)
+        auto shape = footprint(o);
+        if (!shape.contains(local, bodyWidth))
             continue;
-        double top = height + (o.collisionHalf().y - local.y) / align;
-        double underside = height + (-o.collisionHalf().y - local.y) / align;
+        double top = height + (shape.core.y - local.y) / align;
+        double underside = height + (-shape.core.y - local.y) / align;
         if (top <= height + step + .00001)
             result.bottom = std::max(result.bottom, top);
         else if (underside >= height + bodyHeight - .00001)
@@ -375,18 +402,20 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
                 continue;
             }
             Vec a = o.axes.local(delta);
-            double half = o.collisionHalf().y;
+            auto shape = footprint(o);
+            double half = shape.core.y;
             if (a.y >= half - step - .00001 || a.y + bodyHeight <= -half)
                 continue;
-            Vec offset = separation(a, o.collisionHalf());
+            Vec offset = shape.separation(a);
+            double radius = bodyWidth + shape.radius;
             double d2 = offset.length2();
-            if (d2 >= bodyWidth * bodyWidth)
+            if (d2 >= radius * radius)
                 continue;
             if (d2 < 1.e-16)
                 return false;
             double distance = sqrt(d2);
-            if (bodyWidth - distance > deepest) {
-                deepest = bodyWidth - distance;
+            if (radius - distance > deepest) {
+                deepest = radius - distance;
                 correction = o.axes.world(offset) * ((deepest + .00001) / distance);
             }
         }
@@ -407,8 +436,9 @@ bool Block::overlaps(Vec feet, double width) const {
         return tiltedContact(*this, delta, up, width, .035, c) && c.high > .035 && c.low < bodyHeight;
     }
     Vec a = axes.local(delta);
-    return a.y < collisionHalf().y - .035 && a.y + bodyHeight > -collisionHalf().y &&
-           separation(a, collisionHalf()).length2() < width * width;
+    auto shape = footprint(*this);
+    return a.y < shape.core.y - .035 && a.y + bodyHeight > -shape.core.y &&
+           shape.contains(a, width);
 }
 static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& blocks,
                      const Vec* displacement) {
@@ -432,7 +462,8 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         b = {orient(unit(foot), a.x), foot, {}};
         return;
     }
-    if (b.swimming(p)) {
+    const bool launch = (m.waterJump || b.jumpBuffer > 0) && b.atSurface(p);
+    if (b.swimming(p) && !launch) {
         auto& a = b.axes;
         Vec forward = a.forward(m.yaw);
         double depth = p.radius - b.foot.length();
@@ -446,6 +477,16 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         double buoyancy = vertical == 0 ? std::clamp((depth - 1.28) * 3., -.85, .43) : 0.;
         Vec v = b.velocity * .906 + (desired + a.y * (vertical + buoyancy)) * .094;
         Vec target = b.foot + v * tick;
+        // Keep a surfaced swimmer alongside the lip of thin docks. Sliding
+        // this probe also keeps the tangent component along the quay. Diving
+        // deliberately still lets you swim under a floating platform.
+        if (!blocks.empty()) {
+            const double reach = depth <= 1.55 && vertical >= 0 ? depth - .65 : 0.;
+            Vec probe = target + a.y * reach;
+            Vec start = probe;
+            if (slide(probe, blocks, 0.) && (probe-start).length() <= tick*v.length()+.001)
+                target = target + (probe-start);
+        }
         Vec up = unit(target);
         double bed = walkRadius(p, up);
         double radius = std::max(bed, std::min(p.radius - 1.23, target.length()));
@@ -486,11 +527,15 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
     // Consume a press only after the physics sweep finds a valid takeoff.
     // Prediction, replay and the server all buffer the same single edge.
     const int request = m.vertical > 0 ? Body::bufferTicks : b.jumpBuffer;
-    const bool jumping = (grounded || b.jumpGrace > 0) && request > 0;
+    const bool jumping = launch || ((grounded || b.jumpGrace > 0) && request > 0);
     const bool walking = grounded && !jumping;
     if (walking && !m.forward && !m.strafe && fabs(start - here.bottom) < .00001)
         return;
-    double speed = jumping ? jumpSpeed : dot(b.velocity, up);
+    // Give all swimmers the same crest relative to the waterline. The
+    // ordinary swept jump still handles ceilings, sides and landing.
+    constexpr double waterJumpHeight = 1.02;
+    double speed = launch ? sqrt(2. * gravity * (p.radius - start + waterJumpHeight)) :
+                   jumping ? jumpSpeed : dot(b.velocity, up);
     // Integrate exactly for one fixed tick, then sweep to the first floor
     // or ceiling. Keep a downward velocity at a ceiling to resume falling.
     double nextSpeed = std::max(-terminalSpeed, speed - gravity * tick);
@@ -537,6 +582,15 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         }
         const double step = walking ? stepHeight : 0.;
         Vec target = up * height + d;
+        // A thin deck can initially be above the head. Until the rising
+        // body reaches its lip, continue the surface probe so forward
+        // input cannot carry the swimmer underneath during takeoff.
+        if (p.ocean && nextSpeed > 0. && height < p.radius-.65) {
+            Vec probe = up * (p.radius-.65) + d;
+            Vec startProbe = probe;
+            if (slide(probe,blocks,0.) && (probe-startProbe).length() <= d.length()+.001)
+                target = target + (probe-startProbe);
+        }
         if (slide(target, blocks, step)) {
             Vec direction = unit(target);
             double finalLand = p.radius + sample(p, direction).height;
@@ -564,8 +618,11 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         height = std::max(floor, height - .5 * gravity * tick * tick);
         nextSpeed = -gravity * tick;
     }
-    if (p.ocean && height < p.radius - 1.12) {
-        height = std::max(height, p.radius - 1.23);
+    if (p.ocean && height < p.radius - 1.12 && nextSpeed <= 0.) {
+        // Don't lift a swimmer through a low overhang after a blocked jump.
+        // The swim solver handles buoyancy when the head is below a deck.
+        if (start >= p.radius - 1.12)
+            height = std::max(height, p.radius - 1.23);
         nextSpeed = 0.;
     }
     // Only stepping off support starts grace. A jump consumes it, even

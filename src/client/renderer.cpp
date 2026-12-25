@@ -799,7 +799,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // when the pixel behind it is sky. Compare against resolved scene
     // depth after aerial perspective, then blend at output resolution.
     double level = v.eye().length() - planet.radius;
-    if (rain > .01 || (planet.ocean && level < .25)) {
+    if (!v.studio && (rain > .01 || (planet.ocean && level < .25))) {
         particles.use();
         project(particles, v, aspect);
         texture(6, shelter.depth);

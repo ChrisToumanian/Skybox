@@ -74,7 +74,14 @@ struct Body {
     int jumpGrace = 0;
     static constexpr int bufferTicks = 7; // One Space press just before landing.
     int jumpBuffer = 0;
-    bool swimming(const Planet& p) const { return p.ocean && foot.length() < p.radius - 1.12; }
+    // A surface jump starts with the feet still submerged. The first few
+    // ticks of the impulse exceed the maximum swimming ascent (3.15 m/s).
+    bool swimming(const Planet& p) const {
+        return p.ocean && foot.length() < p.radius - 1.12 && dot(velocity, axes.y) <= 3.2;
+    }
+    bool atSurface(const Planet& p) const {
+        return swimming(p) && foot.length() >= p.radius - 1.55;
+    }
     Vec eye() const { return foot + axes.y * 1.68; }
 };
 struct Motion {
@@ -82,6 +89,7 @@ struct Motion {
     double yaw = 0, pitch = 0;
     int forward = 0, strafe = 0, sprint = 0, vertical = 0; // Jump impulse or swimming / flight direction.
     bool flying = false; // Supplied by the server, never parsed from a MOVE packet.
+    bool waterJump = false; // A new press, independent of holding the ascent key.
 };
 constexpr double tick = 1. / 60;
 inline constexpr uint32_t paints[] = {0,          0xfff8ead3, 0xff41414a, 0xffbc5840, 0xffe4a748,
@@ -135,6 +143,8 @@ inline bool validStretch(Vec s) {
     auto valid=[](double v) {return v>=minStretch && v<=maxStretch;};
     return valid(s.x) && valid(s.y) && valid(s.z);
 }
+// Horizontal radius of the walking cylinder. Hands and gear may brush past props.
+inline constexpr double bodyWidth = .22;
 struct Block {
     uint32_t id = 0;
     Vec center;
@@ -194,7 +204,7 @@ struct Block {
     bool withinReach(Vec eye, double reach) const {
         return (closestPoint(eye) - eye).length2() <= reach * reach + 1.e-8;
     }
-    bool overlaps(Vec feet, double width = .31) const;
+    bool overlaps(Vec feet, double width = bodyWidth) const;
 };
 using Blocks = std::vector<Block>;
 constexpr double canoeFreeboard = .12;
@@ -234,6 +244,9 @@ struct Visitor {
         seatUp=target.up;
     }
     double restAmount=0.;
+    // Local animation hints. Depth is measured down from the surface to
+    // the physical foot, pitch is positive climbing, stroke in radians.
+    double swim=0., waterDepth=0., swimPitch=0., stroke=0.;
     void restToward(int requested,double dt) {
         if (!posture) posture=requested;
         if (!posture) return;

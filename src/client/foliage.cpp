@@ -41,11 +41,36 @@ struct Painter {
         }
     }
     void leaf(P a, P b, double width, double tint) {
-        P mid = a + (b - a) * .47;
-        stroke(a, mid, .5, width, tint * .86);
-        stroke(mid, b, width, .2, tint);
-        if (width > 4)
-            stroke(a, b, .7, .18, std::min(.99, tint + .21));
+        // Paint in the leaflet's own frame. A curving rib, warm edge
+        // and contrasting half tones keep their shape in the mip chain.
+        P axis=b-a;
+        double length=sqrt(axis.x*axis.x+axis.y*axis.y);
+        if(length<1.) return;
+        axis=axis*(1./length);
+        P across{-axis.y,axis.x};
+        double bend=.18*sin(a.x*.28+b.y*.12);
+        int margin=int(ceil(width*1.23))+1;
+        int left=std::max(3,int(std::min(a.x,b.x))-margin);
+        int right=std::min(252,int(std::max(a.x,b.x))+margin);
+        int bottom=std::max(3,int(std::min(a.y,b.y))-margin);
+        int top=std::min(508,int(std::max(a.y,b.y))+margin);
+        for (int y=bottom;y<=top;++y) for(int x=left;x<=right;++x) {
+            P p{x-a.x,y-a.y};
+            double t=(p.x*axis.x+p.y*axis.y)/length;
+            if(t<=0. || t>=1.) continue;
+            double profile=4.*t*(1.-t);
+            double u=(p.x*across.x+p.y*across.y)-width*bend*profile;
+            double edge=width*profile*(1.16-.36*t)-fabs(u);
+            double alpha=std::clamp(edge+.52,0.,1.);
+            if(alpha<=0.) continue;
+            double rib=1.-smooth(.05,.85,fabs(u));
+            double vane=width>5. ? .05*cos(29.*t-1.14*fabs(u)):0.;
+            double light=tint*(.68+.51*t+.098*std::clamp(u,-1.,1.)+vane)
+                         +.17*rib+.116*(1.-smooth(.16,1.55,edge));
+            int k=2*((y+512*(tile/4))*textureSize+x+256*(tile%4));
+            map[k]=uint8_t(mix(map[k],255.,alpha));
+            map[k+1]=uint8_t(mix(map[k+1],255.*std::clamp(light,0.,1.),alpha));
+        }
     }
     void needles(P a, P b, double size, double tint) {
         P dir = b - a;
@@ -58,7 +83,10 @@ struct Painter {
             for (int sign : {-1, 1}) {
                 double l = size * (.64 + rand() * .61) * (1. - .43 * i / len);
                 P tip = stem + (axis * (.48 + rand() * .76) + side * (sign * (.42 + rand() * .61))) * l;
-                stroke(stem, tip, 1.34, .18, tint * (.72 + rand() * .54));
+                double light=tint*(.71+rand()*.48);
+                P joint=stem+(tip-stem)*.61+axis*(l*.092);
+                stroke(stem,joint,1.5,.97,light*.83);
+                stroke(joint,tip,.97,.24,light*1.17);
             }
         }
     }
@@ -92,7 +120,9 @@ struct Painter {
                 P b = a + P{d.x * .48, d.y * .645};
                 double w = 2.03 + rand() * 1.61;
                 stroke(a, b, 3.8, w, shade * .9);
-                stroke(b, a + d, w, .23, shade);
+                P curl=b+(a+d-b)*.58+P{1.8*sign,1.9};
+                stroke(b,curl,w,w*.62,shade);
+                stroke(curl,a+d,w*.62,.23,shade*1.15);
                 stroke(a + P{0., 2}, b + P{0., 2}, .72, .56, shade + .13);
             }
         }
@@ -108,12 +138,15 @@ struct Painter {
             P old = start;
             double shade = .42 + rand() * .36;
             double width = heads ? 2.5 : (fine ? 1.83 : 2.59) * (.77 + .72 * rand());
-            for (int k = 1; k <= 5; k++) {
-                double t = k * .2;
+            for (int k = 1; k <= 8; k++) {
+                double t = k * .125;
                 P end = start +
                         P{reach * t * (.62 + .38 * t), (heads ? 392. : 493.) * l * t * (1.14 - .14 * t)};
-                stroke(old, end, width * (1.17 - .98 * (t - .2)), width * (heads ? .85 : 1.17 - 1.08 * t),
-                       shade * (.51 + t * .68));
+                double w=width*(heads ? .8 : 1.17-1.11*t);
+                double light=shade*(.46+t*.77);
+                stroke(old,end,w+.14*width,w,light);
+                P rim{.61*w,0.};
+                stroke(old+rim,end+rim,.27*w,.21*w,light+.19);
                 old = end;
             }
             if (heads) {

@@ -153,6 +153,43 @@ static void checkStructuralSnapping(const Planet& p) {
     assets = saved;
 }
 
+static void checkFurnitureClearance(const Planet& p) {
+    constexpr int planter = materialCount - 2, chair = materialCount - 1;
+    auto oldPlanter = assets[planter], oldChair = assets[chair];
+    assets[planter].kind = 22;
+    assets[planter].half = {2.22, 2.89, 2.25};
+    assets[chair].kind = 21;
+    assets[chair].half = {.232, .475, .255};
+
+    Frame f = northFrame(unit({1, 2, 3}));
+    Vec origin = f.y * (p.radius + 500);
+    // Half a metre between the planter rim and the bentwood chair. Both are
+    // turned across the path, so their old box corners cut into the aisle.
+    Frame diagonal = orient(f.y, unit(f.x + f.z));
+    Block tree{2, origin + f.world({-1.28, 2.89, 0}), diagonal, 1, planter * 2};
+    Block seat{3, origin + f.world({.505, .475, 0}), diagonal, 1, chair * 2};
+    check(!tree.overlaps(origin) && !seat.overlaps(origin), "clear gap between round props");
+    check(tree.overlaps(origin - f.x * .05) && seat.overlaps(origin + f.x * .05),
+          "planter rim and chair still solid");
+    check(tree.overlaps(origin, .32), "explicit wider clearance still respected");
+    auto tilted = transformed(tree, {}, 0, .02);
+    check(!tilted.overlaps(origin + f.x * .1), "tilted tree crown blocked the path");
+    check(tilted.overlaps(origin - f.x * .2), "tilted planter lost collision");
+
+    Blocks lane{{1, origin - f.y * .5, f, 1, 0, 0, {8, 1, 8}}, tree, seat};
+    Vec start = origin + f.z * 2;
+    Body walker{orient(unit(start), f.x), start};
+    Motion walk;
+    walk.forward = 1;
+    for (int i = 0; i < 55; ++i)
+        move(walker, walk, p, lane);
+    Vec end = f.local(walker.foot - origin);
+    check(fabs(end.x) < .001 && fabs(end.y) < .001 && end.z < -1.95,
+          "snagged or deflected in a half-metre cafe aisle");
+    assets[planter] = oldPlanter;
+    assets[chair] = oldChair;
+}
+
 static void checkMovement(const Planet& p) {
     auto site = destination(p, Region::Meadow);
     auto f = site.axes;
@@ -268,17 +305,18 @@ static void checkMovement(const Planet& p) {
     // Approach a rotated row while pressing into it, crossing the seams.
     for (int z = 1; z >= -13; --z)
         floor.push_back({uint32_t(200 - z), origin + f.world({1, .5, double(z)}), f});
-    b = {orient(unit(origin + f.x * .19), unit(f.x + f.z * .6)), origin + f.x * .19};
+    constexpr double wallLimit = .5 - bodyWidth;
+    b = {orient(unit(origin + f.x * wallLimit), unit(f.x + f.z * .6)), origin + f.x * wallLimit};
     Vec direction = unit(f.x - f.z * 1.4);
     forward.yaw = atan2(dot(direction, b.axes.x), -dot(direction, b.axes.z));
     for (int i = 0; i < 135; i++) {
         Vec old = b.foot;
         move(b, forward, p, floor);
         Vec local = f.local(b.foot - origin);
-        if (fabs(local.x - .19) > .0003)
+        if (fabs(local.x - wallLimit) > .0003)
             std::cerr << "Wall step " << i << " x " << local.x << " z " << local.z << " y " << local.y
                       << '\n';
-        check(fabs(local.x - .19) < .0003, "wall penetration");
+        check(fabs(local.x - wallLimit) < .0003, "wall penetration");
         check(dot(old - b.foot, f.z) > .056, "caught on seam of a rotated wall");
     }
     auto lamp = aim(site, .21, -.65, p, {}, 1, 7, 3);
@@ -581,6 +619,7 @@ int wmain() {
         checkEnvironment(p);
         checkExpedition(p);
         checkStructuralSnapping(p);
+        checkFurnitureClearance(p);
         checkMovement(p);
         checkSlopes(p);
         checkAlpineDivide();
@@ -633,6 +672,54 @@ int wmain() {
         for (int i = 0; i < 180; i++)
             move(swimmer, input, p, {});
         check(swimmer.eye().length() > p.radius, "resurface");
+        // A submerged key-down is an ascent only, including the final
+        // stretch to the surface. The next press is a single jump.
+        Body deep = under;
+        deep.foot=deep.axes.y*(p.radius-2.2);
+        deep.velocity={};
+        for(int i=0;i<90;++i){
+            input.waterJump=i==0;
+            move(deep,input,p,{});
+            check(deep.swimming(p),"held ascent launched a water jump");
+        }
+        check(deep.atSurface(p),"swimmer reaches surface");
+        const Frame shore=swimmer.axes;
+        auto platform=[&](double lip,double thickness){
+            return Block{101,shore.y*(p.radius+lip-.5*thickness)+shore.forward(0.)*1.5,
+                         shore,1.,0,0,{3.,thickness,2.}};
+        };
+        for (double height : {.35,.77,.98,1.30}) {
+            Body approach=swimmer;
+            Blocks pier{platform(height,height>1. ? 2. : .12)};
+            Motion stroke;
+            stroke.forward=1;
+            for (int i=0;i<48;++i) move(approach,stroke,p,pier);
+            check(approach.atSurface(p) &&
+                  dot(approach.foot-swimmer.foot,shore.forward(0.))<.32,"swam under dock lip");
+            for (int i=0;i<75;++i){
+                stroke.waterJump=i==0;
+                stroke.vertical=int(approach.swimming(p));
+                stroke.forward=i<40;
+                move(approach,stroke,p,pier);
+                check(!pier[0].overlaps(approach.foot),"jump clipped dock");
+            }
+            if(height<1.)
+                check(fabs(approach.foot.length()-p.radius-height)<.003,"jump to low dock");
+            else
+                check(approach.swimming(p),"vaulted a high quay");
+        }
+        Body confined=swimmer;
+        Blocks lowRoof{platform(.85,.10)};
+        lowRoof[0].center=shore.y*(p.radius+.80);
+        input.waterJump=true;
+        move(confined,input,p,lowRoof);
+        check(confined.foot.length()<=p.radius-1.05 && !lowRoof[0].overlaps(confined.foot),
+              "breached through overhang");
+        confined.foot=shore.y*(p.radius-1.43);
+        confined.velocity={};
+        lowRoof[0].center=shore.y*(p.radius+.45);
+        move(confined,input,p,lowRoof);
+        check(!lowRoof[0].overlaps(confined.foot),"splashdown through thin deck");
         p.ocean = false;
         auto a = spawn(p, 5678, {}), b = spawn(p, 5678, {});
         checkFacePlacement(p, a);

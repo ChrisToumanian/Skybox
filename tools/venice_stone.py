@@ -110,7 +110,7 @@ def column():
         for side in (-1,1):
             x,z=.174*side,.232
             cx,cz=x*cos(a)+z*sin(a),z*cos(a)-x*sin(a)
-            m.box((cx,1.42,cz),(.15,.158,.042),2,yaw=a)
+            m.box((cx,1.42,cz),(.15,.158,.042),2,yaw=a,bevel=.008)
             volute(m,(cx+.021*sin(a),1.419,cz+.021*cos(a)),a,.081,side)
         roundel(m,(.251*sin(a),1.469,.251*cos(a)),.059,a,2,24,11)
     course(m,1.49,.051,.54,.54,.014,23)
@@ -138,10 +138,10 @@ def cornice():
         if i%4==1:
             course(m,-.163,.223,.134,.221,.025,2,x,.043)
             volute(m,(x,-.043,.154),0,.071,1 if i%8==1 else -1)
-            m.box((x,.065,.149),(.149,.055,.064),23)
+            m.box((x,.065,.149),(.149,.055,.064),23,bevel=.009)
         else:
             course(m,-.103,.167,.097,.169,.016,1,x,.019)
-            m.box((x,.074,.127),(.127,.04,.045),2)
+            m.box((x,.074,.127),(.127,.04,.045),2,through='x')
         if i%4==3:
             roundel(m,(x,-.034,.105),.047,0,2,24,23)
         if i%2==0:
@@ -170,7 +170,7 @@ def belfry():
         course(m,y,h,w,w,.045,part)
     for x in (-1.34,1.34):
         for z in (-1.34,1.34):
-            m.box((x,-1.68,z),(.51,.90,.51),2)
+            m.box((x,-1.68,z),(.51,.90,.51),2,bevel=.029)
             course(m,-1.25,.13,.59,.59,.026,24,x,z)
             lathe(m,[(-1.12,.25),(-1.03,.264),(-.95,.198),(.65,.172),
                      (.7,.207),(.74,.202),(.87,.273)],1,12,x,z)
@@ -194,7 +194,7 @@ def belfry():
             for r,s,z,zz,part in [(1.05,1.09,1.63,1.69,23),(1.09,1.19,1.69,1.69,24),
                                   (1.19,1.21,1.69,1.625,2)]:
                 m.quad(arch(a,r,z),arch(a,s,zz),arch(b,s,zz),arch(b,r,z),part)
-        m.box(point(0,1.864,1.682),(.22,.25,.21),1)
+        m.box(point(0,1.864,1.682),(.22,.25,.21),1,bevel=.014)
         roundel(m,point(0,1.866,1.80),.112,-k*pi/2,23,24,11)
         for s in (-1,1):
             m.box(point(s*1.335,1.455,1.38),(.51,.97,.51),2)
@@ -210,7 +210,7 @@ def belfry():
                      (-1.46,.068)],1,5,x,z)
     # Timber yoke and the vertical, pierced bell wheel on its axle.
     m.box((0,1.045,0),(.26,.28,2.66),27)
-    m.box((0,.84,0),(1.43,.16,.23),7)
+    m.box((0,.84,0),(1.43,.16,.23),7,bevel=.018)
     def wheel(t,r,z):
         return (r*cos(t),.855+r*sin(t),z)
     for i in range(28):
@@ -266,9 +266,9 @@ def spire():
     lathe(m,[(-1.92,1.31),(-.32,1.31)],32,8,angle=pi/8)
     for i in range(8):
         a=pi/8+i*pi/4
-        m.box((1.275*sin(a),-1.12,1.275*cos(a)),(.22,1.6,.19),24,yaw=a)
+        m.box((1.275*sin(a),-1.12,1.275*cos(a)),(.22,1.6,.19),24,yaw=a,bevel=.019)
         for y in (-1.845,-.418):
-            m.box((1.291*sin(a),y,1.291*cos(a)),(.286,.159,.216),23,yaw=a)
+            m.box((1.291*sin(a),y,1.291*cos(a)),(.286,.159,.216),23,yaw=a,bevel=.014)
         a=i*pi/4
         m.box((1.212*sin(a),-1.12,1.212*cos(a)),(.65,1.29,.04),4,yaw=a)
         for y in (-1.76,-.48):
@@ -314,7 +314,7 @@ def chimney():
     m.cap=.54
     course(m,-1.05,.16,.80,.80,.045,33)
     lathe(m,[(-.89,.265),(-.71,.27),(-.66,.237),(.19,.23),
-             (.27,.251),(.79,.387),(.85,.387)],32)
+             (.27,.251),(.79,.387),(.85,.387)],32,28)
     # Two struck courses and a soot-dark lip break up the long clay shaft.
     for y,r,p in [(-.814,.31,4),(-.66,.27,33),(-.225,.253,4),(.18,.264,33),(.76,.4,4)]:
         lathe(m,[(y,r-.043),(y+.022,r),(y+.063,r),(y+.073,r-.035)],p)
@@ -329,15 +329,18 @@ def chimney():
     lathe(m,[(.85,.37),(.85,.262),(.49,.19),(.43,0)],15)
     for i in range(12):
         a=i*pi/6
-        m.box((.33*sin(a),.93,.33*cos(a)),(.077,.165,.095),18,yaw=a)
-    lathe(m,[(.983,.32),(.99,.4),(1.04,.4),(1.05,.275),(1.,.275)],33)
+        m.box((.33*sin(a),.93,.33*cos(a)),(.077,.165,.095),18,yaw=a,bevel=.009)
+    lathe(m,[(.983,.32),(.99,.39),(1.002,.40),(1.032,.4),
+             (1.048,.382),(1.05,.275),(1.,.275)],33,28)
+    # Terra cotta slip at the vent and rolled, smoke-stained rim.
+    lathe(m,[(.967,.363),(.976,.376),(.991,.376)],14,28)
     return m
 
 
 def roof():
     m=Mesh()
     m.cap=.12
-    m.box((0,-.895,0),(7.94,.11,5.94),27)
+    m.box((0,-.895,0),(7.94,.11,5.94),27,bevel=.022)
     for k in range(4):
         # Each side is generated in a frame facing the gutter.
         u,v=((1,0),(0,1),(-1,0),(0,-1))[k]
@@ -359,10 +362,24 @@ def roof():
             def end(a,offset):
                 return point(mid+.074*cos(a),-.838+lip*sin(a)+.56*offset,out-offset)
             ware=(14,14,32,18,14,14,4,14,14,32,14)[(i+3*k)%11]
-            for j in range(3):
-                a,b=pi*j/3,pi*(j+1)/3
-                m.quad(end(a,slip),end(a,run),end(b,run),end(b,slip),ware)
-            m.quad(*(end(j*pi/3,slip) for j in range(4)),33)
+            # Four strips per tile. Revolve smooth normals so the
+            # cylindrical highlight is independent of the tessellation.
+            rim=[]
+            for j in range(5):
+                a=pi*j/4
+                lo,hi=end(a,slip),end(a,run)
+                nx,ny,nz=cos(a),sin(a),.56*sin(a)
+                normal=(u*nx-v*nz,ny,v*nx+u*nz)
+                scale=sum(x*x for x in normal)**-.5
+                m.normals[lo]=m.normals[hi]=tuple(x*scale for x in normal)
+                if rim:
+                    m.quad(rim[-1],last,hi,lo,ware)
+                rim.append(lo)
+                last=hi
+            # Recessed dark throat behind each projecting barrel tile.
+            inset=[(x+v*.011,y,z-u*.011) for x,y,z in rim]
+            m.quad(*inset[:4],15)
+            m.tri(inset[0],inset[3],inset[4],15)
         # Raised hip caps follow the exact slope of each diagonal.
         def hip(t,j):
             a=j*pi/6
@@ -397,14 +414,14 @@ def jetty():
     m.cap=.39
     # Cross-joists and diagonal braces, with exposed drift pins in each plank.
     for x in (-1.17,0,1.17):
-        m.box((x,.133,0),(.138,.183,2.465),27)
+        m.box((x,.133,0),(.138,.183,2.465),27,bevel=.016)
         for s in (-1,1):
-            m.beam((x,-.39,s*.97),(x,.137,s*.31),.095,.115,10)
+            m.beam((x,-.39,s*.97),(x,.137,s*.31),.095,.115,10,bevel=.012)
     for s in (-1,1):
-        m.box((0,.14,s*1.18),(2.96,.177,.103),10)
+        m.box((0,.14,s*1.18),(2.96,.177,.103),10,bevel=.014)
         # Iron edge protectors with brass rivets, just below the deck.
         for x in (-.96,.96):
-            m.box((x,.142,s*1.234),(.13,.194,.016),7)
+            m.box((x,.142,s*1.234),(.13,.194,.016),7,bevel=.004)
             for y in (.091,.199):
                 m.box((x,y,s*1.243),(.036,.036,.006),11)
         # Green-black scuff at the waterline of the braces.
@@ -416,7 +433,7 @@ def jetty():
         length=(2.479 if abs(z)>.866 else 2.986)-.013*(i%3)
         course(m,y-.076,.076,length,.142,.016,9 if i%7==3 else 10,0,z)
         for x in (-1.144,1.144):
-            lathe(m,[(y+.002,.012),(y+.002,0)],7,6,x,z)
+            lathe(m,[(y,.019),(y+.002,.015),(y+.002,0)],7,8,x,z)
         if i%3==1:
             x=length*(.5 if i%2 else -.5)
             m.tri((x,y+.001,z-.022),(x,y+.001,z-.012),
@@ -440,10 +457,12 @@ def mooring():
     lathe(m,[(-.914,.094),(-.722,.098)],31,12)
     # Paint is cut as helical strips on the timber, with no overlaid shells.
     def stripe(i,j):
-        t=pi*i/6+j*pi/10
-        return .094*cos(t),-.725+j*1.97/36,.094*sin(t)
+        t=pi*i/6+j*pi/7.5
+        p=.094*cos(t),-.725+j*1.97/27,.094*sin(t)
+        m.normals[p]=(cos(t),0,sin(t))
+        return p
     for i in range(12):
-        for j in range(36):
+        for j in range(27):
             m.quad(stripe(i,j),stripe(i,j+1),stripe(i+1,j+1),stripe(i+1,j),
                    (31,20,20)[i%3] if (i//3)%2 else (23,24,24)[i%3])
     lathe(m,[(-.756,.094),(-.749,.105),(-.69,.105),(-.678,.094)],7,12)

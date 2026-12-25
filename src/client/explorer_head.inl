@@ -4,72 +4,93 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
     struct Section {
         double level, width, front, rear, temple, bridge, bridgeWidth;
     };
+    // Adapted proportions from orthographic studies of Blender Studio's
+    // CC0 female base meshes. The jaw, eye sockets and nasal tip are modeled
+    // as one continuous field. Height zero is just above the pupils.
     static constexpr Section contours[] = {
-        {-104,.28,66.5,  -66,66.25, 0,  8},
-        {-102, 12,  80,  -42,  63,  0,  8},
-        { -99, 20,  85,  -17,  52,  0,  8},
-        { -95, 28,  88,    6,  40,  0,  8},
-        { -90, 36,89.5,   29,  29,  0,  8},
-        { -84, 44,89.5,   45,  22,  0,  8},
-        { -79, 49,89.7,   55,  18,  0,  8},
-        { -74, 53,91.4,   63,  15,  0,  8},
-        { -68, 56,  94,   68,  13,  0,  8},
-        { -62, 59,95.5,   74,  11,  0,  8},
-        { -55, 62,  95,   78,  10,  0,  8},
-        { -50, 64,  94,   81,   9, .4,  6},
-        { -47, 65,93.5,   82,   9,2.8,5.5},
-        { -44, 66,  93,   83,   9,8.8,6.9},
-        { -41, 67,  93,   85,   9, 15,8.5},
-        { -39, 68,  93,   86,   9, 17,9.6},
-        { -37, 69,  93,   87,   9,17.6,9.8},
-        { -35, 70,  93,   89,   9,17.2,9.5},
-        { -31, 71,93.5,   91,   9, 15,8.8},
-        { -26, 73,  94,   93,   9, 13,8.2},
-        { -21, 74,  94,   95,   9, 10,7.8},
-        { -16, 73,  94,   96,   8,8.7,  8},
-        { -12, 73,93.4,   97,   8,7.1,8.3},
-        {  -8, 73,  93,   98,   7,5.9,8.6},
-        {  -4, 73,  93,   98,   7,4.8,  9},
-        {   1, 73,  94,   99,   6,  4, 10},
-        {   7, 73,  96,  100,   5,  3, 11},
-        {  14, 74,  97,  101,   3,  1, 12},
-        {  24, 75,  98,  102,   1,  0, 12},
-        {  42, 76,  97,  101,   0,  0, 12},
-        {  61, 74,  91,   98,  -3,  0, 12},
-        {  79, 67,  79,   88,  -4,  0, 12},
-        {  96, 50,  58,   68,  -5,  0, 12},
-        { 107, 30,  34,   43,  -5,  0, 12},
-        { 112,  2,  -2,    8,  -5,  0, 12}
+        {-101,.25,69.5, -69,69.25,  0, 8},
+        { -99, 11,  83, -44,   64,  0, 8},
+        { -96, 20,  91, -17,   52,  0, 8},
+        { -92, 28,94.2,   6,   41,  0, 8},
+        { -86, 36.1,95.1,  25,   32,  0, 8},
+        { -78, 45.2,94.7,  45,   24,  0, 8},
+        { -73, 49.8,96.3,  55,   21,  0, 8},
+        { -69, 53.0,98.2,  62,   18,  0, 8},
+        { -64, 56.5,99.4,  69,   16,  0, 8},
+        { -59, 59.4,99.8,  74,   14,  0, 8},
+        { -54, 61.7,99.1,  78,   12,  0, 8},
+        { -49, 64,97.8,  81,   11, .4, 7},
+        { -46, 65,96.8,  83,   10,2.6, 6},
+        { -43, 66,95.9,  84,    9,6.8,6.4},
+        { -40, 67,95.1,  86,    9,11.8,8.4},
+        { -37, 68,94.6,  87,    9,15.2,10.1},
+        { -34, 69,94.3,  89,    9,16.7,10.9},
+        { -31, 70,94.2,  91,    9,16.5,10.7},
+        { -27, 71,94.1,  93,    9,15.3,10.4},
+        { -22, 72,94.1,  94,    8,14.4,9.7},
+        { -17, 73,93.8,  96,    7,11.6,9.2},
+        { -12, 73,93.4,  97,    6, 9.0,9.1},
+        {  -7, 73,93.4,  98,    6, 6.9,9.2},
+        {  -2, 73,93.7,  99,    6, 5.2,9.6},
+        {   4, 73,94.7, 100,    5, 3.6,10},
+        {  10, 74,96.1, 101,    4, 2.1,11},
+        {  17, 75,97.2, 101,    3, .75,12},
+        {  25, 75,97.6, 102,    1,   0,12},
+        {  39, 76,96.4, 101,    0,   0,12},
+        {  56, 75,92.6,  99,   -2,   0,12},
+        {  73, 70,84.3,  91,   -4,   0,12},
+        {  87, 61,70.7,  80,   -4,   0,12},
+        {  99, 46,52.4,  62,   -5,   0,12},
+        { 108, 26,29.5,  38,   -5,   0,12},
+        { 112, .3,-4.7, 5.3,   -5,   0,12}
     };
-    constexpr int last = int(std::size(contours)) - 1;
+    constexpr int last=int(std::size(contours))-1;
     auto bell=[](double x) { return exp(-x*x); };
     auto blend=[](Vec a,Vec b,double t) { return a+(b-a)*t; };
+    auto section=[&](double h) {
+        int i=1;
+        while(i<last && contours[i].level<h) ++i;
+        auto& a=contours[i-1];
+        auto& b=contours[i];
+        auto& left=contours[std::max(0,i-2)];
+        auto& right=contours[std::min(last,i+1)];
+        double span=b.level-a.level;
+        double t=std::clamp((h-a.level)/span,0.,1.);
+        auto cubic=[&](double Section::*prop) {
+            double m=(b.*prop-left.*prop)*span/(b.level-left.level);
+            double n=(right.*prop-a.*prop)*span/(right.level-a.level);
+            return mix(a.*prop,b.*prop,t*t*(3.-2.*t))+
+                   t*(1.-t)*(m*(1.-t)-n*t);
+        };
+        return Section{h,cubic(&Section::width),cubic(&Section::front),
+                       cubic(&Section::rear),cubic(&Section::temple),
+                       cubic(&Section::bridge),cubic(&Section::bridgeWidth)};
+    };
     auto relief=[&](const Section& s,double px) {
         double a=fabs(px), h=s.level;
-        double socket=bell((a-31)/22)*bell((h+4)/13);
-        double cheek=bell((a-43)/22)*bell((h+26-.32*(a-41))/17);
-        double brow=bell((a-30)/21)*bell((h-10-.13*(a-29))/8);
-        double nose=s.bridge*bell(a/s.bridgeWidth)+5.63*bell((a-10.6)/5.5)*bell((h+40.1)/5.3)
-                    -1.28*bell((a-8.4)/3.4)*bell((h+44.1)/2.3);
-        double mouth=.58*bell((a-4.6)/3.4)*bell((h+53)/7.5)
-                    -1.76*bell((a-24)/5.7)*bell((h+62-.09*px)/5.4);
-        double jaw=2.95*bell((a-34)/18)*bell((h+79)/22);
-        double fold=bell((a-18+.39*(h+46))/3.85)*bell((h+53)/12.5);
-        double temple=bell((a-63)/9)*bell((h-5)/18);
-        return nose + 4.53*cheek + 2.12*brow - 4.39*socket + mouth - jaw - .38*fold - 1.79*temple;
+        double socket=bell((a-31.8)/19.8)*bell((h+4.6-.09*(a-31))/12.7);
+        double cheek=bell((a-42)/23)*bell((h+27-.27*(a-40))/21);
+        double brow=bell((a-32)/23)*bell((h-11-.11*(a-31))/10);
+        double nose=s.bridge*bell(a/s.bridgeWidth);
+        // Rounded alar wings wrap into the cheek. A shallow notch creates
+        // the side of the nostril before it joins the septum below.
+        nose+=4.75*bell((a-11.13)/5.12)*bell((h+39.22-.14*(a-11))/6.11);
+        nose-=1.41*bell((a-8.4)/3.25)*bell((h+42.47-.21*(a-8))/2.59);
+        nose+=.86*bell(a/7.1)*bell((h+34.77)/4.48);
+        double muzzle=1.35*bell(a/24)*bell((h+60)/14);
+        double philtrum=.73*bell((a-4.2)/3.4)*bell((h+50.3)/6.7);
+        double corner=1.84*bell((a-24)/5.81)*bell((h+60-.045*px)/5.88);
+        double jaw=1.89*bell((a-36)/20)*bell((h+76)/23);
+        double fold=bell((a-18+.39*(h+46))/4.64)*bell((h+49)/12.8);
+        double temple=bell((a-64)/9.7)*bell((h-6)/19);
+        return nose+5.26*cheek+2.16*brow-5.21*socket+muzzle+philtrum-
+               corner-jaw-.64*fold-1.79*temple;
     };
-    // Use the same surface under every inlaid feature. This keeps the lids
-    // and lips attached to the cheek planes, even in a three-quarter view.
     auto front=[&](double px,double h) {
-        int i=1;
-        while (i<last && contours[i].level<h) ++i;
-        auto depth=[&](Section s) {
-            double a=px/s.width;
-            return s.temple + (s.front-s.temple)*sqrt(std::max(0.,1.-a*a))*(1.+.257*a*a)
-                   + relief(s,px);
-        };
-        auto a=contours[i-1], b=contours[i];
-        return mix(depth(a),depth(b),(h-a.level)/(b.level-a.level));
+        Section s=section(h);
+        double a=px/s.width;
+        return s.temple+(s.front-s.temple)*sqrt(std::max(0.,1.-a*a))*(1.+.29*a*a)
+               +relief(s,px);
     };
 
     Mesh mesh;
@@ -113,22 +134,24 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
     auto complexion=[&](double px,double h) {
         double k=fabs(px);
         double rim=bell((k-31)/18)*bell((h+4)/11);
-        double nostril=bell((k-8)/5.2)*bell((h+44)/3.3);
-        Vec tint=blend(explorerSkin,{.636,.447,.351},rim*.37);
-        tint=blend(tint,{.397,.23,.157},nostril*.38);
-        tint=blend(tint,{.988,.818,.715},.31*bell(k/4)*bell((h+35.8)/3.2));
+        double nostril=bell((k-8)/5.2)*bell((h+42.5)/3.3);
+        Vec tint=blend(explorerSkin,{.621,.434,.345},rim*.45);
+        tint=blend(tint,{.489,.295,.229},nostril*.24);
+        tint=blend(tint,{.988,.818,.715},.37*bell(k/4.1)*bell((h+34.7)/3.2));
         double trough=bell((h+18.-.011*(k-30)*(k-30))/3.9)*bell((k-25)/13);
         double hollow=bell((h+48.-.4*(k-49))/16.)*bell((k-53)/19.);
         tint=tint*(1.-.037*trough-.037*hollow-.07*smooth(23.,48.,h));
         return tint*(1.+.027*bell((k-38)/17)*bell((h+20)/7)-
-            .047*bell((k-13)/5)*bell((h+31)/15)-.052*bell(k/19)*bell((h+74)/4));
+            .047*bell((k-13)/5)*bell((h+31)/15)-.062*bell(k/16)*bell((h+73)/4));
     };
-    patch(detailed?92:20,detailed?last:last/2,1,[&](double a,double b) {
-        auto s=contours[int(round(b*last))];
+    patch(detailed?110:28,detailed?2*last:last,1,[&](double a,double b) {
+        double q=b*last;
+        int lo=std::min(last-1,int(q));
+        auto s=section(mix(contours[lo].level,contours[lo+1].level,q-lo));
         double t=2*a-1, angle=t*(.51+.49*t*t)*tau*.5;
         double dx=sin(angle), dz=cos(angle);
         double px=dx*s.width, h=s.level;
-        double pz=s.temple+(dz<0 ? s.rear+s.temple : (s.front-s.temple)*(1.+.257*dx*dx))*dz;
+        double pz=s.temple+(dz<0 ? s.rear+s.temple : (s.front-s.temple)*(1.+.29*dx*dx))*dz;
         if (dz>0) pz+=relief(s,px);
         Vec tint=complexion(px,h);
         tint=tint*(.75+.25*smooth(.05,.83,dz));
@@ -142,7 +165,7 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
         auto stop=mesh.indices.size();
         for (size_t i=0;i<stop;i+=3) {
             uint32_t seed=hash32(uint32_t(i)+711);
-            if (seed%13!=0) continue;
+            if (seed%51!=0) continue;
             auto a=mesh.indices[i], b=mesh.indices[i+1], c=mesh.indices[i+2];
             Vertex v=mesh.vertices[a], w=mesh.vertices[b], z=mesh.vertices[c];
             v.pos=(Vec(v.pos)+Vec(w.pos)+Vec(z.pos))/3.;
@@ -176,110 +199,123 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
     }
     for (int side : {-1,1}) {
         auto local=[&](double px,double y,double rise,Vec tint) {
-            return SamplePoint{{px*side,y,front(px,y)+rise},tint};
+            return SamplePoint{{px*side,y,front(px*side,y)+rise},tint};
         };
-        // Each eye is a shallow convex lens trimmed to an almond opening.
-        // The iris gradient, limbal ring and small corneal highlight are
-        // baked into this one patch, so there are no overlapping eyeballs.
-        auto eye=[&](double a,double b,bool lid) {
-            double px=14.8+32.7*a, shape=pow(std::max(.006,sin(a*tau*.5)),.79);
-            double mid=-7.07+3.19*a+.26*side;
-            double y=mid + shape*mix(-3.63-.79*a,7.18-2.01*a+.16*side,b);
-            if (shut) y=mid+shape*(-3.45+.04*b);
-            double x0=px-30.82, y0=y+4.12-.26*side;
-            double r=sqrt(x0*x0+y0*y0);
-            // A warm inner ring gives way to hazel, with light pooling
-            // below the pupil and a pair of sky reflections on the cornea.
-            Vec iris=blend({.601,.397,.201},{.345,.409,.278},smooth(2.8,5.08,r));
-            iris=iris*(.77+.48*smooth(-2.,4.5,-y0)+.084*sin(atan2(y0,x0)*23.+r*.67));
-            iris=blend(iris,{.108,.089,.065},smooth(5.19,6.56,r));
-            iris=blend({.05,.035,.029},iris,smooth(2.64,3.37,r));
-            Vec tint=blend(iris,{.947,.911,.861},smooth(6.42,7.49,r));
-            tint=blend({.791,.527,.463},tint,smooth(.02,.51,shape));
-            tint=tint*(1.-.38*smooth(.46,1.,b)-.07*bell(b/.19));
-            double shine=bell((x0+side*2.37)/1.42)*bell((y0-1.32)/1.19);
-            shine+=.64*bell((x0-side*3.32)/.98)*bell((y0+3.33)/.88);
-            tint=blend(tint,{.993,.993,1.},smooth(.12,.78,shine));
-            double d=(2*b-1);
-            if (shut && !lid) return local(px,y,-.1,{.145,.069,.05});
-            return local(px,y,(lid?1.23:.94)+shape*(5.3-2.55*d*d),tint);
+        // The same eyelid curves cut out the cornea, shape the wet rims
+        // and anchor the lashes. Their ends meet at the tear ducts, leaving
+        // no floating discs when the head turns or the traveler blinks.
+        auto eye=[&](double a,double b) {
+            // Densely space the ends of the iris aperture to round both
+            // canthi. Pass the same perimeter through every lid patch.
+            double wave=std::max(.0003,sin(a*tau*.5)), u=.5-.5*cos(a*tau*.5);
+            double px=15.19+32.85*u;
+            double shape=wave*(.643+.357*wave);
+            double mid=-6.62+2.39*u+.29*side-.54*bell((u-.096)/.141);
+            double top=(8.02-1.72*u+.23*side)*shape;
+            double base=(-4.77-1.09*u)*shape;
+            double h=mid+(shut ? shape*(-3.84+.014*b) : mix(base,top,b));
+            double dx=px-31.35, dy=h+4.33-.31*side;
+            double globe=93.8-.153*dx-.027*dx*dx-.027*dy*dy;
+            double z=std::max(front(px*side,h)+.41,globe);
+            double white=.74+.26*smooth(.0,.72,shape);
+            Vec dye=blend({.715,.471,.372},{.984,.948,.894},smooth(.04,.4,shape));
+            dye=dye*(white-.48*smooth(.3,.95,b)-.135*bell(b/.164));
+            return SamplePoint{{px*side,h,z},dye};
         };
-        patch(detailed?42:12,detailed?18:6,side,[&](double a,double b){return eye(a,b,false);},7);
-        for (bool upper : {false,true}) {
-            patch(detailed?24:10,detailed?8:3,upper?side:-side,[&](double a,double b) {
-                auto edge=eye(a,upper?1.:0.,true);
-                double px=fabs(edge.pos.x), shape=sin(a*tau*.5);
-                double h=edge.pos.y+(upper?1.:-1.)*(.45+shape*(upper?7.37:4.3))*b;
-                if (shut) h+=b*shape*(upper ? 10.59-2.01*a+.16*side : -.18-.79*a);
-                double depth=mix(edge.pos.z-front(px,edge.pos.y),-.56,b)+.93*shape*sin(b*tau*.5);
-                if (upper) depth-=.48*shape*bell((b-.72)/.13);
-                Vec tint=upper ? blend({.648,.428,.314},{.869,.618,.471},sin(b*tau*.5)) :
-                                 blend({.837,.589,.466},complexion(px,h),b);
-                if (upper) {
-                    double lash=shut ? smooth(0.,.137,b) : smooth(.03,.204,b);
-                    tint=blend({.172,.093,.065},tint,lash);
-                    if (shut) tint=blend(tint,complexion(px,h),.37*lash);
-                    tint=tint*(1.-.098*bell((b-.7)/.115));
-                } else if (!shut) {
-                    tint=blend(tint,{.468,.275,.171},smooth(.38,.91,a)*bell(b/.17));
+        patch(detailed?28:12,detailed?10:4,side,eye,7);
+        for(bool upper:{false,true}) {
+            patch(detailed?28:12,detailed?16:6,upper?side:-side,[&](double a,double b) {
+                auto rim=eye(a,upper?1.:0.).pos;
+                double shape=sin(a*tau*.5);
+                double falloff=smooth(.0,.44,shape);
+                double span=upper ? (shut?18.8:9.1) : (shut?6.65:6.39);
+                double h=rim.y+(upper?1.:-1.)*b*(.31+span*shape);
+                double px=rim.x+side*(a-.5)*b*(2.2+2.4*shape);
+                double rise=rim.z-front(rim.x,rim.y);
+                double lip=falloff*(.96*bell((b-.27)/.238)+.89*bell((b-.087)/.067));
+                double d=mix(rise,-.37,smooth(.09,1.,b))+lip;
+                if(upper) d-=.64*shape*bell((b-.67)/.148);
+                Vec tint=complexion(px,h);
+                if(upper) {
+                    double crease=bell((b-.712)/.136);
+                    tint=blend(tint,{.523,.292,.223},.48*crease*shape);
+                    double lash=(1.-smooth(.043,shut?.101:.192,b))*(.32+.68*smooth(.07,.43,a));
+                    tint=blend(tint,{.171,.096,.08},lash);
+                } else {
+                    tint=blend(tint,{.367,.216,.177},.84*bell(b/.118));
+                    tint=blend(tint,{.997,.831,.713},.55*bell((b-.177)/.071));
+                    tint=blend(tint,{.553,.361,.303},.23*shape*bell((b-.36)/.14));
                 }
-                tint=blend(tint,complexion(px,h),smooth(.71,.97,b));
-                return local(px,h,depth,tint);
+                tint=blend(tint,complexion(px,h),smooth(.74,1.,b));
+                return SamplePoint{{px,h,front(px,h)+d},tint};
             },4,true);
         }
-        // Shape the lash line in profile too. The edge sweeps up from the
-        // upper lid and folds down with the blink rather than floating.
-        patch(detailed?30:12,3,side,[&](double a,double b) {
-            auto base=eye(a,1.,true);
-            double taper=.015+pow(std::max(0.,sin(a*tau*.5)),.65)*smooth(.04,.52,a);
-            double flare=smooth(.64,1.,a)*(1.-smooth(.83,1.,a));
-            double px=fabs(base.pos.x)+b*flare*2.81;
-            double h=base.pos.y+b*((shut?.37:.64)*taper+1.32*flare);
-            double d=base.pos.z-front(fabs(base.pos.x),base.pos.y)+.09+b*(1.87*taper+.24*flare);
-            return local(px,h,d,{.136,.075,.052});
+        patch(detailed?28:12,3,side,[&](double a,double b) {
+            auto base=eye(a,1.).pos;
+            double blade=.006+pow(std::max(0.,sin(a*tau*.5)),.73)*smooth(.12,.57,a);
+            double flare=smooth(.52,.85,a)*(1.-smooth(.82,1.,a));
+            double h=base.y+b*((shut?.37:1.29)*blade+1.36*flare);
+            double px=base.x+side*b*(1.21*blade+2.96*flare);
+            double d=base.z+.24+b*(2.94*blade+.63*flare);
+            Vec lash=blend({.121,.075,.059},{.281,.169,.103},smooth(.58,1.,b));
+            return SamplePoint{{px,h,d},lash};
         });
-        patch(detailed?26:8,detailed?6:3,side,[&](double a,double b) {
-            double px=11.7+45.9*a+2.53*b, outer=smooth(.57,1.,a);
-            double h=11.28+4.58*sin(a*2.53)-6.6*outer+.82*side+.78*a;
-            double thick=(2.98+.26*sin(a*8))*(1.-.964*outer)*(.48+.52*smooth(0.,.18,a));
-            h+=(2*b-1)*thick+.145*sin(a*58.+side+b*1.4);
-            double fade=.47*smooth(.51,1.,fabs(2.*b-1.))+.37*bell(a/.125);
-            auto hair=Vec{.231,.122,.076}*(1.+.58*b+.155*sin(a*97.-b*1.4));
-            return local(px,h,.6+sin(b*tau*.5)*.65,blend(hair,complexion(px,h),fade));
+        // A short, softly angled brow. The two arches have subtly different
+        // heights, leaving a little expression even when the head is still.
+        patch(detailed?30:10,detailed?6:3,side,[&](double a,double b) {
+            double px=11.3+44.21*a+1.9*b, outer=smooth(.59,1.,a);
+            double h=10.54+5.01*sin(2.48*a)-5.16*outer+.81*a+side*(.62+1.07*a);
+            double thick=(2.63+.29*sin(a*7.7))*(1.-.98*outer)*(.46+.54*smooth(.0,.15,a));
+            h+=(2*b-1)*thick+.085*sin(55.*a+side+b*.95);
+            double fade=.42*smooth(.52,1.,fabs(2.*b-1.))+.46*bell(a/.106);
+            Vec brow=Vec{.249,.144,.106}*(1.+.45*b+.136*sin(a*91.-b*1.9));
+            return local(px,h,.52+.52*sin(b*tau*.5),blend(brow,complexion(px,h),fade));
         });
-        if (detailed) {
-            patch(8,3,side,[&](double a,double b) {
-                double px=5.35+6.8*a;
+        if(detailed) {
+            patch(10,4,side,[&](double a,double b) {
+                double px=5.44+7.31*a;
                 double arch=sin(a*tau*.5);
-                double y=-44.9+1.45*a+.67*arch+(2*b-1)*(.08+arch*1.04);
-                Vec tint=blend(complexion(px,y),{.27,.097,.078},arch*sin(b*tau*.5));
-                return local(px,y,.45,tint);
+                double h=-43.46+1.42*a+.88*arch+(2*b-1)*(.12+1.04*arch);
+                return local(px,h,.41,blend(complexion(px,h),{.441,.237,.19},arch*sin(b*tau*.5)));
             });
         }
     }
-    patch(detailed?36:14,detailed?14:6,1,[&](double a,double b) {
-        double t=a*2-1, side=fabs(t), full=1.-.976*side*side, v=2*b-1;
-        double mid=-64.95+1.32*side*side-.58*bell((side-.39)/.25)+.63*t;
-        double h=mid+v*full*(v<0?7.73:5.3+1.72*bell((side-.27)/.23));
-        double px=t*23.21;
-        Vec tint=v>0 ? Vec{.777,.46,.382} : Vec{.902,.552,.462};
-        tint=blend({.381,.204,.163},tint,smooth(.0,.195,fabs(v)));
-        tint=blend(tint,{.983,.761,.642},.39*bell((v+.54)/.17)*bell((t-.18)/.31));
-        tint=blend(tint,complexion(px,h),std::max(smooth(.43,.99,fabs(v)),.58*smooth(.76,1.,side)));
-        double depth=.18+full*(1.-v*v)*(1.52+.92*bell((fabs(v)-.43)/.34));
+    patch(detailed?40:16,detailed?16:6,1,[&](double a,double b) {
+        double t=a*2-1, side=fabs(t), full=1.-.985*side*side, v=2*b-1;
+        double mid=-62.77+3.44*side*side-.31*bell(side/.175)+.31*bell((side-.23)/.184)
+                  -.71*bell((side-.53)/.275)+1.44*t;
+        double h=mid+v*full*(v<0?8.35:5.21+1.56*bell((side-.29)/.258));
+        double px=t*23.64;
+        Vec tint=v>0 ? Vec{.769,.462,.376} : Vec{.933,.536,.451};
+        tint=blend({.448,.245,.191},tint,smooth(.0,.157+.042*bell(t/.36),fabs(v)));
+        tint=blend(tint,{.985,.777,.652},.4*bell((v+.51)/.155)*bell((t-.136)/.26));
+        double fade=std::max(smooth(.48,.97,fabs(v)),.87*smooth(.59,1.,side));
+        tint=blend(tint,complexion(px,h),fade);
+        double depth=.226+full*(1.-v*v)*(1.85+1.11*bell((fabs(v)-.47)/.29));
         return SamplePoint{{px,h,front(px,h)+depth},tint};
     },4,false,true);
+    // Store the shared cheek and brow weights in otherwise unused skin
+    // coordinates. They deform tissue and inlaid details together at run time.
+    for(auto& v:mesh.vertices) {
+        if(v.uv.z!=4.f) continue;
+        double x=v.pos.x*1000., y=v.pos.y*1000.;
+        v.uv.x=float(bell((fabs(x)-22.)/12.)*bell((y+61.)/10.)*(x>0.?1.:.47));
+        v.uv.y=float(bell((fabs(x)-32.)/19.)*bell((y-14.)/8.)*(x>0.?1.:.53));
+    }
     return mesh;
 }
 
 void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,Vec x,Vec f,
                   Vec lateral,Vec forward,double stride,double weight) {
     const bool hatOn=peer.outfit&1;
-    double pitch=std::clamp(dot(peer.forward,unit(peer.foot)),-.52,.48);
-    Vec vertical=unit(u-f*pitch+x*(.027+.014*weight));
-    Vec front=unit(cross(vertical,x)), right=cross(front,vertical);
+    double time=peer.clock+peer.id*.827;
+    double ease=(1.-std::clamp(peer.movement,0.,1.))*(1.-peer.swim)*(1.-peer.restAmount);
+    double pitch=std::clamp(dot(peer.forward,unit(peer.foot)),-.52,.48)+.009*ease*sin(time*1.59);
+    Vec vertical=unit(u-f*pitch+x*(.022+.014*weight+.013*ease*sin(time*.87)));
+    Vec front=unit(cross(vertical,x+f*(.022*ease*sin(time*.71))));
+    Vec right=cross(front,vertical);
     // Pivot near the top of the neck to keep the jaw clear when looking up.
-    const Basis head{body.at(0,1.547,.018)+vertical*.059,right,vertical,front};
+    const Basis head{body.at(0,1.535,.018)+vertical*.059,right,vertical,front};
     auto point=[&](double a,double b,double c){return head.at(a,b,c);};
     static const Mesh face=sculptPortrait(true), distant=sculptPortrait(false);
     static const Mesh asleep=sculptPortrait(true,true), farAsleep=sculptPortrait(false,true);
@@ -292,6 +328,15 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
     auto blink=[](double t){ return smooth(0.,.067,t)*(1.-smooth(.094,.204,t)); };
     double shut=std::max(blink(blinkClock-2.85),blink(blinkClock-8.03));
     if (peer.posture==2) shut=std::max(shut,smooth(.48,.78,peer.restAmount));
+    // Brief changes of fixation keep the irises together and respect sleep.
+    double still=(1.-shut)*(1.-std::clamp(peer.movement,0.,1.));
+    auto glance=[&](double t,double hold){
+        return smooth(t,t+.091,blinkClock)*(1.-smooth(t+hold,t+hold+.13,blinkClock));
+    };
+    double gazeX=still*(.165*glance(1.17,.81)-.192*glance(4.14,1.22)+.076*glance(7.1,.64));
+    double gazeY=still*(.054*glance(1.17,.81)-.09*glance(4.14,1.22));
+    double expression=.00115*still*sin(time*.82);
+    double inquiry=.00125*still*glance(1.17,1.1)-.00087*shut;
     auto offset=uint32_t(mesh.vertices.size());
     for (size_t i=0;i<source.vertices.size();++i) {
         auto vertex=source.vertices[i];
@@ -302,25 +347,42 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
             vertex.material=Vec(vertex.material)*(1.-shut)+Vec(q.material)*shut;
         }
         auto p=vertex.pos, n=vertex.normal;
-        if (hatOn && p.y>.05f) p.y=.05f+.83f*(p.y-.05f);
+        if(vertex.uv.z==7.f) {
+            double side=p.x>0 ? 1. : -1.;
+            vertex.uv={(p.x*1000.-30.33*side)/7.89-gazeX,
+                       (p.y*1000.+3.96-.32*side)/7.89-gazeY,7.};
+        }
+        if(p.z>.06f && vertex.uv.z==4.f) {
+            p.y+=float(expression*vertex.uv.x+inquiry*vertex.uv.y);
+        }
+        if (p.y>.05f) p.y=.05f+(hatOn?.83f:.902f)*(p.y-.05f);
         vertex.pos=point(p.x,p.y,p.z);
         vertex.normal=right*n.x+vertical*n.y+front*n.z;
         mesh.vertices.push_back(vertex);
     }
     for (auto index:source.indices) mesh.indices.push_back(offset+index);
 
-    const Vec skin=explorerSkin, chestnut{.299,.155,.115};
+    const Vec skin=explorerSkin, chestnut{.272,.147,.109};
     const Vec brass{.899,.637,.284};
     if (model.detail) {
         for (double side : {-1.,1.}) {
             const Basis ear=head.shifted(.071*side,-.025,.008);
             model.material=4;
-            model.form(ear,skin,{{-.027,.003,.006,.005},{-.019,.008,.011,.003},
-                {-.009,.009,.014,-.002,0,.86},{.007,.012,.016,-.003,0,.72},
-                {.017,.012,.016,-.004},{.025,.008,.012,-.004},{.029,.002,.004,-.004}},12);
+            model.form(ear,skin,{{-.027,.001,.003,.005},{-.025,.005,.008,.004},
+                {-.02,.008,.011,.003},{-.014,.009,.013,.001,0,.91},
+                {-.006,.01,.015,-.002,0,.81},{.005,.011,.016,-.003,0,.79},
+                {.014,.012,.016,-.004,0,.92},{.021,.011,.015,-.004},
+                {.026,.007,.011,-.004},{.029,.002,.004,-.004}},16,0.,
+                [side](Vec& p,double& shade,int,double a,double b) {
+                    double u=(p.y-.002)*69.;
+                    double concha=exp(-u*u-5.*b*b)*std::max(.0,side*a);
+                    p.x-=side*.005*concha;
+                    shade*=1.-.31*concha;
+                });
             model.material=6;
             model.form(ear.shifted(.008*side,-.02,.011),brass,
-                {{-.004,.001,.001},{0,.004,.004},{.004,.001,.001}},8);
+                {{-.004,.001,.001},{-.0025,.0032,.0032},{0,.004,.004},
+                 {.0025,.0032,.0032},{.004,.001,.001}},12);
         }
     }
     // The darker underlayer fills the crown and nape. A broken side part
@@ -357,12 +419,13 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         // head space, with the wide axis lying against the temple. The outer
         // contour follows a cubic through the keys even at oblique angles.
         auto lock=[&](Vec tone,std::initializer_list<Knot> path) {
-            int cuts=shape.detail?5:1;
+            int cuts=shape.detail?6:2;
             int last=int(path.size())-1;
             Vec prior=path.begin()->center;
             double girth=0;
             for (auto k:path) girth=std::max(girth,k.width);
-            shape.sweep(tone,shape.detail?10:6,last*cuts+1,girth*4.7,[&](int i,double& length) {
+            const auto first=result.vertices.size();
+            shape.sweep(tone,shape.detail?(girth>.011?16:8):6,last*cuts+1,girth*4.7,[&](int i,double& length) {
                 int j=std::min(i/cuts,last-1);
                 double t=double(i-j*cuts)/cuts;
                 auto key=path.begin()+j;
@@ -391,69 +454,96 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
                 double fade=profile(&Knot::light);
                 return [=](double r,double z,double& light,Vec&) {
                     double ridge=1.-r*r;
-                    double glimmer=std::max(0.,.82-3.*fabs(r+.56));
-                    Vec q=p+across*(r*w)+out*(h*(z+.25*r*ridge+.12*glimmer));
-                    light=fade*(.84+.12*z+.081*r+.082*ridge+.171*glimmer);
+                    double sweep=std::clamp(.5+.5*cos(4.1*r+.33),.0,1.);
+                    double vein=exp(-50.*(r-.39)*(r-.39));
+                    Vec q=p+across*(r*w)+out*(h*(z+.112*r*ridge+.045*vein));
+                    light=fade*(.84+.107*z+.068*r+.139*sweep+.07*vein);
                     return scalp.at(q.x,q.y,q.z);
                 };
             });
+            // Combed waves read as a continuous surface at the crown. Bend
+            // the normals slightly toward the scalp where locks overlap.
+            for(size_t i=first;i<result.vertices.size();++i) {
+                auto& v=result.vertices[i];
+                Vec pos=v.pos, n=v.normal;
+                Vec out=unit({pos.x*1.38,pos.y*.95,pos.z-.01});
+                double w=.61*smooth(-.018,.068,pos.y)*smooth(-.49,.25,dot(n,out));
+                v.normal=unit(n*(1.-w)+out*w);
+            }
         };
         // One broad wave folds away from the part over the brow. Keep the
         // opposite temple swept back so the face reads asymmetrically.
-        lock(dye*1.14,{
-            {{.032,.054,.086},.007,.002,.66},{{.018,.069,.095},.02,.005,.84},
-            {{-.009,.071,.103},.028,.008},{{-.039,.063,.1},.025,.007,1.07},
-            {{-.067,.048,.086},.021,.006},{{-.084,.025,.062},.015,.006},
-            {{-.088,.009,.038},.009,.005},{{-.082,-.023,.025},.0004,.0004}});
-        lock(dye*1.05,{
-            {{.022,.053,.081},.009,.003,.78},{{.033,.062,.09},.016,.005},
-            {{.059,.058,.079},.018,.006},{{.073,.045,.063},.019,.007},
-            {{.082,.035,.04},.021,.008},{{.088,.028,.008},.017,.007},
-            {{.089,.012,-.028},.009,.004},{{.083,-.017,-.051},.0005,.0005}});
+        // Sweep through the part itself to avoid exposing the starts of
+        // several locks where they converge on the hairline.
+        lock(dye*1.12,{
+            {{.083,-.017,-.051},.0005,.0005},{{.089,.012,-.028},.009,.004},
+            {{.088,.028,.008},.017,.007},{{.082,.035,.04},.021,.008},
+            {{.073,.045,.063},.019,.007},{{.059,.058,.079},.018,.006},
+            {{.045,.064,.091},.018,.005},{{.029,.058,.096},.012,.004,.83},
+            {{.017,.062,.103},.017,.006,.97},{{-.006,.064,.109},.024,.008},
+            {{-.037,.056,.102},.024,.008,1.05},{{-.061,.039,.092},.017,.007},
+            {{-.078,.018,.078},.013,.006},{{-.079,.002,.065},.009,.005},
+            {{-.077,-.028,.045},.0004,.0004}});
         if (!covered) {
             lock(dye*1.02,{
-                {{.027,.094,.034},.009,.003,.57},{{.01,.112,.049},.023,.007},
-                {{-.025,.117,.043},.033,.008},{{-.056,.102,.038},.036,.01},
+                {{.027,.091,.034},.009,.003,.61},{{.01,.109,.049},.024,.006},
+                {{-.025,.112,.043},.034,.006},{{-.056,.099,.038},.036,.008},
                 {{-.077,.078,.018},.031,.009},{{-.084,.039,.005},.019,.004},
                 {{-.089,.005,-.015},.001,.001}});
-            lock(dye*1.15,{
-                {{.031,.073,.072},.01,.005,.69},{{.012,.088,.085},.025,.008,.96},
-                {{-.018,.099,.082},.032,.009,1.06},{{-.051,.093,.067},.031,.009},
-                {{-.073,.075,.053},.032,.01},{{-.088,.045,.033},.022,.009},
-                {{-.095,.009,.016},.014,.008},{{-.095,-.02,.005},.003,.002}});
-            lock(dye*1.12,{
-                {{.019,.079,.065},.014,.004,.66},{{.032,.09,.065},.022,.008},
-                {{.058,.084,.048},.029,.007},{{.079,.063,.028},.027,.007},
-                {{.086,.05,-.003},.022,.007},{{.088,.033,-.025},.018,.005},
-                {{.089,.006,-.056},.009,.003},{{.082,-.01,-.07},.0003,.0003}});
+            lock(dye*1.13,{
+                {{.082,-.01,-.07},.0003,.0003},{{.089,.006,-.056},.009,.003},
+                {{.088,.033,-.025},.018,.005},{{.086,.05,-.003},.022,.007},
+                {{.079,.063,.028},.027,.007},{{.058,.084,.048},.029,.007},
+                {{.036,.091,.066},.023,.007},{{.023,.084,.076},.019,.005,.78},
+                {{.012,.086,.085},.025,.007,.96},{{-.018,.092,.082},.032,.008,1.06},
+                {{-.051,.089,.067},.031,.008},{{-.073,.075,.053},.032,.01},
+                {{-.088,.045,.033},.022,.009},{{-.095,.009,.016},.014,.008},
+                {{-.095,-.02,.005},.003,.002}});
             if (shape.detail) {
                 lock(dye*1.29,{
-                    {{.021,.064,.096},.001,.001},{{.002,.087,.099},.006,.002},
+                    {{.017,.064,.09},.001,.001},{{.002,.087,.099},.006,.002},
                     {{-.023,.091,.099},.007,.002},{{-.051,.083,.087},.007,.003},
                     {{-.072,.065,.071},.005,.002},{{-.086,.045,.055},.0003,.0003}});
                 lock(dye*1.31,{
-                    {{.017,.061,.098},.001,.001},{{.001,.054,.111},.003,.001},
-                    {{-.023,.043,.113},.004,.0015},{{-.051,.035,.101},.004,.0015},
-                    {{-.069,.033,.083},.003,.001},{{-.081,.008,.064},.0003,.0003}});
+                    {{.028,.061,.094},.001,.001},{{.017,.051,.106},.006,.002},
+                    {{-.003,.042,.113},.009,.003},{{-.031,.036,.109},.009,.003},
+                    {{-.052,.027,.102},.007,.002},{{-.064,.009,.09},.003,.0018},
+                    {{-.062,-.006,.088},.0002,.0002}});
                 lock(dye*1.31,{
-                    {{.021,.069,.086},.001,.001},{{.037,.072,.093},.005,.0015},
+                    {{.029,.065,.085},.001,.001},{{.037,.072,.093},.005,.0015},
                     {{.059,.066,.084},.004,.002},{{.079,.051,.058},.003,.002},
                     {{.088,.044,.026},.003,.001},{{.091,.03,.002},.0003,.0003}});
             }
+        }
+        if(!covered && shape.detail) {
+            // Fine wisps escape the swept part, breaking the straight line
+            // across the brow. Their tips turn away from the eyelashes.
+            lock(dye*1.28,{
+                {{.023,.057,.098},.001,.0009},{{.017,.044,.106},.0028,.0013},
+                {{.006,.033,.112},.0024,.0013},{{-.011,.029,.113},.002,.001},
+                {{-.025,.029,.113},.0012,.0008},{{-.039,.024,.109},.00012,.00012}});
+            lock(dye*1.14,{
+                {{.029,.061,.087},.003,.0015},{{.043,.051,.099},.005,.0022},
+                {{.061,.043,.092},.004,.0019},{{.072,.03,.082},.003,.0013},
+                {{.075,.014,.074},.001,.0008},{{.067,.004,.076},.0002,.0002}});
+            lock(dye*1.29,{
+                {{.042,.061,.088},.001,.0006},{{.05,.052,.096},.0026,.0014},
+                {{.061,.044,.092},.002,.0009},{{.067,.031,.088},.0012,.0008},
+                {{.066,.016,.085},.00013,.00013}});
         }
         // A full curl at the jaw on one side, a much shorter return by the
         // earring on the other. Thin flyaways break the outline in rim light.
         lock(dye*1.18,{
             {{-.053,.063,.087},.008,.005},{{-.071,.041,.078},.014,.008},
-            {{-.08,.01,.063},.015,.01},{{-.076,-.021,.066},.012,.007},
-            {{-.073,-.041,.068},.011,.006},{{-.079,-.065,.053},.008,.005},
-            {{-.083,-.082,.042},.006,.003},{{-.078,-.098,.045},.004,.002},
-            {{-.064,-.113,.058},.0004,.0004}});
+            {{-.076,.011,.072},.014,.008},{{-.071,-.016,.075},.011,.006},
+            {{-.069,-.04,.073},.009,.005},{{-.077,-.064,.062},.009,.005},
+            {{-.084,-.082,.054},.007,.003},{{-.082,-.101,.06},.004,.002},
+            {{-.07,-.111,.058},.0004,.0004}});
         lock(dye*1.14,{
             {{.053,.051,.08},.008,.005},{{.072,.035,.067},.012,.007},
-            {{.079,.012,.049},.013,.008},{{.074,-.014,.049},.009,.005},
-            {{.073,-.035,.052},.006,.004},{{.078,-.052,.047},.003,.002},
-            {{.079,-.066,.038},.0004,.0004}});
+            {{.079,.012,.054},.012,.007},{{.074,-.014,.058},.009,.005},
+            {{.076,-.037,.058},.006,.003},{{.077,-.049,.057},.004,.003},
+            {{.072,-.061,.059},.0019,.0012},{{.064,-.069,.062},.0003,.0003}});
         if (shape.detail) {
             lock(dye*1.45,{
                 {{-.053,.049,.094},.001,.0008},{{-.067,.024,.086},.002,.001},
@@ -463,6 +553,15 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
                 {{.054,.059,.073},.001,.0005},{{.065,.039,.078},.002,.001},
                 {{.068,.018,.072},.002,.001},{{.067,-.003,.069},.001,.0007},
                 {{.069,-.015,.067},.0002,.0002}});
+            lock(dye*1.24,{
+                {{.068,.027,.06},.002,.001},{{.067,.008,.073},.003,.0014},
+                {{.064,-.016,.076},.0023,.0011},{{.068,-.035,.071},.001,.0009},
+                {{.065,-.045,.07},.00015,.00015}});
+        }
+        if (!covered) {
+            for(auto& v:result.vertices) {
+                if (v.pos.y>.05f) v.pos.y=.05f+.889f*(v.pos.y-.05f);
+            }
         }
         return result;
     };
@@ -499,9 +598,23 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         Vec collar=body.at(.109*sx+lag-.008*wave,1.46+.008*wave,.166*sz-.021+.027*edge)+drift*.76;
         Vec nearEnd=body.at(.11*sx+lag-.004*wave,1.434+.56*trim-.52*drop,.173*sz-.024+.017*edge)+drift;
         Vec end=body.at(.113*sx+lag+.011*wave,1.413+.9*trim-drop,.181*sz-.022+.009*edge)+drift*1.22;
+        // The underlayer ends above the layered tips. A few locks curl
+        // forward around the shoulder, leaving space below the jaw.
+        if(lift>0.) {
+            collar=collar+(right*(.006*sx)+front*(.016+.009*bend))*edge;
+            nearEnd=nearEnd+(right*(.005*sx)+front*(.021+.011*wave))*edge;
+            end=end+(right*(-.008*sx+.009*bend)+front*(.03+.008*wave)
+                     +body.vertical*(.007*wave-.006*bend))*edge;
+            // Keep both control points below the collar as the layered
+            // ends lift. A reversed tangent makes a sharp hook in profile.
+            end=end-body.vertical*std::max(0.,dot(end-collar,body.vertical)+.04);
+            nearEnd=nearEnd*.38+(collar+end)*.31;
+            nearEnd=nearEnd-body.vertical*std::max(0.,dot(nearEnd-collar,body.vertical)+.015);
+            end=end-body.vertical*std::max(0.,dot(end-nearEnd,body.vertical)+.017);
+        } else end=end+body.vertical*(.008+.005*wave);
         Vec offset=out*lift;
-        return Trail{point(.061*sx,.091,.074*sz-.011),
-            point(.085*sx,.049,.104*sz-.008)+across*.006+offset*.41,
+        return Trail{point(.026*sx+.006,.094,.043*sz-.009),
+            point(.075*sx,.065+.007*bend,.098*sz-.01)+across*.004+offset*.36,
             ear+offset*.84,nape+offset+across*(lift*.94*bend),
             shoulder+offset*(.94+.32*wave)-across*(lift*.75*bend),
             collar+offset*1.12-across*(lift*bend*.9-.006),
@@ -521,7 +634,7 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
     const int span=cols+1;
     mesh.vertices.resize(start+span*(rows+1));
     for (int i=0;i<=cols;++i) {
-        double a=3.88*(double(i)/cols-.5);
+        double a=3.24*(double(i)/cols-.5);
         auto path=hairPath(a,0,0);
         double shade=.815+.093*cos(a*28.)+.067*sin(a*19.);
         for (int j=0;j<=rows;++j) {
@@ -540,13 +653,13 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
             if (j<rows && i<cols)
                 mesh.indices.insert(mesh.indices.end(),{k,k+span,k+1,k+1,k+span,k+span+1});
         }
-    int count=model.detail?16:9;
+    int count=model.detail?18:9;
     for (int j=0;j<count;++j) {
         double phase=j*2.41+.36, curl=sin(phase);
         double a=-1.88+3.76*j/(count-1.)+.032*curl;
         Vec guide=right*cos(a)+front*sin(a);
-        double width=(model.detail?.019:.027)*(1.+.26*curl);
-        auto path=hairPath(a,phase,.009+.003*curl);
+        double width=(model.detail?.018:.027)*(1.+.26*curl)*(1.-.28*smooth(1.48,1.91,fabs(a)));
+        auto path=hairPath(a,phase,.008+.0028*curl);
         Vec tone=chestnut*(1.14+.13*curl+.09*cos(2.59*j));
         auto layer=[&](int steps,int sides,bool wisp) {
             double w=wisp?.0018:width;
@@ -557,14 +670,14 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
                 Vec next=samplePath(path,std::min(t+.018,1.));
                 Vec dir=unit(next-samplePath(path,std::max(t-.018,0.)));
                 Vec out=unit(cross(dir,guide)), tangent=cross(out,dir);
-                double tip=smooth(.63+.06*curl,1.,t);
-                if (wisp) current=current+out*(.005+.0025*curl)+
-                    tangent*(.0075*sin(t*7.+phase)+tip*.008);
+                double tip=smooth(.55+.055*curl,1.,t);
+                if (wisp) current=current+(out*(.005+.0025*curl)+
+                    tangent*(.0075*sin(t*7.+phase)+tip*.008))*smooth(.075,.29,t);
                 length+=(current-center).length();
                 center=current;
-                double size=w*(.54+.52*smooth(0.,.28,t))*(1.-.975*tip);
-                double depth=size*(wisp?.67:.354);
-                double sheen=(wisp?1.33:1.04)*(.8+.29*smooth(.1,.7,t));
+                double size=w*(.04+1.02*smooth(.01,.265,t))*(1.-.98*tip);
+                double depth=size*(wisp?.63:.321);
+                double sheen=(wisp?1.28:1.04)*(.84+.24*smooth(.1,.7,t));
                 return [=](double r,double n,double& light,Vec&) {
                     light=sheen*(.94+.116*n-.095*r);
                     return current+tangent*(size*r)+out*(depth*n);

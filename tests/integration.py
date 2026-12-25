@@ -373,7 +373,7 @@ def check(source, path):
                     deadline = time.monotonic() + 70
                     while result.poll() is None and time.monotonic() < deadline:
                         if (client / "engine" / "ready-for-pack").exists():
-                            sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skypack"
+                            sample = Path(__file__).resolve().parents[1] / "examples" / "Celadon-Vase.skypack"
                             shutil.copyfile(sample, path / "assets" / sample.name)
                             break
                         time.sleep(.05)

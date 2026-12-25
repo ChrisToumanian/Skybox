@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from integration import host, edit_pack
 
-sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skypack"
+sample = Path(__file__).resolve().parents[1] / "examples" / "Celadon-Vase.skypack"
 materials = ("Fired Brick", "Fieldstone", "Sandstone", "White Marble", "Slate Tile",
              "Parquet Oak", "Hammered Copper", "Weathered Bronze", "Terrazzo", "Shoji Panel")
 
@@ -179,7 +179,7 @@ def run(stage, target):
     shutil.copytree(stage, target, ignore=shutil.ignore_patterns("data", "cache", "*.log"))
     packs = target / "assets"
     tv = packs / "CRT-TV.skypack"
-    new = packs / "Jade.skypack"
+    new = packs / sample.name
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -206,7 +206,7 @@ def run(stage, target):
         for peer in (a, b):
             assert peer.read("ICON")[1] == "6" and peer.icons[6] == updated_icon
         print("PASS: streamed icons, icon-only hot reload, unsafe archives ignored")
-        variant(sample, new, "example.jade", "Locked Jade", 'def interact(event):\n    return "deny"\n')
+        variant(sample, new, "example.vase", "Locked Vase", 'def interact(event):\n    return "deny"\n')
         row = a.read("ASSET")
         assert row == b.read("ASSET") and row[1:3] == ["8", "0"]
         fetch(b, row)
@@ -214,7 +214,7 @@ def run(stage, target):
         a.read("PONG")
         shutil.copyfile(sample, new)
         row = a.read("ASSET")
-        assert row == b.read("ASSET") and row[9:] == ["Jade", "Cluster"]
+        assert row == b.read("ASSET") and row[9:] == ["Celadon", "Vase"]
         for yaw in (0, 1, -1, 2, -2, 3):
             time.sleep(.18)
             a.send(f"ACT 0 {yaw} -0.75 8\nPING")

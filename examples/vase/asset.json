@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "example.vase",
+  "name": "Celadon Vase",
+  "kind": "prop",
+  "model": "vase.obj",
+  "size": 0.64,
+  "color": "75B6A3",
+  "icon": "icon.png",
+  "script": "script.py"
+}

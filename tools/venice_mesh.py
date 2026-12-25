@@ -21,18 +21,54 @@ class Mesh:
         self.faces=[]
         self.cap=0.
         self.uvs={}
+        self.normals={}
 
-    def tri(self,a,b,c,part): self.faces.append(((a,b,c),part))
+    def tri(self,a,b,c,part,uv=None):
+        face=(a,b,c)
+        self.faces.append((face,part))
+        if uv: self.uvs[face]=uv
     def quad(self,a,b,c,d,part,uv=None):
         face=(a,b,c,d)
         self.faces.append((face,part))
         if uv: self.uvs[face]=uv
 
-    def _prism(self,p,part):
-        for f in ((0,2,3,1),(4,5,7,6),(0,4,6,2),(1,3,7,5),(0,1,5,4),(2,6,7,3)):
-            self.quad(*(p[i] for i in f),part)
+    def _prism(self,p,part,bevel=0,through=None):
+        sides=((0,2,3,1),(4,5,7,6),(0,4,6,2),(1,3,7,5),(0,1,5,4),(2,6,7,3))
+        if not bevel:
+            # A tenon passing into solid timber has no visible end grain.
+            for axis,f in zip("zzxxyy",sides):
+                if axis!=through:
+                    self.quad(*(p[i] for i in f),part)
+            return
+        # Keep each broad face flat. The normal rolls only across the
+        # narrow chamfer between the two matching inset edges.
+        edges=[sub(p[1<<j],p[0]) for j in range(3)]
+        width=min(bevel,.42*min(hypot(*edge) for edge in edges))
+        corners=[[] for _ in p]
+        pairs={}
+        for ids in sides:
+            face=[]
+            for k,i in enumerate(ids):
+                nxt=ids[(k+1)%4]
+                a,b=(unit(sub(p[j],p[i])) for j in (nxt,ids[k-1]))
+                q=tuple(v+width*(u+w) for v,u,w in zip(p[i],a,b))
+                self.normals[q]=cross(a,b)
+                face.append(q)
+                corners[i].append(q)
+            self.quad(*face,part)
+            for j,i in enumerate(ids):
+                a,b=ids[j-1],i
+                q,r=face[j-1],face[j]
+                if (b,a) in pairs:
+                    u,v=pairs[b,a]
+                    self.quad(r,q,v,u,part)
+                else:
+                    pairs[a,b]=q,r
+        for a,b,c in corners:
+            if dot(cross(sub(b,a),sub(c,a)),self.normals[a])<0: b,c=c,b
+            self.tri(a,b,c,part)
 
-    def box(self,center,size,part,tilt=0,yaw=0,roll=0):
+    def box(self,center,size,part,tilt=0,yaw=0,roll=0,bevel=0,through=None):
         cx,cy,cz=center
         p=[]
         for i in range(8):
@@ -41,9 +77,9 @@ class Mesh:
             x,z=x*cos(yaw)+z*sin(yaw),z*cos(yaw)-x*sin(yaw)
             x,y=x*cos(roll)-y*sin(roll),y*cos(roll)+x*sin(roll)
             p.append((x+cx,y+cy,z+cz))
-        self._prism(p,part)
+        self._prism(p,part,bevel,through)
 
-    def beam(self,a,b,width,depth,part):
+    def beam(self,a,b,width,depth,part,bevel=0):
         y=unit(sub(b,a))
         x=unit(cross(y,(0,0,1) if abs(y[2])<.999 else (0,1,0)))
         z=cross(x,y)
@@ -51,23 +87,32 @@ class Mesh:
         for i in range(8):
             base=b if i&2 else a
             p.append(tuple(base[k]+x[k]*width*(.5 if i&1 else -.5)+z[k]*depth*(.5 if i&4 else -.5) for k in range(3)))
-        self._prism(p,part)
+        self._prism(p,part,bevel)
 
-    def profile(self,x,z,rings,part,steps=16):
+    def profile(self,x,z,rings,part,steps=16,turned=False):
         prev=None
-        for y,r in rings:
+        if turned:
+            # Revolve the meridian normal too. Narrow spindles keep a
+            # continuous highlight without needing a dense angular mesh.
+            slopes=[unit((b-a,c-d)) for (a,c),(b,d) in zip(rings,rings[1:])]
+        for j,(y,r) in enumerate(rings):
             layer=[(x+r*cos(t*tau/steps),y,z+r*sin(t*tau/steps)) for t in range(steps)]
+            if turned and r:
+                radial,up=unit(tuple(map(sum,zip(slopes[max(0,j-1)],slopes[min(j,len(slopes)-1)]))))
+                for t,pt in enumerate(layer):
+                    self.normals[pt]=(cos(t*tau/steps)*radial,up,sin(t*tau/steps)*radial)
             if prev:
                 for i in range(steps):
                     self.quad(prev[i-1],layer[i-1],layer[i],prev[i],part)
             prev=layer
 
-    def bake(self):
+    def bake(self, weld=False):
         pts=[p for poly,_ in self.faces for p in poly]
         self.center=tuple((min(axis)+max(axis))*.5 for axis in zip(*pts))
         self.size=tuple(max(axis)-min(axis) for axis in zip(*pts))
         vertices=bytearray()
         indices=[]
+        shared={}
         # Smooth across UV/finish splits, but respect hard corners. Quad
         # diagonals are never counted, so triangulation can't bias the rim.
         def key(p): return tuple(round(x*1e6) for x in p)
@@ -91,23 +136,46 @@ class Mesh:
             for pt in face:
                 adjacent.setdefault(key(pt),[]).append(n)
         for face,part,a,u,v,n in faces:
-            i=len(vertices)//36
             coords=self.uvs.get(face)
+            # Carry the grain along the long edge of a rail, stile or plank.
+            if not coords and part in (6,8,9,10,27,31) and len(face)==4:
+                edge=sub(face[3],a)
+                if hypot(*edge)>hypot(*sub(face[1],a)):
+                    u=unit(edge)
+                    v=cross(n,u)
+            ids=[]
+            # Stone courses and paving are sampled in world coordinates.
+            # Their face seams carry no UV information, even under stretch.
+            projected=part in (2,3,41)
             for j,pt in enumerate(face):
                 rel=sub(pt,a)
                 neighbors=adjacent[key(pt)]
                 smooth=n if len(neighbors)==1 else unit(tuple(map(sum,zip(
                         *(d for d in neighbors if dot(d,n)>.735)))))
+                smooth=self.normals.get(pt,smooth)
                 st=coords[j] if coords else (dot(rel,u),dot(rel,v))
-                vertices.extend(struct.pack("<8fI",*sub(pt,self.center),*smooth,*st,part+256*round(self.cap*100)))
-            indices.extend((i,i+1,i+2))
-            if len(face)==4: indices.extend((i,i+2,i+3))
+                if projected: st=(0.,0.)
+                packed=struct.pack("<8fI",*sub(pt,self.center),*smooth,*st,part+256*round(self.cap*100))
+                # Furniture shares identical packed vertices. Keep separate
+                # texture bases for stretched faces, except their invariant
+                # zero origin and the world-projected finishes above.
+                idx=shared.get(packed)
+                if idx is None:
+                    idx=len(vertices)//36
+                    if weld or st==(0.,0.): shared[packed]=idx
+                    vertices.extend(packed)
+                ids.append(idx)
+            for j in range(1,len(face)-1):
+                if len({key(face[0]),key(face[j]),key(face[j+1])})==3:
+                    indices.extend((ids[0],ids[j],ids[j+1]))
+        if len(vertices)>36*16384 or len(indices)>49152:
+            raise ValueError(f"Mesh exceeds OWM budget: {len(vertices)//36} vertices, {len(indices)} indices")
         return (struct.pack("<4sII",b"OWM1",len(vertices)//36,len(indices))+vertices+
                 struct.pack("<%dH"%len(indices),*indices))
 
     def icon(self):
         # Orthographic thumbnails from the same faces as the placed model.
-        w=96
+        w=192
         pix=bytearray(w*w*4)
         depth=[-1.e9]*(w*w)
         eye=unit((.49,.37,1))
@@ -140,6 +208,19 @@ class Mesh:
                             pix[i*4:i*4+4]=rgba
         def chunk(key,data):
             return struct.pack(">I",len(data))+key+data+struct.pack(">I",zlib.crc32(key+data))
-        raw=b"".join(b"\0"+pix[i:i+4*w] for i in range(0,len(pix),4*w))
-        return (bytes.fromhex("89504e470d0a1a0a")+chunk(b"IHDR",struct.pack(">IIBBBBB",w,w,8,6,0,0,0))+
+        # Downsample premultiplied coverage so thin rails and foliage keep
+        # clean silhouettes over both dark and light inventory backgrounds.
+        raw=bytearray()
+        for y in range(0,w,2):
+            raw.append(0)
+            for x in range(0,w,2):
+                i=(y*w+x)*4
+                taps=(i,i+4,i+w*4,i+w*4+4)
+                alpha=sum(pix[t+3] for t in taps)
+                if alpha:
+                    raw.extend(round(sum(pix[t+c]*pix[t+3] for t in taps)/alpha) for c in range(3))
+                    raw.append(round(alpha*.25))
+                else:
+                    raw.extend(b'\0'*4)
+        return (bytes.fromhex("89504e470d0a1a0a")+chunk(b"IHDR",struct.pack(">IIBBBBB",w//2,w//2,8,6,0,0,0))+
                 chunk(b"IDAT",zlib.compress(raw,9))+chunk(b"IEND",b""))

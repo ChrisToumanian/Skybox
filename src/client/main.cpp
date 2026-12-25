@@ -196,6 +196,7 @@ class Game {
     }
     struct Remote {
         Visitor shown, target;
+        Vec velocity{}; // Estimated between network snapshots for swim poses.
         double received = 0;
     };
     std::map<uint32_t, Remote> nearby;
@@ -279,6 +280,18 @@ class Game {
         };
         return supportNormal=unit(up-body.axes.x*grade(body.axes.x)-body.axes.z*grade(body.axes.z));
     }
+    void updateSwimPose(Visitor& v, Vec velocity, bool active, double dt) {
+        const double w = 1. - exp(-17.*dt);
+        v.swim = mix(v.swim, active ? 1. : 0., w);
+        if (!active && v.swim < .001) v.swim = 0.;
+        if (!v.swim) return;
+        v.waterDepth = planet.radius - v.foot.length();
+        Vec up = unit(v.foot);
+        double rise = dot(velocity, up);
+        double inclination = atan2(rise, std::max(.30, (velocity - up*rise).length()));
+        v.swimPitch = mix(v.swimPitch, active ? inclination * v.movement : 0., w);
+        v.stroke = fmod(v.stroke + dt*(3.1 + 1.6*v.movement + 1.5*v.sprint), 6.28318530718);
+    }
     void updateOutfitPose(double dt) {
         auto& v=view.self;
         const auto& b=view.body;
@@ -304,6 +317,7 @@ class Game {
         v.name=sessionName;
         v.outfit=ui.outfit;
         v.movement=walking;
+        updateSwimPose(v,b.velocity,!boatId && !ui.flying && b.swimming(planet),dt);
     }
     void updateCamera(double dt) {
         const double target = zoomSteps ? std::min(24., 2.8*std::pow(1.22,zoomSteps-1)) : 0.;
@@ -791,14 +805,27 @@ class Game {
             if (ui.canShareLight && data >> other.lightOn >> other.posture &&
                 (other.posture<0 || other.posture>3)) return false;
             if (other.posture==1) data >> other.seatId;
+            if (!other.posture && planet.ocean) {
+                bool swimming;
+                // Older servers provide position only. With the new server,
+                // use its movement state even while a jumper is still submerged.
+                other.swim = (ui.canShareLight && (data >> swimming))
+                    ? swimming : other.foot.length() < planet.radius - 1.12;
+            }
             if (nearby.size() < 64 || nearby.count(other.id)) {
                 auto& player = nearby[other.id];
                 if ((other.foot - player.shown.foot).length2() > 9.)
                     player.shown = other;
                 player.shown.name = other.name;
                 player.shown.outfit = other.outfit;
+                const double received = now(), interval = received - player.received;
+                Vec displacement = other.foot - player.target.foot;
+                if (displacement.length2() > 9. || interval > .4)
+                    player.velocity = {};
+                else if (interval > .04)
+                    player.velocity = displacement / interval;
                 player.target = other;
-                player.received = now();
+                player.received = received;
             }
         } else if (key == "ARRIVE") {
             resetStorm();
@@ -1084,7 +1111,7 @@ class Game {
             return;
         }
         std::vector<Body> copies;
-        if (planet.avatars && !m.flying && (m.forward || m.strafe)) {
+        if (planet.avatars && !m.flying && !view.body.swimming(planet) && (m.forward || m.strafe)) {
             for (const auto& pair : nearby) {
                 Vec foot = pair.second.target.foot;
                 if ((foot-view.body.foot).length2()<5. && now()-pair.second.received<.7)
@@ -1126,11 +1153,18 @@ class Game {
                     sample.sitOn(dest.seatId ? nearbySeat(dest.foot,blocks,dest.seatId) : BenchSeat{});
                 else if (!sample.posture) sample.sitOn({});
                 double weight = 1. - exp(-dt * 18.);
-                double motion = smooth(.005, .085, (dest.foot-sample.foot).length());
+                Vec travel = dest.foot - sample.foot;
+                const bool afloat = dest.swim > .5;
+                // Use snapshot-to-snapshot speed. Differentiating the
+                // eased position would make the stroke pulse on each packet.
+                Vec velocity = remote.velocity;
+                double motion = afloat ? smooth(.46,2.68,velocity.length()) : smooth(.005,.085,travel.length());
                 sample.movement = mix(sample.movement, motion, weight);
                 sample.foot = sample.foot + (dest.foot - sample.foot) * weight;
                 sample.forward = unit(sample.forward + (dest.forward - sample.forward) * weight);
                 sample.stride += remainder(dest.stride - sample.stride, 6.283185307) * weight;
+                sample.sprint = mix(sample.sprint, afloat ? smooth(3.2,5.1,velocity.length()) : 0., weight);
+                updateSwimPose(sample, velocity, afloat, dt);
                 if (planet.avatars && showPlayers) {
                     if ((sample.foot - view.body.foot).length2() > .32)
                         view.visitors.push_back(sample);
@@ -1211,6 +1245,7 @@ class Game {
                          : view.body.swimming(planet)
                              ? keys[ui.physical(VK_SPACE)] - (keys[ui.physical(VK_CONTROL)] && !joining())
                              : int(jumpPressed);
+            m.waterJump = jumpPressed && !m.flying && !boatId && view.body.swimming(planet);
             jumpPressed = false;
             m.pitch = view.pitch;
             // An in-place turn still sends its facing to the server.
@@ -1235,12 +1270,14 @@ class Game {
             if (!boatId && !ui.flying)
                 sound.movement(before, view.body, planet, blocks, m.sprint != 0);
             pending.push_back(m);
-            net->sendLine("MOVE", m.seq, m.yaw, m.forward, m.strafe, m.sprint, m.vertical, m.pitch);
+            net->sendLine("MOVE", m.seq, m.yaw, m.forward, m.strafe, m.sprint, m.vertical, m.pitch, int(m.waterJump));
         }
         if (boatId) view.self.sitOn(nearbySeat(view.body.foot,blocks,boatId));
         bool onFoot = !boatId && !ui.flying && !swimming && view.body.velocity.length2() < .001;
         bool moving = walkInput || strafeInput;
-        walking = mix(walking, onFoot && moving ? 1. : 0., 1-std::exp(-15*dt));
+        bool afloat = !boatId && !ui.flying && view.body.swimming(planet);
+        double effort = afloat ? smooth(.46,2.68,view.body.velocity.length()) : (onFoot && moving ? 1. : 0.);
+        walking = mix(walking, effort, 1-std::exp(-15*dt));
         updateCamera(dt);
         if (!ui.flying && !swimming && view.body.swimming(planet))
             message(keyName(ui.physical(VK_SPACE)) + "   Rise      " + keyName(ui.physical(VK_CONTROL)) +
@@ -2190,7 +2227,7 @@ class Game {
         }
         if (key == VK_SPACE && (ui.page == Page::Play || ui.page == Page::Build)) {
             if (boatId && net) { net->sendLine("ASHORE"); return; }
-            if (!ui.flying && !view.body.swimming(planet)) jumpPressed = true;
+            if (!ui.flying) jumpPressed = true;
             return;
         }
         if (ui.buildMode()) {
@@ -3520,7 +3557,7 @@ class Game {
         ui.scroll = ui.overflow();
         if (fs::exists(home() / "test-live")) {
             std::ofstream(home() / "ready-for-pack") << "ready";
-            waitFor([&] { return assets[8].ready && assets[8].name == "Jade Cluster"; });
+            waitFor([&] { return assets[8].ready && assets[8].name == "Celadon Vase"; });
             ui.scroll = ui.overflow();
             keyDown('E');
             mouseClick(DecorationsTab);
@@ -3534,7 +3571,7 @@ class Game {
             waitFor([&] { return blocks.size() == existing + 1; });
             keyDown('2');
             pointAt(blocks.back().center);
-            capture("live-jade");
+            capture("live-vase");
             Sleep(190);
             action(1);
             waitFor([&] { return blocks.size() == existing; });
@@ -3749,8 +3786,18 @@ class Game {
         keys[VK_SPACE] = true;
         advance(185);
         keys[VK_SPACE] = false;
-        if (view.body.eye().length() <= planet.radius)
+        if (view.body.eye().length() <= planet.radius || view.self.swim < .98)
             throw std::runtime_error("Did not resurface");
+        keyDown(VK_SPACE);
+        keys[VK_SPACE] = true;
+        advance(27);
+        if (view.body.foot.length() < planet.radius+.87 || view.self.swim > .08)
+            throw std::runtime_error("Surface press did not launch");
+        advance(69);
+        keys[VK_SPACE] = false;
+        if (!view.body.atSurface(planet) || view.self.swim < .98)
+            throw std::runtime_error("Swim did not resume after a single jump");
+        report << "PASS: tap at surface for one jump, blend out and resume swimming" << std::endl;
         report << "PASS: pier traversal, swimming, diving, underwater build, resurfacing" << std::endl;
         keyDown('M');
         auto location = MAKELPARAM(win.w / 2 + 80, win.h / 2 - 38);
@@ -3996,6 +4043,7 @@ class Game {
             planet.hour = wrapHour(time + atan2(view.body.foot.z,view.body.foot.x)/solarRad);
         };
 #include "canal.inl"
+#include "catalog.inl"
         planet.weather = 1;
         for (int i = 0; i < 6; ++i) {
             view.body = destination(planet, Region(i));

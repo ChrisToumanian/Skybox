@@ -105,6 +105,30 @@ if (std::ifstream plan{folder/"canal.plan"}; plan) {
     scout("boatside",{.31,.776,1.25},.31,2.84,3.55,.07,-.164,.74,14.67);
     scout("study-sun",{.31,.776,1.25},.31,2.84,.97,.00,-.065,.58,14.67);
     scout("canal-walk",{.31,.776,1.25},.31,2.84,2.60,.04,-.15,.71,14.67);
+    view.self.movement=0.;
+    scout("pack-back",{11.69,.79,-1.83},.12,.0,3.27,.06,-.20,.72,14.39);
+    view.self.movement=1.;
+    view.self.stride=1.17;
+    scout("walk-side",{11.69,.79,-1.83},.12,1.98,3.58,.06,-.20,.72,14.39);
+    view.self.stride=0.;
+    auto stroke=[&](std::string label, double depth, double speed, double phase, double facing,
+                    double lift, double tilt, double inclination) {
+        view.self.swim=1.;
+        view.self.waterDepth=depth;
+        view.self.movement=speed;
+        view.self.swimPitch=inclination;
+        view.self.stroke=phase;
+        scout(label,{-5.,-depth,-9.},.44,facing,2.88,lift,tilt,.77,14.97);
+    };
+    stroke("swim-tread",1.28,0.,.83,2.85,.22,-.18,0.);
+    stroke("swim-side",1.28,1.,4.78,1.35,.48,-.27,0.);
+    stroke("swim-front",1.28,1.,.67,2.86,.07,-.128,0.);
+    stroke("swim-back",1.28,1.,3.8,.07,.78,-.35,0.);
+    stroke("swim-under",3.7,1.,.64,1.2,-.45,-.04,-.34);
+    stroke("swim-rise",3.7,1.,.81,2.38,-.31,-.089,.71);
+    stroke("swim-glide",2.8,1.,1.72,1.83,-.86,.12,.26);
+    stroke("swim-breathe",1.28,1.,4.37,1.96,.39,-.242,0.);
+    view.self={};
     view.cameraOffset={};
     plan.clear();
     std::string mode;

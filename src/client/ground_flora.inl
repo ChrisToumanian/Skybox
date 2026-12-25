@@ -5,7 +5,7 @@ struct GroundFlora {
     Mesh& m;
     Vec base;
     double h, turn, hue;
-    bool close, middle;
+    bool detail, close, middle;
     const Vec green{.312,.513,.174};
     const Vec shade{.141,.369,.18};
     const Vec honey{.996,.623,.071};
@@ -14,7 +14,8 @@ struct GroundFlora {
 
     GroundFlora(Mesh& mesh, Vec origin, double size, uint32_t seed, double distance)
         : m(mesh), base(origin), h(size), turn(hash32(seed)*tau/4294967296.),
-          hue(.86+.23*hash32(seed+7919u)/4294967296.), close(distance<21.), middle(distance<44.) {}
+          hue(.86+.23*hash32(seed+7919u)/4294967296.), detail(distance<9.),
+          close(distance<21.), middle(distance<44.) {}
 
     Vec at(Vec point) const { return base + point*h; }
     Vec ray(double angle) const { return radial(turn+angle); }
@@ -22,14 +23,15 @@ struct GroundFlora {
         m.vertices.push_back({at(p),n,color(kind,tint),{u,v,0}});
     }
     void stalk(Vec a, Vec b, double radius, Vec tint) {
-        stem(m,Blade,tint,at(a),at(b),radius*h,radius*h*.65,close?4:3);
+        stem(m,Blade,tint,at(a),at(b),radius*h,radius*h*.65,detail?6:close?4:3);
     }
     // A folded midrib with a lighter tip catches grazing light, even at
     // the edges of the larger tropical leaves.
     void blade(Vec origin, Vec end, Vec side, double width, double arch, Vec tint) {
         bool wide=width>.07;
         leaf(m, Blade, tint*hue, at(origin), at(end), side*(width*h), up*(arch*h),
-             0, close ? (wide?5:3) : middle?2:1, close && wide ? width*h*.31 : 0.);
+             0, detail ? (wide?8:5) : close ? (wide?5:3) : middle?2:1,
+             detail || (close && wide) ? width*h*.29 : 0.);
     }
     void rosetteLeaves(int count, double reach, double rise, double width, Vec tint) {
         int n=close?count:middle?(count+1)/2:4;
@@ -40,9 +42,13 @@ struct GroundFlora {
             blade(d*.023-up*.06,p,cross(d,up),width,rise*.31,tint*(.84+.24*t));
         }
     }
-    // Small, shaded pairs of pyramids read as individual florets on a
-    // raceme. A single one is also the distant silhouette of a whole bloom.
+    // Round each bud nearby. At a distance a pair of pyramids stands
+    // in for the silhouette of the whole flower head.
     void bud(Vec a, Vec b, double radius, Vec tint) {
+        if (close) {
+            floret(m,at(a),at(b),radius*h,tint);
+            return;
+        }
         Vec dir=unit(b-a), u=unit(cross(dir,fabs(dir.z)>.92?Vec{1,0,0}:Vec{0,0,1}));
         Vec v=cross(dir,u), c=a+(b-a)*.57;
         uint32_t k=uint32_t(m.vertices.size());
@@ -62,19 +68,24 @@ struct GroundFlora {
             return;
         }
         Vec dir=unit(b-a), u=unit(cross(dir,{1,0,0})), v=cross(dir,u);
-        int sides=close?10:5;
+        int sides=detail?(bell?20:35):close?15:10, rings=detail?8:close?5:3;
         uint32_t first=uint32_t(m.vertices.size());
-        for (int j=0;j<4;++j) {
-            double t=j/3.;
-            double r=bell ? (j==0?.22:j==1?.89:j==2?1.:.82) :
-                            (j==0?.27:j==1?.56:j==2?.73:1.);
+        for (int j=0;j<=rings;++j) {
+            double t=double(j)/rings;
+            double r=bell ? .25+.775*sin(t*2.43) : .24+.49*sin(t*1.54)+.28*t*t*t;
             for (int i=0;i<sides;++i) {
                 double angle=tau*i/sides;
                 Vec d=u*cos(angle)+v*sin(angle);
-                double lobe=j==3 && (i%2==0) ? (bell?.12:.18) : 0.;
-                Vec p=a+(b-a)*(t+lobe)+d*(radius*(r+.58*lobe));
-                Vec n=unit(d+dir*(bell?1.65*t-.79:-.46));
-                point(p,n,(low+(high-low)*t)*(i%2?.93:1.04));
+                double scallop=cos(5.*angle+.37);
+                double rim=smooth(.67,1.,t);
+                double lobe=rim*(.53+.47*scallop)*(bell?.112:.14);
+                double flare=bell?0.:.158*smooth(.78,1.,t);
+                Vec p=a+(b-a)*(t+lobe)+d*(radius*(r+.93*lobe+.047*scallop+flare));
+                Vec n=unit(d+dir*(bell?-.79*cos(t*2.43):-.29-.45*rim)
+                              +cross(dir,d)*(.24*sin(5.*angle+.37)));
+                Vec tint=(low+(high-low)*t)*(.93+.11*scallop);
+                double vein=smooth(.83,1.,scallop)*(1.-.68*rim);
+                point(p,n,tint+Vec{.152,.139,.12}*rim+Vec{.141,.15,.123}*vein);
                 if (j) {
                     uint32_t k=first+(j-1)*sides+i, q=first+(j-1)*sides+(i+1)%sides;
                     m.indices.insert(m.indices.end(),{k,q,k+sides,k+sides,q,q+sides});
@@ -83,8 +94,16 @@ struct GroundFlora {
         }
         auto center=uint32_t(m.vertices.size());
         point(a+(b-a)*.48,dir,bell?cream*.55:Vec{.813,.844,.637});
+        auto throat=first+(rings-2)*sides;
         for (int i=0;i<sides;++i)
-            m.indices.insert(m.indices.end(),{center,first+2*sides+i,first+2*sides+(i+1)%sides});
+            m.indices.insert(m.indices.end(),{center,throat+i,throat+(i+1)%sides});
+        if (detail && !bell) {
+            for (int i=0;i<5;++i) {
+                Vec d=u*cos(tau*i/5.)+v*sin(tau*i/5.);
+                Vec p=a+(b-a)*.79+d*(radius*.31);
+                bud(p-dir*(radius*.29),p+dir*(radius*.22),radius*.082,honey);
+            }
+        }
     }
     void petals(Vec origin, Vec axis, double radius, int count, double width, double curl, Vec tint) {
         if (!middle) {
@@ -96,6 +115,11 @@ struct GroundFlora {
             double angle=turn+tau*j/count;
             Vec d=u*cos(angle)+v*sin(angle), side=cross(axis,d);
             double length=radius*(.97+.112*sin(turn+j*3.6));
+            if (detail) {
+                petalRibbon(m,at(origin),axis,d,length*h,width,curl+.083*cos(j*2.1),
+                            sin(j*1.78+turn),tint);
+                continue;
+            }
             Vec mid=origin+(d*.51+axis*(.14+.29*curl))*length;
             Vec tip=origin+(d+axis*(curl+.095*cos(j*2.1)))*length;
             Vec normal=unit(axis-d*curl);
@@ -123,7 +147,7 @@ struct GroundFlora {
         // depressed crown. The pad shader supplies the fine areole clusters.
         Vec jade=Vec{.322,.542,.242}*hue;
         double height=.91+.18*sin(turn);
-        int sides=close?36:middle?24:9, rings=close?8:middle?5:4;
+        int sides=detail?60:close?36:middle?24:9, rings=detail?12:close?8:middle?5:4;
         for (int j=0;j<=rings;++j) {
             double t=double(j)/rings, a=(t-.5)*tau*.5;
             double y=.5+.5*sin(a), r=.39*pow(std::max(0.,cos(a)),.64);
@@ -131,7 +155,7 @@ struct GroundFlora {
                 double u=double(i)/sides, theta=tau*u+.13*t;
                 double rib=middle?cos(12.*tau*u):0.;
                 Vec d=ray(theta);
-                Vec n=unit(d*cos(a)+up*sin(a)+cross(up,d)*(.31*sin(12.*tau*u)));
+                Vec n=unit(d*cos(a)+up*sin(a)+cross(d,up)*(.51*cos(a)*sin(12.*tau*u)));
                 Vec p=d*(r*(1.+.098*rib))+up*(height*y-.087);
                 point(p,n,jade*(.64+.48*y+.127*rib),Pad,u,y);
                 if (j && i) {
@@ -142,8 +166,8 @@ struct GroundFlora {
         }
         if (close) {
             // Fine paired golden needles break the silhouette on each rib.
-            for (int i=0;i<12;++i) for (int j=2;j<7;++j) {
-                double t=j/8., angle=(t-.5)*tau*.5;
+            for (int i=0;i<12;++i) for (int j=2;j<rings-1;++j) {
+                double t=double(j)/rings, angle=(t-.5)*tau*.5;
                 Vec d=ray(tau*i/12.+.13*t);
                 Vec p=d*(.39*pow(cos(angle),.64)*1.093)+up*(height*(.5+.5*sin(angle))-.087);
                 Vec edge=cross(d,up);
@@ -184,7 +208,9 @@ struct GroundFlora {
                 }
                 for (int k=0;k<4;++k) {
                     Vec p=b+dir*(k*.033);
-                    bud(p,p+dir*.088+ray(k*2.4)*.03,.034,red*(1.-.093*k));
+                    Vec end=p+dir*.088+ray(k*2.4)*.03;
+                    bud(p,end,.034,red*(1.-.071*k));
+                    if (detail) bud(end-dir*.011,end+dir*.028,.012,honey);
                 }
             } else bud(b,b+dir*.171,.055,red);
         }
@@ -195,7 +221,11 @@ struct GroundFlora {
             Vec d=ray(i*2.27), axis=unit(up+d*(.16+.24*i));
             Vec p=axis*(.245-.026*i);
             stalk(up*(-.065),p,.018,green);
-            trumpet(p,p+axis*.225,.093,{.172,.097,.523},{.307,.49,.987},false);
+            trumpet(p,p+axis*.205,.073,{.125,.112,.471},{.33,.511,.927},false);
+            if (detail) for(int j=0;j<5;++j) {
+                Vec side=ray(j*tau/5.+i*.9);
+                blade(p-axis*.028,p+axis*.079+side*.051,cross(side,up),.018,.008,shade);
+            }
         }
     }
     void paintbrush() {
@@ -207,12 +237,12 @@ struct GroundFlora {
                 bud(p*.71,p+axis*.15,.107,red);
                 continue;
             }
-            int count=close?13:8;
+            int count=detail?18:close?13:8;
             for (int j=0;j<count;++j) {
                 double t=.14+.88*j/count;
                 Vec d=ray(j*2.4+i), root=p*t;
                 Vec tip=root+d*(.21-.134*t)+axis*(.115+.052*t);
-                Vec c=t<.57?green*(.73+t*.55):Vec{.956,.103+.22*(t-.57),.052};
+                Vec c=t<.57?green*(.73+t*.55):Vec{.956,.103+.47*(t-.57),.052};
                 blade(root,tip,cross(d,up),t<.57?.027:.056,.018,c);
             }
             bud(p,p+axis*.128,.051,{.997,.381,.084});
@@ -235,14 +265,24 @@ struct GroundFlora {
             Vec p=up*(1.28-i*.342)+ray(i*2.7)*(.127+.23*i);
             stalk(up*(-.064),p,.016,green);
             if (middle) {
-                int n=close?20:9;
+                int n=detail?24:close?20:9;
                 for (int j=0;j<n;++j) {
                     double t=double(j)/n;
                     Vec a=p*(.586+.414*t);
                     Vec d=ray(j*2.4+i);
                     Vec tint=Vec{.407,.195,.737}+Vec{.37,.45,.172}*t;
-                    bud(a,a+(d*.128+up*.094)*(1.-.76*t),.057*(1.-.52*t),tint);
-                    if (close && j%3==0) bud(a,a+up*.081+d*.07,.022,cream);
+                    Vec end=a+(d*.109+up*.085)*(1.-.72*t);
+                    double r=.042*(1.-.52*t);
+                    if (detail) {
+                        // The lower keel projects forward. Above it the
+                        // standard curls out and shows its pale throat.
+                        Vec hinge=a+(end-a)*.41;
+                        bud(a,end,r*.83,tint*.88);
+                        Vec forward=unit(d+up*.52);
+                        Vec normal=unit(up-d*.52);
+                        petalRibbon(m,at(hinge),normal,forward,h*r*1.51,.75,.69,.23*sin(j*1.4),tint);
+                        bud(hinge,hinge+(forward*.97+normal*.75)*r,r*.294,cream);
+                    } else bud(a,end,r,tint);
                 }
             } else bud(p*.56,p,.114,{.506,.326,.825});
         }
@@ -260,7 +300,13 @@ struct GroundFlora {
                 }
             }
             petals(p,axis,.148,close?12:7,.185,-.31,honey);
-            if (middle) bud(p-axis*.025,p+axis*.083,.065,{.276,.104,.05});
+            if (middle) {
+                bud(p-axis*.019,p+axis*.059,.055,{.298,.132,.071});
+                if (detail) for(int j=0;j<7;++j) {
+                    Vec tip=p+axis*.043+ray(j*tau/7.)*.045;
+                    bud(tip-axis*.016,tip,.009,{.798,.373,.044});
+                }
+            }
         }
     }
 
@@ -272,12 +318,12 @@ struct GroundFlora {
                 double y=(.87+.093*i)*(1.-(1.-1.34*t)*(1.-1.34*t))-.058;
                 return up*y+d*(.412*t*t-.048*sin(t*4.));
             };
-            int segments=close?8:middle?4:2;
+            int segments=detail?12:close?8:middle?4:2;
             for (int j=0;j<segments;++j)
                 stalk(curve(double(j)/segments),curve(double(j+1)/segments),.015-.006*j/segments,green);
             int count=close?5:middle?3:1;
             for (int j=0;j<count;++j) {
-                double t=middle?.5+double(j)/segments:1.;
+                double t=middle?.5+.5*j/(count-1):1.;
                 Vec a=curve(t);
                 Vec b=a+cross(d,up)*(j%2?.042:-.042)-up*(.162-.105*t);
                 stalk(a,b,.008,green);
@@ -313,8 +359,31 @@ struct GroundFlora {
             double t=j/(middle?6.:4.);
             Vec d=across*(j%2?-1.:1.);
             Vec a=p*(.553+.43*t), b=a+d*(.379-.19*t)+up*.19;
-            blade(a,b,cross(d,up),.103,-.044,red);
-            if (middle) {
+            if (detail) {
+                // A folded boat-shaped bract, alternating across the
+                // stalk, with a tiny yellow flower emerging at its lip.
+                Vec side=cross(d,up);
+                for (int k=0;k<=7;k++) {
+                    double x=double(k)/7.;
+                    double w=sin(3.14159265*x);
+                    Vec mid=a+(b-a)*x-up*(.106*w);
+                    Vec tint=red*(.79+.25*x)+Vec{.142,.405,.028}*smooth(.69,1.,x);
+                    auto start=uint32_t(m.vertices.size());
+                    for (int s=-1;s<=1;s++) {
+                        Vec v=mid+(side*(s*.066)+up*(s*s*.14))*w;
+                        point(v,unit(side*double(s)-up*.51),tint*(.71+.29*s*s));
+                    }
+                    if(k) for(int s=0;s<2;s++){
+                        auto q=start-3+s;
+                        m.indices.insert(m.indices.end(),{q,q+3,q+1,q+1,q+3,q+4});
+                    }
+                }
+                Vec q=a+(b-a)*.4;
+                bud(q,q+up*.102+d*.059,.028,honey);
+            } else {
+                blade(a,b,cross(d,up),.103,-.044,red);
+            }
+            if (middle && !detail) {
                 Vec q=a+(b-a)*.36;
                 bud(q,q+up*.133+d*.052,.049,honey);
                 bud(a,b,.078,{.92,.107,.062});

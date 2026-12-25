@@ -1,4 +1,4 @@
-# One rule for this prop. The world still checks distance and build permissions.
+# This decoration has no click action. Building tools keep their usual behavior.
 def interact(event):
     if event["input"] == "use":
         return "deny"

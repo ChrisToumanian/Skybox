@@ -29,7 +29,8 @@ float buildEdge(vec2 p){
     vec2 e=abs(fract(p+.5)-.5);
     return min(e.x,e.y);
 }
-vec3 architecture(vec3 faceUV,float finish){
+vec3 architecture(vec3 faceUV,float finish,out float height){
+    height=0.;
     int id=int(floor(finish*.5+.25))-6;
     bool alt=fract(finish*.5+.25)>.5;
     vec2 p=(faceUV.xy+1.)*.5;
@@ -39,8 +40,11 @@ vec3 architecture(vec3 faceUV,float finish){
     float detail=1.-smoothstep(.006,.038,aa);
     float grainy=(noise(p*95.)-.5)*detail;
     float cloud=layer(p*5.7);
+    // Large pigment variations remain legible at distance. Fade the tiny
+    // bevels before they undersample and shimmer while the camera moves.
+    float fine=1.-smoothstep(.004,.024,aa);
     if(id==0){ // Running bond with recessed lime mortar and varied firing.
-        vec2 b=p*vec2(2.,6.);
+        vec2 b=p*vec2(2.65,8.);
         b.x+=mod(floor(b.y),2.)*.5;
         vec3 tint=buildHash(floor(b));
         vec2 edge=abs(fract(b+.5)-.5)*vec2(3.,1.);
@@ -48,7 +52,10 @@ vec3 architecture(vec3 faceUV,float finish){
         vec3 brick=mix(vec3(.54,.196,.118),vec3(.901,.445,.282),tint.x);
         if(alt)brick=mix(vec3(.179,.149,.159),vec3(.453,.29,.254),tint.y);
         brick+=.142*(cloud-.5)+.113*grainy;
-        brick*=.87+.13*smoothstep(.056,.144,gap);
+        float bevel=smoothstep(.046,.145,gap);
+        height=fine*(.0054*bevel+.00075*grainy+.0022*tint.y);
+        brick*=.886+.117*bevel+.082*(1.-bevel)*smoothstep(.054,.074,gap);
+        brick+=vec3(.094,.054,.027)*smoothstep(.55,.86,cloud+.19*tint.z);
         vec3 mortar=(alt?vec3(.427,.388,.363):vec3(.754,.69,.603))+.093*grainy;
         float fill=smoothstep(.057-3.*aa,.068+3.*aa,gap);
         return mix(mortar,brick,mix(fill,.85,smoothstep(.029,.074,aa)));
@@ -58,6 +65,7 @@ vec3 architecture(vec3 faceUV,float finish){
         vec3 rock=mix(vec3(.371,.401,.419),vec3(.834,.721,.589),stone.y);
         if(alt)rock*=vec3(.62,.72,.79);
         rock+=.16*(cloud-.5)+.099*grainy;
+        height=fine*(.012*smoothstep(.045,.202,stone.x)+.0027*cloud+.0008*grainy);
         rock*=.844+.19*smoothstep(.056,.204,stone.x)+.23*stone.w-.12*stone.z;
         return mix(vec3(.271,.255,.237)+.09*grainy,rock,
                    smoothstep(.043-4.*aa,.117+4.*aa,stone.x));
@@ -69,7 +77,9 @@ vec3 architecture(vec3 faceUV,float finish){
         float stripe=.53*bands+.47*cloud+.21*(lamina-.5)*detail;
         vec3 sand=mix(vec3(.693,.377,.221),vec3(1.,.846,.594),stripe);
         if(alt)sand*=vec3(.978,.766,.811);
-        return sand+.092*grainy;
+        float strata=smoothstep(.65,.84,lamina)*smoothstep(.31,.64,cloud);
+        height=fine*(.0035*stripe-.0016*strata);
+        return sand+.072*grainy-.073*strata;
     }
     if(id==3){ // Polished marble. Branching, feathered seams in a cloudy matrix.
         float bend=layer(p*2.28+cloud*.38);
@@ -78,6 +88,7 @@ vec3 architecture(vec3 faceUV,float finish){
         float vein=.25*exp(-seam*7.)+detail*(.41*exp(-seam*42.)+.32*exp(-branch*79.));
         vec3 base=alt?vec3(.125,.143,.158):vec3(.955,.941,.912);
         vec3 streak=alt?vec3(.934,.803,.603):vec3(.254,.319,.379);
+        height=.00046*fine*(cloud-vein);
         return mix(base,streak,vein)+.086*(cloud-.5)+.032*grainy;
     }
     if(id==4){ // Overlapping fish-scale slate with a chamfered lower lip.
@@ -97,7 +108,8 @@ vec3 architecture(vec3 faceUV,float finish){
         if(alt)slate*=vec3(.946,1.106,.79);
         slate+=.09*(cloud-.5)+.054*grainy;
         float shadow=smoothstep(.012-3.*aa,.04+3.*aa,cut);
-        return slate*(.83+.37*shadow-.29*lip)+.128*detail*exp(-abs(lip-.059)*61.);
+        height=.005*fine*shadow*(1.-.69*lip+.091*grainy);
+        return slate*(.71+.44*shadow-.22*lip)+.128*detail*exp(-abs(lip-.059)*61.);
     }
     if(id==5){ // Basketweave parquet. Rotate grain and joints together.
         vec2 block=p*2.;
@@ -109,22 +121,26 @@ vec3 architecture(vec3 faceUV,float finish){
         vec3 oak=mix(vec3(.559,.281,.123),vec3(.935,.713,.412),.62*tone+.38*grainLine);
         if(alt)oak*=vec3(.65,.544,.489);
         float seam=1.-smoothstep(.018-4.*aa,.044+4.*aa,join);
-        return oak*(1.-.41*seam*detail)+.063*grainy;
+        height=fine*(.0016*(1.-seam)+.00074*grainLine);
+        vec2 fiber=plank*vec2(17.,2.);
+        return oak*(1.-.41*seam*detail)+.043*grainy+.075*fine*(noise(fiber+.58*cloud)-.5);
     }
     if(id==6){ // Hand-hammered copper or brass.
-        vec4 pit=buildCells(p*12.+cloud*.32);
+        vec4 pit=buildCells(p*17.+cloud*.45);
         float dish=smoothstep(.0,.56,pit.x);
         float dimple=(.24*pit.y-.12-.54*pit.z+.46*pit.w)*detail*(.3+.7*dish);
         float glow=.573+.138*cos(dot(p,vec2(4.,-3.))+.63*cloud)+.239*(cloud-.5)+dimple;
         vec3 copper=mix(vec3(.466,.192,.129),vec3(.991,.655,.371),clamp(glow,0.,1.));
         if(alt)copper*=vec3(.989,1.24,.899);
+        height=fine*(.0017*(1.-dish)+.00052*pit.y);
         return copper+.037*grainy+.084*detail*exp(-12.*pit.x);
     }
     if(id==7){ // Riveted cast bronze with an irregular verdigris bloom.
         vec2 edge=abs(fract(p*2.+.5)-.5);
         float joint=min(edge.x,edge.y);
         float stud=length(edge-.10);
-        float oxide=smoothstep(.34,.595,cloud+.12*grainy+.079*exp(-joint*18.));
+        float oxide=smoothstep(.433,.635,cloud+.086*grainy+.123*exp(-joint*18.));
+        height=fine*(.0032*smoothstep(.01,.058,joint)+.006*(1.-smoothstep(.023,.062,stud))+.00053*oxide);
         vec3 metal=mix(vec3(.617,.391,.196),vec3(.203,.584,.532),oxide*(alt?.08:1.));
         metal+=.106*grainy+.187*(cloud-.5);
         metal*=.68+.32*smoothstep(.014-2.*aa,.042+2.*aa,joint);
@@ -132,13 +148,14 @@ vec3 architecture(vec3 faceUV,float finish){
                    1.-smoothstep(.039-2.*aa,.063+2.*aa,stud));
     }
     if(id==8){ // Broken colored aggregate set in a terrazzo matrix.
-        vec4 chip=buildCells(p*10.+.054*grainy);
+        vec4 chip=buildCells(p*16.+.09*grainy);
         float size=fract(9.17*chip.y);
         vec3 tint=chip.y<.22?vec3(.731,.29,.203):chip.y<.42?vec3(.192,.36,.354):
                   chip.y<.64?vec3(.167,.193,.23):chip.y<.83?vec3(.931,.652,.241):vec3(.461,.557,.579);
         vec3 binder=alt?vec3(.188,.212,.246):vec3(.934,.886,.807);
         float edge=min(chip.x-.49+.33*size,.38+size*.16-length(chip.zw*vec2(1.37,.84)));
-        tint=mix(tint,binder,.103);
+        tint=mix(tint,binder,.25);
+        height=.00041*fine*edge;
         float flecks=noise(p*vec2(47.,61.));
         float grit=smoothstep(.713,.954,flecks)*detail;
         binder=mix(binder,alt?vec3(.72,.608,.462):vec3(.361,.315,.276),grit);
@@ -150,5 +167,7 @@ vec3 architecture(vec3 faceUV,float finish){
     vec3 cedar=alt?vec3(.116,.101,.103):vec3(.434,.233,.114);
     cedar*=.94+.157*noise(p*vec2(37.,5.));
     vec3 paper=vec3(.998,.931,.813)*(.964+.074*cloud+.063*grainy-.144*exp(-54.*max(0.,clearance)));
+    height=fine*(.008*(1.-smoothstep(-.007,.002,clearance))+.00041*grainy);
+    cedar+=.104*exp(-abs(clearance+.006)*231.)*fine;
     return mix(cedar,paper,smoothstep(-aa,aa,clearance));
 }
