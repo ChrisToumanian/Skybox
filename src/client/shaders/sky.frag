@@ -4,7 +4,7 @@ uniform vec3 rightDir,upDir,front,sun;
 uniform float scale,aspect;
 uniform sampler2D grain,cloudMap;
 out vec4 color;
-uniform float phase,coverage,baseRain;
+uniform float phase,coverage,baseRain,cityCover;
 uniform vec3 rainBanks[10];
 uniform int bankCount;
 uniform vec3 climate,weather;
@@ -162,6 +162,12 @@ void main(){
     vec4 cloud=cumulus(ray,y,warmth,sky);
     sky=sky*(1.-cloud.a)+cloud.rgb;
     float visible=1.-cloud.a*.91;
+    // Aerosol and skylight opposite the setting sun above a dense skyline.
+    float away=1.-smoothstep(-.36,.39,dot(ray,sun));
+    float evening=away*cityCover*(1.-climate.y)*(1.-smoothstep(.08,.55,baseRain));
+    vec3 opal=mix(vec3(1.,.728,.551),vec3(.953,.952,.894),smoothstep(-.022,.048,y));
+    opal=mix(opal,vec3(.701,.944,.976),smoothstep(.044,.39,y));
+    sky=mix(sky,opal,evening*(.967-.072*cloud.a));
     sky+=visible*(vec3(.238,.20,.143)*exp(-angle*9.)+.52*exp(-angle*38.));
     sky=mix(sky,vec3(1.,1.,.965),visible*(1.-smoothstep(.0105,.0145,angle)));
     vec3 night=mix(vec3(.108,.164,.27),vec3(.015,.026,.086),smoothstep(0.,.55,y));

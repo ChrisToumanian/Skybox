@@ -698,8 +698,10 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         mesh.vertices[i].pos=point(dot(p,right)*(1.-.141*tuck),h-.201*(h-.013),
                                    dot(p,front)*(1.-.141*tuck));
     }
+    model.section(cloth::Hat);
     const Basis hat{point(.001,.041,-.003),right,unit(vertical-front*.019),unit(front+vertical*.019)};
-    const Vec felt{.758,.551,.354}, band{.406,.218,.139};
+    const Vec felt=fabric(peer.wardrobe,cloth::Hat,{.758,.551,.354});
+    const Vec band=wardrobeIndex(peer.wardrobe,cloth::Hat) ? felt*.48+Vec{.052,.031,.018} : Vec{.406,.218,.139};
     model.material=1;
     auto brim=[](Vec& p,double& shade,int,double a,double b) {
         double r=smooth(.094,.162,sqrt(p.x*p.x+p.z*p.z));

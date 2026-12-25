@@ -570,6 +570,138 @@ static void checkExpedition(const Planet& planet) {
     joint.center=end;
     check(!canFit(joint,{wall},planet), "distant joint overlaps long wall");
 }
+static void checkAutomobile(const Planet& p) {
+    constexpr int slot=materialCount-2;
+    auto prior=assets[slot];
+    auto& asset=assets[slot];
+    asset.kind=24;
+    asset.color=0x79AA74;
+    asset.half={1.1,.93,2.16};
+    Body meadow=destination(p,Region::Meadow);
+    Frame f=meadow.axes;
+    Vec pavement=meadow.foot+f.y*81.;
+    Block deck{1,pavement-f.y*.5,f,1.,0,0,{100.,1.,160.}};
+    Block car{2,pavement+f.y*.93,f,1.,2*slot};
+    Blocks road{deck,car};
+    auto occupied=[&](const Block& v) {return Body{orient(unit(v.center),v.axes.x*(-1.)),v.center};};
+    check(automobile(slot) && openCar(slot) && !building(slot) && car.prop() &&
+          hull(road,2)==&road[1] && boardable(p,car,road),"car boarding");
+    auto seat=nearbySeat(car.center,road,car.id);
+    check(nearbySeat(car.center-f.z*3.4,road,car.id).id==car.id &&
+          !nearbySeat(car.center,road,0).id,"replicated driver follows reserved car across staggered snapshots");
+    check(seat.id==2 && (seat.offset-f.world({.4,-.14,-.05})).length()<1.e-6 &&
+          dot(seat.front,f.z)>.999,"driver seat and heading");
+    check(cameraRoom(p,road,car.center,f.z,5.,car.id)>4.9,"camera inside own vehicle");
+    constexpr int treeSlot=slot-1;
+    auto previousTree=assets[treeSlot];
+    assets[treeSlot].kind=22;
+    assets[treeSlot].half={5.,5.,5.};
+    Block tree{3,pavement+f.y*5.+f.x*4.+f.z*4.,f,1.,2*treeSlot};
+    check(cameraRoom(p,{tree},car.center,f.z,8.,car.id)>7.9,"canopy clears chase camera");
+    tree.center=tree.center-f.x*4.;
+    check(cameraRoom(p,{tree},car.center,f.z,8.,car.id)<3.,"trunk blocks chase camera");
+    assets[treeSlot]=previousTree;
+    check(!boardable(p,car,{}) && !boardable(p,deck,road),"cannot drive in mid-air or board pavement");
+    auto viewer=Body{f,pavement+f.z*4.};
+    auto hit=aim(viewer,0.,-.4,p,{deck},1.,7.,slot);
+    check(hit.canPlace && dot(hit.preview.axes.z,f.z)>.999,"park a car facing the player");
+
+    Motion gas;
+    gas.forward=1;
+    Body driver=occupied(car);
+    auto advance=[&](int steps, Motion m) {
+        for (int i=0;i<steps;i++) drive(driver,car,m,p,road);
+    };
+    Motion turn;
+    turn.strafe=1;
+    advance(30,turn);
+    check(dot(car.axes.z,f.z)>.99999 && driver.velocity.length2()==0.,"turned in place");
+    advance(120,gas);
+    double speed=driver.velocity.length();
+    check(speed>11. && speed<15. && dot(car.center-road[1].center,f.z)>12.,"car acceleration");
+    check((driver.foot-car.center).length()<.0001 &&
+          fabs(dot(car.center-pavement,f.y)-.93)<1.e-6,"driver follows road");
+    advance(30,{});
+    check(driver.velocity.length()>speed-1.2 && driver.velocity.length()<speed,"coasting");
+    advance(24,turn);
+    check(dot(car.axes.z,f.x)<-.22 && dot(driver.axes.forward(0.),car.axes.z)>.999,"right turn");
+    auto stop=gas;
+    stop.sprint=1;
+    advance(72,stop);
+    check(driver.velocity.length2()==0.,"handbrake must override throttle");
+    Motion reverse;
+    reverse.forward=-1;
+    advance(65,reverse);
+    check(dot(driver.velocity,car.axes.z)<-3.,"reverse gear");
+    Vec facing=car.axes.z;
+    advance(23,turn);
+    check(dot(car.axes.z,cross(f.y,facing))>.1,"steer in reverse");
+
+    // The level deck and shallow curb must be traversable. The thin wall
+    // and other cars should stop the vehicle even at maximum speed.
+    Block curb{3,pavement+f.world({0.,.055,8.}),f,1.,0,0,{9.,.11,6.}};
+    Block fence{4,pavement+f.world({0.,1.,18.}),f,1.,0,0,{9.,2.,.055}};
+    Block parkedCar{5,pavement+f.world({0.,.93,20.}),f,1.,2*slot};
+    for (const Block& obstacle : {fence,parkedCar}) {
+        road={deck,road[1],curb,obstacle};
+        car=road[1];
+        driver=occupied(car);
+        driver.velocity=f.z*24.;
+        advance(70,gas);
+        double travel=dot(car.center-pavement,f.z);
+        check(travel>15. && travel<15.86 && driver.velocity.length2()==0.,"vehicle hit a wall or car");
+        advance(25,reverse);
+        check(dot(car.center-pavement,f.z)<travel-.25,"reverse out of contact");
+    }
+
+    // A blocked driver-side door must route the exit to the opposite side.
+    car=road[1];
+    driver=occupied(car);
+    road={deck,car,Block{8,pavement+f.world({1.44,1.,0}),f,1.,0,0,{.38,2.,8.}}};
+    land(driver,car,p,road);
+    check(dot(driver.foot-pavement,f.x)<-1.3 && !car.overlaps(driver.foot) &&
+          !road.back().overlaps(driver.foot),"car exit through wall");
+
+    Block slope=transformed(deck,{},0.,.23);
+    car.axes=slope.axes;
+    car.center=slope.center+slope.axes.y*1.43;
+    road={slope,car};
+    driver=occupied(car);
+    check(boardable(p,car,road),"cannot board on a ramp");
+    advance(75,gas);
+    check(dot(car.axes.y,slope.axes.y)>.9999 && fabs(dot(car.center-slope.center,slope.axes.y)-1.43)<.001 &&
+          (car.center-road[1].center).length()>4.,"car failed to follow ramp");
+    road[1]=car;
+    land(driver,car,p,road);
+    check(!car.overlaps(driver.foot) && !slope.overlaps(driver.foot) && driver.velocity.length2()==0.,
+          "exit onto sloped road");
+    car.axes=f;
+    car.center=meadow.foot+f.y*.93;
+    road={car};
+    driver=occupied(car);
+    check(boardable(p,car,road),"cannot board on soil");
+    advance(45,gas);
+    check((car.center-road[0].center).length()>1.,"cannot drive on soil");
+    Vec sea{};
+    for (int i=0;i<100;++i) {
+        sea={cos(i*.73),0.,sin(i*.73)};
+        if (sample(p,sea).height < -25.) break;
+    }
+    car.axes=northFrame(sea);
+    car.center=sea*(p.radius+.93);
+    Block pier{6,sea*(p.radius-.5),car.axes,1.,0,0,{8.,1.,14.}};
+    road={pier,car};
+    check(boardable(p,car,road),"car on low pier");
+    driver=occupied(car);
+    advance(200,gas);
+    const double edge=dot(car.center-road[1].center,road[1].axes.z);
+    check(edge>5. && edge<5.7 && driver.velocity.length2()==0.,"car drove off pier");
+    pier.center=pier.center-sea*3.;
+    car.center=car.center-sea*3.;
+    check(!boardable(p,car,{pier,car}),"car on submerged road");
+    assets[slot]=prior;
+    std::cout << "Car steering, momentum, braking, terrain, vehicle contacts and exit passed.\n";
+}
 static void checkCanoe(const Planet& p) {
     Vec up{};
     for (int i=0;i<100;++i) {
@@ -616,6 +748,7 @@ int wmain() {
     try {
         Planet p{};
         checkCanoe(p);
+        checkAutomobile(p);
         checkEnvironment(p);
         checkExpedition(p);
         checkStructuralSnapping(p);

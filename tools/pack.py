@@ -9,6 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "runtime
 import objects
 
 
+def preview(key, mesh):
+    # Studio renders are shipped as source art. A newly authored model
+    # still gets a generated thumbnail before its first gallery session.
+    image = Path(__file__).resolve().parents[1]/"server"/"previews"/(key+".png")
+    return image.read_bytes() if image.is_file() else mesh.icon()
+
+
 def pack(folder, output):
     if output.suffix != ".skypack":
         raise ValueError("Choose a .skypack filename")

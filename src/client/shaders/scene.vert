@@ -1,4 +1,5 @@
 #version 330 core
+#include "camera_depth.glsl"
 #include "vegetation.glsl"
 uniform float phase;
 uniform vec3 weather;
@@ -18,7 +19,6 @@ void main(){
     pos=plantPosition(position,material.x,coords.z,phase,weather);norm=normal;mat=material;uv=coords;
     vec3 delta=pos-eye;
     float depth=dot(delta,front);
-    const float near=.055,far=6500.;
     gl_Position=vec4(dot(delta,rightDir)/(aspect*scale),dot(delta,upDir)/scale,
-        ((far+near)*depth-2.*near*far)/(far-near),depth);
+        cameraClipZ(depth),depth);
 }

@@ -1,4 +1,5 @@
 #version 330 core
+#include "camera_depth.glsl"
 uniform vec3 eye,rightDir,upDir,front,weather,climate,radial,center;
 uniform float scale,aspect,phase,altitude,radius,pixelScale,snowFraction;
 uniform sampler2DShadow shelter;
@@ -75,7 +76,6 @@ void main(){
     }
     pigment.rgb*=.36+.64*climate.x;
     z=dot(v,front);
-    const float near=.055,far=6500.;
     gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,
-        ((far+near)*z-2.*near*far)/(far-near),z);
+        cameraClipZ(z),z);
 }

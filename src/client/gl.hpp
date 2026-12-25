@@ -6,6 +6,7 @@
 namespace skybox::gl {
 // Minimal Windows loader for the shader, buffer and depth-target APIs we use.
 #define SKYBOX_GL_FUNCTIONS(X)                                                                           \
+    X(const GLubyte*, GetStringi, GLenum, GLuint)                                                        \
     X(GLuint, CreateShader, GLenum)                                                                      \
     X(void, ShaderSource, GLuint, GLsizei, const char* const*, const GLint*)                             \
     X(void, CompileShader, GLuint)                                                                       \
@@ -47,6 +48,8 @@ SKYBOX_GL_FUNCTIONS(DECLARE)
 #undef DECLARE
 inline constexpr GLenum texture0 = 0x84C0, framebuffer = 0x8D40, clampEdge = 0x812F;
 void start();
+bool reversedZ();
+void cameraDepth(bool enable);
 struct Program {
     GLuint id = 0;
     void init(const char* vertex, const char* fragment);

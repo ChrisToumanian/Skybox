@@ -11,4 +11,5 @@ struct HandLight {
 };
 HandLight traveler(Mesh&, const Chart&, const Visitor&, bool lowDetail = false);
 HandLight firstPersonLight(Mesh&, const Visitor&, Vec eye, Vec right, Vec front);
+Mesh studioGear(int slot, uint32_t wardrobe);
 } // namespace skybox

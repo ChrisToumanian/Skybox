@@ -1,5 +1,6 @@
 #include "furniture.hpp"
 #include "plants.hpp"
+#include <unordered_map>
 #include <objidl.h>
 #include <shlwapi.h>
 #include <wrl/client.h>
@@ -16,6 +17,7 @@ using std::min;
 
 namespace skybox {
 namespace {
+#include "city_lod.inl"
 using namespace gl;
 constexpr GLenum array2D = 0x8C1A, bgra = 0x80E1;
 
@@ -158,6 +160,14 @@ bool Furniture::load(int slot, const std::string& bytes) {
     auto model = std::make_unique<Model>();
     if (!readModel(model->mesh, assets[slot], file, mesh))
         return false;
+    assets[slot].city = assets[slot].kind >= 19 && std::any_of(
+        model->mesh.vertices.begin(),model->mesh.vertices.end(),[](const Vertex& v) {
+            return v.material.y >= 46 && v.material.y <= 70;
+        });
+    // Bake once per streamed model. The renderer switches cached meshes
+    // only when a parked car or tree crosses its distance threshold.
+    if (assets[slot].city && (automobile(slot) || assets[slot].kind==22))
+        model->distant = cityLod(model->mesh, assets[slot]);
     if (display(slot)) {
         const auto* data = bytes.data() + 12 + mesh;
         if (jpg < 2 || gif < 10 || memcmp(data, "\xff\xd8", 2) || memcmp(data + jpg, "GIF8", 4))
@@ -197,7 +207,8 @@ void Furniture::bind(const gl::Program& program, double seconds, int slot) const
         glBindTexture(i == 1 ? array2D : GL_TEXTURE_2D, model.maps[i]);
     }
 }
-void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distantPlant) const {
+void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distantPlant, double rollDistance,
+                    double steering, double door) const {
     int slot = b.finish / 2;
     if (!models[slot]) {
         // Preserve the saved object and its bounds when the pack is offline.
@@ -225,9 +236,34 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
         }
         return Vec{p.x*s.x,y,p.z*s.z};
     };
+    // Paint only the original enamel. Leave glazing, optics, trim and wheels intact.
+    const unsigned factory=assets[slot].color;
+    const int enamel=factory==0x79AA74 ? 70 : factory==0x20232B ? 69 : factory==0xFFB01C ? 63 : 65;
     for (auto v : model.vertices) {
         // Use the local derivative of the piecewise stretch. A carved
         // capital keeps its original light response when the shaft grows.
+        // In a car mesh the wheel tag encodes radius and axle position.
+        // Rotate the normal with the rim, then steer around its local kingpin.
+        if (automobile(slot) && (rollDistance || steering) && v.uv.x < -20.f) {
+            double radius=std::clamp(-20.-v.uv.x,.05,2.);
+            double axle=std::clamp(double(v.uv.y),-6.,6.);
+            double angle=rollDistance/(radius*b.size);
+            double lock=axle>0. ? steering : 0.;
+            auto spin=[&](Vec a) {
+                double y=a.y*cos(angle)-a.z*sin(angle), z=a.y*sin(angle)+a.z*cos(angle);
+                return Vec{a.x*cos(lock)-z*sin(lock),y,a.x*sin(lock)+z*cos(lock)};
+            };
+            Vec pivot{copysign(assets[slot].half.x-.19,v.pos.x),radius-assets[slot].half.y,axle};
+            v.pos=pivot+spin(Vec(v.pos)-pivot);
+            v.normal=spin(v.normal);
+        }
+        if (automobile(slot) && door && v.uv.x>20.f && v.uv.x<26.f && fabs(v.uv.y)<6.) {
+            Vec hinge{v.uv.x-20.,0.,v.uv.y};
+            auto swing=[&](Vec p) {return Vec{p.x*cos(door)-p.z*sin(door),p.y,p.z*cos(door)+p.x*sin(door)};};
+            v.pos=hinge+swing(Vec(v.pos)-hinge);
+            v.normal=swing(v.normal);
+        }
+        if (automobile(slot) && v.material.y==enamel && v.uv.x>=-20.f) v.paint=paints[b.paint];
         double sy=s.y;
         v.pos = chart.toLocal(b.center + b.axes.world(resize(v,&sy)) * b.size);
         Vec n{v.normal.x/s.x,v.normal.y/sy,v.normal.z/s.z};
@@ -272,6 +308,36 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
             Vec p=anchor+resize(v)*b.size;
             into.vertices[start+i].uv={fabs(v.normal.x)>.5 ? p.z : p.x,
                                         fabs(v.normal.y)>.5 ? p.z : p.y,0};
+        }
+    }
+    if (assets[slot].city) {
+        // Project storeys in building space after stretching. Re-align window
+        // rows on returns and setbacks. The frame has six bays per side.
+        const double half = assets[slot].half.y*s.y*b.size;
+        const double salt = ((b.id*2654435761u)>>16)/65536.;
+        for (size_t i=0;i<model.vertices.size();++i) {
+            const auto& v=model.vertices[i];
+            auto& out=into.vertices[start+i];
+            int part=int(v.material.y);
+            // Keep paint grain, rocker shadows and lamp optics in unscaled
+            // vehicle space so none of the finish slides as the car moves.
+            if (automobile(slot) && (part==7 || (part>=58 && part<=70))) {
+                if (part==7) out.material.y=71;
+                out.material.z=float(2.+salt);
+                out.uv={v.pos.x,v.pos.y+assets[slot].half.y,v.pos.z};
+                continue;
+            }
+            if (part<46 || part>70) continue;
+            out.material.z=float(salt);
+            Vec p=resize(v)*b.size;
+            if (part<=52) {
+                double along=fabs(v.normal.x)>.5 ? p.z : p.x;
+                out.uv={part==46 ? v.uv.x*6. : along, p.y+half, (p.y+half)/(2*half)};
+            } else if (part==61 || part>=66) {
+                out.uv={p.x,p.z,0.};
+            } else if (part>=53 && part<=56) {
+                out.uv={v.uv.x,v.uv.y,(p.y+half)/(2*half)};
+            }
         }
     }
     for (uint32_t i : model.indices)

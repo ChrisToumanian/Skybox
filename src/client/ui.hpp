@@ -3,6 +3,7 @@
 #include "editor.hpp"
 #include "map.hpp"
 #include "environment.hpp"
+#include "wardrobe.hpp"
 namespace skybox {
 
 enum class Page { Welcome, Connecting, Play, Paused, Settings, Build, Map, Edit, Environment };
@@ -84,6 +85,7 @@ enum Button {
     BarBody,
     PaletteBody,
     PlayerBody,
+    VariantBody, VariantSwatch = 130,
     Item = 260,
     Teleport = 210,
     WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
@@ -153,6 +155,15 @@ struct UiState {
     EditTool edit;
     bool canFurnish = false, canEdit = false, canWood = false;
     unsigned wood = 0;
+    uint32_t wardrobe = 0;
+    // Raw client coordinates captured once on clicking the item, so the
+    // palette stays still as the cursor moves from the tile onto a swatch.
+    int variantItem = 0, variantX = 0, variantY = 0;
+    std::array<unsigned, materialCount> finishes{};
+    bool variantWood() const { return variantItem == 3 && canWood; }
+    int variantCount() const;
+    int variantIndex() const;
+    void applyVariant(int choice);
     int scroll = 0;
     bool showPalette() const {
         return (page == Page::Edit && mode == 3) ||
@@ -173,7 +184,7 @@ struct UiState {
     }
     static Button materialTab(int slot) {
         if (foliage(slot)) return FoliageTab;
-        if (bench(slot) || canoe(slot)) return FunctionalTab;
+        if (bench(slot) || vehicle(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }
     int buildRow(int index) const {
@@ -236,6 +247,28 @@ constexpr int flashlightItem = materialCount + 1, firstClothing = flashlightItem
 inline constexpr const char* garments[] = {"Hat", "Shirt", "Jacket", "Gloves", "Pants", "Shoes", "Backpack"};
 inline constexpr int garmentCount = int(std::size(garments));
 static_assert(firstClothing + garmentCount - 1 == lastItem);
+static_assert(garmentCount == cloth::Count);
+inline int UiState::variantCount() const {
+    if (variantItem >= firstClothing && variantItem <= lastItem) return menu() ? 8 : 0;
+    if (!catalog() || !available(variantItem - 1)) return 0;
+    return variantWood() ? int(woodCount) : int(basicPaints);
+}
+inline int UiState::variantIndex() const {
+    const int count = variantCount();
+    if (!count) return 0;
+    if (variantItem >= firstClothing) return wardrobeIndex(wardrobe, variantItem - firstClothing);
+    const unsigned index = variantWood() ? wood : finishes[variantItem - 1];
+    return index < unsigned(count) ? int(index) : 0;
+}
+inline void UiState::applyVariant(int choice) {
+    if (choice < 0 || choice >= variantCount()) return;
+    if (variantItem >= firstClothing)
+        wardrobe = withWardrobeColor(wardrobe, variantItem - firstClothing, choice);
+    else if (variantWood())
+        wood = unsigned(choice);
+    else
+        finishes[variantItem - 1] = unsigned(choice);
+}
 inline bool isItem(int id) {
     return id > Item && id <= Item + lastItem;
 }

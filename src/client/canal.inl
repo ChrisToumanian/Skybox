@@ -1,6 +1,7 @@
 // Offline scene authoring uses the exact installed models, block transforms
 // and renderer used during play. Export an ordinary, editable OWB1 world.
-if (std::ifstream plan{folder/"canal.plan"}; plan) {
+const bool cityPlan = fs::exists(folder/"city.plan");
+if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
     planet.seed=3081991;
     planet.radius=45000;
     planet.ocean=planet.continents=true;
@@ -13,7 +14,7 @@ if (std::ifstream plan{folder/"canal.plan"}; plan) {
         int slot,kind;
         Vec half;
         if(!(plan>>slot>>kind>>half) || slot<tv || slot>=materialCount ||
-            (kind<19 || kind>23) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
+            (kind<19 || kind>24) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
             half.x<=6 && half.y<=6 && half.z<=6)) throw std::runtime_error("Invalid canal model");
         auto& asset=assets[slot];
         asset.kind=kind;
@@ -27,16 +28,24 @@ if (std::ifstream plan{folder/"canal.plan"}; plan) {
     for(int i=0;i<360 && !ocean;++i){
         double lon=(14.38+i/15.)*solarRad;
         Vec up=unit({cos(lon),.38,sin(lon)});
-        Vec light=sunlight(15.4+lon/solarRad);
+        Vec light=sunlight((cityPlan ? 17.42 : 15.4)+lon/solarRad);
         Vec flat=unit(light-up*dot(light,up));
-        site=orient(up,cross(up,flat)*.78-flat*.626);
+        site=orient(up,cityPlan ? cross(up,flat)*.64+flat*.768 : cross(up,flat)*.78-flat*.626);
         ocean=true;
+        if(cityPlan){
+            for(int z=0;z>=-2050 && ocean;z-=80)
+                for(int x=-620;x<=340;x+=80)
+                    if(sample(planet,unit(up*planet.radius+site.world({double(x),0,double(z)}))).height>-2.) {
+                        ocean=false; break;
+                    }
+            continue;
+        }
         for(int x=-90;x<=90;x+=15)
             for(int z=30;z>=-135;z-=15)
                 if(sample(planet,unit(up*planet.radius+site.world({double(x),0,double(z)}))).height>-5.) ocean=false;
     }
     if(!ocean) throw std::runtime_error("No open lagoon");
-    Vec origin=site.y*planet.radius;
+    Vec origin=site.y*(planet.radius+(cityPlan ? 5. : 0.));
     if(!(plan>>count) || count<1 || count>16384) throw std::runtime_error("Canal capacity");
     blocks.clear();
     for(int i=1;i<=count;++i){
@@ -46,9 +55,17 @@ if (std::ifstream plan{folder/"canal.plan"}; plan) {
         unsigned paint;
         if(!(plan>>slot>>pos>>yaw>>stretch>>paint) || slot<tv || slot>=materialCount ||
            !assets[slot].ready || !validStretch(stretch) || paint>=std::size(paints) ||
-           !(pos.length()<1000 && fabs(yaw)<100.)) throw std::runtime_error("Invalid canal piece "+std::to_string(i));
+           !(pos.length()<(cityPlan ? 2650. : 1000.) && fabs(yaw)<100.))
+            throw std::runtime_error("Invalid piece "+std::to_string(i));
         auto axes=orient(site.y,site.world({cos(yaw),0,-sin(yaw)}));
-        blocks.push_back({uint32_t(i),origin+site.world(pos),axes,1.,slot*2,paint,stretch});
+        double size=1.;
+        if(cityPlan && !building(slot)){
+            size=stretch.y;
+            if(!(size>=.25 && size<=4 && fabs(stretch.x-size)<.0001 && fabs(stretch.z-size)<.0001))
+                throw std::runtime_error("Nonuniform prop scale");
+            stretch={1,1,1};
+        }
+        blocks.push_back({uint32_t(i),origin+site.world(pos),axes,size,slot*2,paint,stretch});
     }
     std::ofstream world(folder/"lagoon.owb");
     world << std::setprecision(17) << "OWB1 " << count << ' ' << count+1 << '\n';
@@ -61,19 +78,28 @@ if (std::ifstream plan{folder/"canal.plan"}; plan) {
     Vec spawn;
     if(!(plan>>spawn)) throw std::runtime_error("Missing pier");
     auto landing=origin+site.world(spawn);
-    std::ofstream(folder/"lagoon.places")<<std::setprecision(17)<<"S Spawn "<<landing<<' '<<site.x<<'\n';
+    {
+        std::ofstream places(folder/"lagoon.places");
+        places<<std::setprecision(17)<<"S Spawn "<<landing<<' '<<site.x<<'\n';
+        if(cityPlan) {
+            places<<"L Lookout "<<landing<<' '<<site.x<<'\n';
+            places<<"L Garage "<<origin+site.world({19.3,.04,15.})<<' '<<site.x<<'\n';
+        }
+    }
     view.body={site,origin};
-    localSky(15.4);
+    localSky(cityPlan ? 17.42 : 15.4);
     std::ofstream(folder/"lagoon.hour")<<planet.hour;
     view.self={};
     view.seconds=0;
     ui.aa=2;
     win.w=1920; win.h=1008;
+    if(cityPlan){win.w=960;win.h=1280;}
     int index=0;
     Vec eye,target;
     double hour,lens;
     while(plan>>eye>>target>>hour>>lens){
         if(!(lens>.1 && lens<=2 && hour>=0 && hour<=24)) throw std::runtime_error("Invalid camera");
+        if(cityPlan && index>=5) {win.w=1920;win.h=1080;}
         view.body={site,origin+site.world(eye)-site.y*1.68};
         auto ray=unit(target-eye);
         view.pitch=asin(ray.y);
@@ -81,9 +107,69 @@ if (std::ifstream plan{folder/"canal.plan"}; plan) {
         view.lens=lens;
         localSky(hour);
         renderer->reset(planet,view.body,blocks);
-        capture("canal-"+std::to_string(++index));
+        capture((cityPlan ? "city-" : "canal-")+std::to_string(++index));
     }
     if(!index) throw std::runtime_error("No views");
+    if(cityPlan) {
+        // Product shots use the installed mesh and in-game material at
+        // two scales, first isolated and then placed on a city block.
+        plan.clear();
+        std::string request,key;
+        int slot;
+        if (!(plan>>request) || request!="catalog") return;
+        const auto city=blocks;
+        auto shoot=[&](Vec focus,double pitch,double lens,double distance,double hour,std::string name){
+            Vec camera=focus+Vec{0,sin(pitch)*distance,cos(pitch)*distance};
+            view.body={site,origin+site.world(camera)-site.y*1.68};
+            view.yaw=0.; view.pitch=-pitch; view.lens=lens;
+            localSky(hour);
+            renderer->reset(planet,view.body,blocks);
+            capture(name);
+        };
+        while(plan>>slot>>key) {
+            if(slot<tv || slot>=materialCount || !assets[slot].ready ||
+               key.find_first_not_of("abcdefghijklmnopqrstuvwxyz")!=std::string::npos)
+                throw std::runtime_error("Invalid city gallery model");
+            bool car=automobile(slot)||key=="bus"||key=="wagon";
+            bool tree=assets[slot].kind==22;
+            bool ground=assets[slot].half.y<.2;
+            bool high=architecture(slot) && !ground && key!="crane";
+            double spin=car ? -.87 : tree ? .32 : -.48;
+            Frame axes=orient(site.y,site.world({cos(spin),0,-sin(spin)}));
+            Vec scale=high ? Vec{2.7,3.8,2.7} : Vec{1,1,1};
+            Vec r=assets[slot].half;
+            r={r.x*scale.x,r.y*scale.y,r.z*scale.z};
+            double depth=fabs(sin(spin))*r.x+fabs(cos(spin))*r.z;
+            double width=fabs(cos(spin))*r.x+fabs(sin(spin))*r.z;
+            Vec center{21.5,.049+r.y,-16.};
+            if(high || tree || key=="crane") center={-53.,.165+r.y,-105.};
+            if(tree) center={-21.,.165+r.y,-76.};
+            if(ground) center={-10.,.171+r.y,-75.};
+            Block piece{16001,origin+site.world(center),axes,1.,slot*2,0,scale};
+            win.w=win.h=960;
+            blocks={piece};
+            view.studio=true;
+            double tilt=ground ? .61 : car ? .288 : .176;
+            double fit=std::max(width,r.y*cos(tilt)+depth*sin(tilt));
+            shoot(center,tilt,.265,fit*7.19,14.23,"model-"+key);
+            win.w=1440; win.h=810;
+            view.studio=false;
+            blocks.clear();
+            // Set aside the motor court when framing an individual vehicle.
+            for(const auto& prop : city) {
+                auto loc=site.local(prop.center-origin);
+                if(automobile(prop.finish/2) && loc.z>0.) continue;
+                if ((high || tree || ground || key=="crane") && loc.x<0. && loc.z>-137.
+                    && loc.x>-110. && assets[prop.finish/2].kind==22) continue;
+                blocks.push_back(prop);
+            }
+            blocks.push_back(piece);
+            tilt=ground ? .565 : car ? .179 : .164;
+            fit=std::max(width*.5625,r.y*cos(tilt)+depth*sin(tilt));
+            shoot(center,tilt,.504,fit*4.23+depth*.25,14.27,"preview-"+key);
+        }
+        return;
+    }
     // Keep costume and portrait checks separate from the wide gameplay views.
     auto scout=[&](std::string label, Vec foot, double yaw, double facing,
                    double distance, double lift, double pitch, double lens, double hour) {

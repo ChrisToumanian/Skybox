@@ -6,6 +6,11 @@ import zlib
 
 palette = "8baaaa f4e2cb e5caa8 958878 b0553d 53776e 735135 28262a 2b4b40 593324 966345 c38b37 d03428 466436 b75230 302327 f4dfc8 d58b48 b95839 d5927b 337475 802a27 eeb038 d89a62 fff3d4 a67760 85c6c6 4b2926 d74029 fbb53b 83a452 285744 bd5931 815343 373455 ffe59a 43afac e38726 be4620 ffc74e f9dbb2 d2b89c e58b28 ba3520 ffbf3d 999794".split()
 
+# City facade finishes, park foliage, vehicles, pavement and paths (46–70).
+palette += ("d2bca6 386079 c7956e 844832 b9957a 76604c b8b2aa "
+            "275344 536135 3b6157 967030 64402c ffe3a1 f82a14 295069 "
+            "364457 929ca0 ffb026 f1eae1 203249 b3aea2 454f2d d2c3a8 171d25 749a75").split()
+
 def sub(a,b): return tuple(i-j for i,j in zip(a,b))
 def dot(a,b): return sum(i*j for i,j in zip(a,b))
 def cross(a,b):

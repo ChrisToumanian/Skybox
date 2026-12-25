@@ -1,4 +1,4 @@
-param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.7.0", [switch]$SkipInstall)
+param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.8.0", [switch]$SkipInstall)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $cmake = (Get-Command cmake.exe -ErrorAction SilentlyContinue).Source
@@ -30,6 +30,10 @@ foreach ($folder in Get-ChildItem -LiteralPath server/assets -Directory) {
 }
 & .\build\python\python.exe tools/venice.py build/assets
 if ($LASTEXITCODE) { throw 'Venetian collection packaging failed.' }
+& .\build\python\python.exe -B tools/manhattan.py build --packs-only
+if ($LASTEXITCODE) { throw 'City collection packaging failed.' }
+& .\build\python\python.exe -B tools/starters.py build --packs-only
+if ($LASTEXITCODE) { throw 'Starter collection packaging failed.' }
 Invoke-CheckedCMake -S . -B build -G 'Visual Studio 17 2022' -A x64
 Invoke-CheckedCMake --build build --config Release
 & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build -C Release --output-on-failure

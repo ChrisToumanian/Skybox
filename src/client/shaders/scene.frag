@@ -6,9 +6,10 @@ in vec3 erosion;
 flat in vec4 coating;
 out vec4 color;
 uniform vec3 climate,weather,tileColor;
-uniform float phase,radius,alpineAir,eyeHeight;
+uniform float phase,radius,alpineAir,eyeHeight,cityCover;
 float snowCover=0.;
 uniform int lampCount,beamCount,thirdPerson;
+uniform float mobileSpan;
 uniform vec3 localFoot,torchOrigin[3],torchAxis[3];
 uniform float torchPower[3];
 uniform vec3 front,rightDir,upDir;
@@ -286,6 +287,7 @@ vec3 sandstone(inout vec3 n,float dist){
     return albedo*mix(.876+.168*rough+.087*noise(st*.96),.997+.014*(rough-.5),snowCover);
 }
 #include "architecture.glsl"
+#include "city.glsl"
 vec3 concrete(float dist){
     vec2 st=uv.xy*mat.z*.5;
     float mottling=layer(st*13.)-.5;
@@ -353,6 +355,8 @@ void shadeScene(){
     }
     vec3 albedo;
     vec3 emission=vec3(0.);
+    bool city=mat.x>4.5 && mat.x<4.7 && mat.y>45.5 && mat.y<71.5;
+    float glass=0.;
     bool diffuser=mat.x>=9.&&mat.x<10.&&mat.y>3.5;
     bool vegetation=mat.x>=10.;
     bool wood=(mat.x>=20.&&mat.x<22.)||(mat.x>=27.&&mat.x<30.);
@@ -480,7 +484,10 @@ void shadeScene(){
         albedo=mix(vec3(.224,.36,.318),vec3(.725,.63,.347),mat.y)*mat.z;
     }else{
         if(mat.x>4.5){
-            if(mat.x<4.7){
+            if(city){
+                if(dot(n,ray)>0.) n=-n;
+                albedo=citySurface(int(mat.y+.5),n,ray,emission,glass);
+            } else if(mat.x<4.7){
                 // Pigments for lime render, Istrian stone, iron, painted timber and fired clay.
                 const vec3 tint[46]=vec3[46](
                     vec3(.46,.61,.62),vec3(1.,.94,.844),vec3(.905,.774,.651),
@@ -742,7 +749,8 @@ void shadeScene(){
         }
     }
 
-    if(coating.a>0.&&!(mat.x>2.5&&mat.x<3.5&&mat.y>3.5&&mat.y<5.5))albedo=mix(albedo,coating.rgb*(.44+.83*dot(albedo,vec3(.28,.56,.16))),.91);
+    if(city && coating.a>0. && mat.z>1.5) albedo=coating.rgb;
+    else if(coating.a>0.&&!(mat.x>2.5&&mat.x<3.5&&mat.y>3.5&&mat.y<5.5))albedo=mix(albedo,coating.rgb*(.44+.83*dot(albedo,vec3(.28,.56,.16))),.91);
     float nl=dot(n,sun);
     // Use geometric receiver normals on carved, painted and upholstered
     // surfaces. Fine grain in the shading normal must not shift the shadow.
@@ -756,11 +764,11 @@ void shadeScene(){
             // Bias by the geometric normal so folds don't shadow themselves.
             vec3 bias=vec3(dot(face,lightX),dot(face,lightY),-dot(face,sun));
             vec3 samplePos=p+.0036*bias-vec3(0.,0.,.0021);
-            vec3 at=.5+.5*samplePos/vec3(1.24,1.24,1100.);
+            vec3 at=.5+.5*samplePos/vec3(mobileSpan,mobileSpan,1100.);
             float shade=.45*pcf(travelerMap,at,.75/768.)+.55*pcf(travelerMap,at,1.8/768.);
             light*=mix(.15,1.,shade);
-        }else if(!traveler && max(abs(p.x),abs(p.y))<1.22 && p.z>-.23 && p.z<26.){
-            vec3 at=.5+.5*(p-vec3(0.,0.,.035))/vec3(1.24,1.24,1100.);
+        }else if(!traveler && max(abs(p.x),abs(p.y))<mobileSpan-.02 && p.z>-.23 && p.z<26.){
+            vec3 at=.5+.5*(p-vec3(0.,0.,.035))/vec3(mobileSpan,mobileSpan,1100.);
             float shade=pcf(travelerMap,at,(1.2+.92*p.z)/384.);
             light*=mix(1.,shade,.83*(1.-smoothstep(15.,26.,p.z)));
         }
@@ -790,7 +798,9 @@ void shadeScene(){
         float bounce=.56+.44*dot(n,normalize(vec3(-.65,.66,.38)));
         rgb+=climate.x*skylight*albedo*(vec3(.127,.215,.287)*bounce+vec3(.12,.12,.134)*rim)*(1.-.84*climate.y);
     }
-    if(mat.x>4.5&&mat.x<4.7){
+    if(city){
+        rgb=cityLight(n,ray,albedo,glass,light,cover);
+    }else if(mat.x>4.5&&mat.x<4.7){
         float h=eyeHeight+pos.y-eye.y;
         rgb*=mix(vec3(.64,.69,.65),vec3(1.),smoothstep(.09,.7+.24*noise(pos.xz*3.),h));
         float fleck=max(0.,dot(reflect(ray,n),sun));
@@ -1019,6 +1029,10 @@ void shadeScene(){
     // Integrate a low mist layer at three points on the view ray. Anchor
     // its wisps to the landscape, not to screen coordinates.
     float fog=1.-exp(-d*(.000875-.00023*smoothstep(12.,176.,pos.y)));
+    if(city || (cityCover>.01 && mat.x>4.5 && mat.x<4.7)){
+        air=mix(air,mix(vec3(.102,.18,.259),vec3(.414,.642,.768),climate.x),.87);
+        fog=1.-exp(-d*(.00024+weather.x*.00088));
+    }
     if(alpineAir>.001 && d>60.) {
         float farHeight=eyeHeight+pos.y-eye.y+.5*dot(v.xz,v.xz)/max(1.,radius);
         float bank=0.;
@@ -1050,10 +1064,10 @@ void shadeScene(){
     float mist=basin*(.00061+.00103*alpineAir+.0019*weather.x);
     float scattered=(1.-exp(-metres*mist))*exp(-metres*.00139);
     vec3 haze=mix(air,vec3(.726,.81,.828),.59*climate.y);
-    rgb=mix(rgb,haze,scattered*climate.x);
+    rgb=mix(rgb,haze,scattered*climate.x*(city?.27:1.));
     // Thin warm air separates rows of buildings in the middle distance.
     float aerial=climate.x*smoothstep(8.,116.,d)*(1.-smoothstep(145.,395.,d));
-    rgb=mix(rgb,vec3(.949,.757,.706),.139*aerial);
+    if(!city) rgb=mix(rgb,vec3(.949,.757,.706),.139*aerial);
     rgb=mix(rgb,air,fog);
     rgb+=climate.x*vec3(.24,.142,.067)*pow(facing,10.)*(.05+.95*smoothstep(9.,400.,d));
     rgb+=climate.x*vec3(.21,.136,.073)*pow(facing,115.)*smoothstep(7.,190.,d);
@@ -1063,7 +1077,7 @@ void shadeScene(){
 
     // Mark the opaque hull in the spare scene alpha channel. The ocean
     // composite must not flood the canoe's floor through its gunwales.
-    bool hull=mat.x>4.5 && mat.x<4.7 && mat.z>.5;
+    bool hull=mat.x>4.5 && mat.x<4.7 && mat.z>.5 && !city;
     // Keep actor silhouettes separate from the shoreline foam. Skin
     // receives less screen-space occlusion than hard surfaces.
     bool complexion=traveler && uv.z>3.5 && uv.z<4.5;

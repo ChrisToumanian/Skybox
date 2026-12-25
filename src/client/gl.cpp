@@ -1,17 +1,43 @@
 #include "gl.hpp"
+#include <cstring>
 #include <fstream>
 #include <stdexcept>
 namespace skybox::gl {
-static void* find(const char* name) {
+static void* find(const char* name, bool optional = false) {
     auto p = wglGetProcAddress(name);
-    if (!p || uintptr_t(p) <= 3 || uintptr_t(p) == uintptr_t(-1))
+    if (!p || uintptr_t(p) <= 3 || uintptr_t(p) == uintptr_t(-1)) {
+        if (optional) return nullptr;
         throw std::runtime_error(std::string("OpenGL 3.3 required. Missing ") + name);
+    }
     return reinterpret_cast<void*>(p);
+}
+static void(APIENTRY* clipControl)(GLenum, GLenum) = nullptr;
+static bool hasClipControl() {
+    constexpr GLenum majorVersion = 0x821B, minorVersion = 0x821C, numExtensions = 0x821D;
+    GLint major = 0, minor = 0, count = 0;
+    glGetIntegerv(majorVersion, &major);
+    glGetIntegerv(minorVersion, &minor);
+    if (major > 4 || (major == 4 && minor >= 5)) return true;
+    glGetIntegerv(numExtensions, &count);
+    for (GLint i = 0; i < count; ++i) {
+        auto extension = reinterpret_cast<const char*>(GetStringi(GL_EXTENSIONS, GLuint(i)));
+        if (extension && !std::strcmp(extension, "GL_ARB_clip_control")) return true;
+    }
+    return false;
+}
+bool reversedZ() { return clipControl != nullptr; }
+void cameraDepth(bool enable) {
+    if (!clipControl) return;
+    constexpr GLenum lowerLeft = 0x8CA1, negativeOneToOne = 0x935E, zeroToOne = 0x935F;
+    clipControl(lowerLeft, enable ? zeroToOne : negativeOneToOne);
+    glClearDepth(enable ? 0. : 1.);
+    glDepthFunc(enable ? GL_GREATER : GL_LESS);
 }
 void start() {
 #define LOAD(ret, fn, ...) fn = reinterpret_cast<decltype(fn)>(find("gl" #fn));
     SKYBOX_GL_FUNCTIONS(LOAD)
 #undef LOAD
+    clipControl = hasClipControl() ? reinterpret_cast<decltype(clipControl)>(find("glClipControl", true)) : nullptr;
     if (auto vsync = wglGetProcAddress("wglSwapIntervalEXT")) {
         using Swap = BOOL(WINAPI*)(int);
         Swap f;
@@ -27,7 +53,8 @@ static GLuint compile(const char* path, GLenum type) {
     std::ostringstream ss;
     ss << file.rdbuf();
     auto source = ss.str();
-    for (const char* name : {"vegetation.glsl", "swell.glsl", "architecture.glsl"}) {
+    for (const char* name : {"vegetation.glsl", "swell.glsl", "architecture.glsl", "city.glsl",
+                             "camera_depth.glsl"}) {
         auto tag = std::string("#include \"") + name + "\"";
         auto pos = source.find(tag);
         if (pos == std::string::npos)
@@ -36,6 +63,8 @@ static GLuint compile(const char* path, GLenum type) {
         if (!shared)
             throw std::runtime_error(std::string("Missing shader ") + name);
         std::ostringstream functions;
+        if (reversedZ() && !std::strcmp(name, "camera_depth.glsl"))
+            functions << "#define REVERSED_Z\n";
         functions << shared.rdbuf();
         source.replace(pos, tag.size(), functions.str());
     }

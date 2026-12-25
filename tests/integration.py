@@ -15,7 +15,7 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 11 " + player)
+        self.send("HELLO 12 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
@@ -66,7 +66,7 @@ class Client:
                 self.presence.append(" ".join(line[1:]))
             if line[0] == "ICON":
                 slot, count = map(int, line[1:3])
-                assert slot in range(128) and 0 <= count <= 16384
+                assert slot in range(192) and 0 <= count <= 16384
                 png = self.stream.read(count)
                 assert not count or png.startswith(b"\x89PNG\r\n\x1a\n")
                 self.icons[slot] = png
@@ -152,14 +152,14 @@ def check(source, path):
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
         assert a.foot != b.foot
-        # Older clients cannot decode plant recipes or cleared roots.
+        # Protocol 11 has a smaller asset table and no driver seat or car models.
         with socket.create_connection(("127.0.0.1", port), timeout=4) as previous:
-            previous.sendall(b"HELLO 10 OlderBuilder\n")
+            previous.sendall(b"HELLO 11 OlderBuilder\n")
             assert previous.recv(1) == b""
 
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 11 {name}\n".encode())
+                duplicate.sendall(f"HELLO 12 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""
@@ -309,7 +309,32 @@ def check(source, path):
         for pose in (1,2,3,0):
             a.send(f"REST {pose}")
             expect_visitor(b, "Scout", "38", "0", str(pose))
-        print("PASS: visitor clothing, flashlight on/off and legacy client fallback")
+        # Number each slot differently, including the high backpack bits.
+        # A one-argument observer still receives only the visible garments.
+        colors = sum((slot + 1) << (3 * slot) for slot in range(7))
+        a.send(f"WEAR 126 {colors}")
+        expect_visitor(b, "Scout", "126", "0", "0")
+        b.send("WEAR 127 0")
+        packed = str((colors << 7) | 126)
+        expect_visitor(b, "Scout", packed, "0", "0")
+        a.send("REST 2")
+        expect_visitor(b, "Scout", packed, "0", "2")
+        a.send("REST 0\nFLASH 1")
+        expect_visitor(b, "Scout", packed, "1", "0")
+        b.send("WEAR 127 2097151")  # all seven slots at index seven
+        a.send("PING")
+        a.read("PONG")
+        expect_visitor(a, b.world[-1], str((1 << 28) - 1), "0", "0")
+        a.send("FLASH 0\nWEAR 38")
+        expect_visitor(b, "Scout", "38", "0", "0")
+        # Reject out-of-range visibility, reserved bits, signed indices
+        # and trailing values without affecting the two connected players.
+        for invalid in ("128 0", "38 2097152", "38 -1", "38 1 2"):
+            with contextlib.closing(Client(port)) as bad:
+                bad.send(f"WEAR {invalid}\nPING")
+                while line := bad.stream.readline():
+                    assert line.split()[0] in (b"VISITOR", b"PRESENCE"), (invalid, line)
+        print("PASS: visitor color slots, validation, flashlight, rest and legacy outfit fallback")
         time.sleep(.52)
         a.send("SAVE Jetty")
         assert a.read("MARK") == b.read("MARK") == ["MARK", "Jetty"]

@@ -56,14 +56,41 @@ def fetch(client, row):
 
 def check_materials(a, b, packs):
     rows = {int(row[2]): row for row in a.assets.values() if 3 <= int(row[2]) <= 12}
-    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 44 + 32
-    collection = [r for r in a.assets.values() if 19 <= int(r[2]) <= 23]
-    assert len(collection) == 32
+    # Match the IDs used by the example worlds, not their world-local slots.
+    expected = {}
+    for world, prefix, count in (("venice", "venice.", 32), ("manhattan", "city.", 26)):
+        registry = json.loads((sample.parent / world / "data" / "asset-ids.json").read_text())
+        kit = {key: value[1] for key, value in registry.items() if key.startswith(prefix)}
+        assert len(kit) == count, (world, kit)
+        expected.update(kit)
+    kinds = {"architecture": 19, "decor": 21, "planter": 22, "parasol": 23}
+    starters = {"cabin": 14, "villa": 15, "desert": 14}
+    for asset in packs.glob("*.skypack"):
+        if asset.name.startswith("bad-"):
+            continue
+        with zipfile.ZipFile(asset) as z:
+            manifest = json.loads(z.read("asset.json"))
+        key = manifest["id"]
+        if key.partition(".")[0] in starters:
+            expected[key] = kinds[manifest["kind"]]
+    for prefix, count in starters.items():
+        assert sum(key.startswith(prefix + ".") for key in expected) == count
+    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 44 + len(expected)
+    collection = [r for r in a.assets.values() if 19 <= int(r[2]) <= 24]
+    assert len(collection) == len(expected)
+    received = {}
     for row in collection:
         assert row[1].isdigit() and int(row[1]) in a.icons
         assert 0 < int(row[7]) < 1048576
+        with zipfile.ZipFile(packs / ("-".join(row[9:]) + ".skypack")) as z:
+            manifest = json.loads(z.read("asset.json"))
+            assert manifest["name"] == " ".join(row[9:])
+            assert a.icons[int(row[1])] == z.read(manifest["icon"])
+            received[manifest["id"]] = int(row[2])
+    assert received == expected
     assert sum(r[2]=="20" for r in collection) == 1
-    print("PASS: both clients received all 32 Venetian assets with icons")
+    assert sum(r[2]=="24" for r in collection) == 4
+    print("PASS: both clients received all 32 canal, 26 city and 43 starter assets with matching manifests and icons")
     seeds = {fetch(a, r) for r in a.assets.values() if r[2]=="18"}
     assert len(seeds) == 44
     for species in seeds:
@@ -81,7 +108,7 @@ def check_materials(a, b, packs):
     with zipfile.ZipFile(packs/"Rustic-Bench.skypack") as z:
         assert a.icons[int(seat[1])]==z.read("icon.png")
     assert set(a.icons) == set(range(6)) | set(a.assets) and a.icons == b.icons
-    assert len(set(a.icons.values())) == len(materials) + 16 + 44 + 32
+    assert len(set(a.icons.values())) == len(a.assets) + 6
     pose = None
     for kind, name in enumerate(materials, start=3):
         row = rows[kind]
@@ -111,7 +138,6 @@ def check_materials(a, b, packs):
         a.send(f"ACT 1 {look} {slot}")
         assert a.read("DELETE") == b.read("DELETE") == ["DELETE", placed[1]]
     print("PASS: ten building packs with icons, matching free placement, alternate finishes and replication")
-    return rows
 
 
 def check_free_build(a, b):
@@ -134,8 +160,13 @@ def check_free_build(a, b):
     center, east, up = (list(map(float, base[i:i+3])) for i in (2, 5, 8))
     point = base.copy()
     point[2:5] = [c + x*.287 + y*float(deck[4]) for c, x, y in zip(center, east, up)]
-    for option, offset in [("", .287), (" JOIN", float(deck[3])-float(rail[3]))]:
+    edge = float(deck[3]) - float(rail[3])
+    # The initial BLOCK must carry the chosen finish to both clients,
+    # without a follow-up EDIT or any change to the placement rules.
+    for option, offset, paint in [("", .287, 0), (" JOIN", edge, 0),
+                                  (" PAINT 3", .287, 3), (" JOIN PAINT 8", edge, 8)]:
         side = action(f"ACT 0 {a.aim_at(point)} {rail[1]}{option}")
+        assert int(side[13] if len(side) > 13 else 0) == paint, side
         expected = [c + x*offset + y*(float(deck[4])+float(rail[4])) for c, x, y in zip(center, east, up)]
         assert math.dist(expected, list(map(float, side[2:5]))) < .00001
         look = a.aim_at(side)
@@ -148,7 +179,7 @@ def check_free_build(a, b):
             action(f"EDIT {tall[1]} {' '.join(tall[2:11])} 25 0 0 0 0 {look} 0 -1 1 124.5 1 1 124.5 1", "NOTE")
         assert action(f"ACT 1 {look} {rail[1]}", "DELETE")[1] == side[1]
     assert action(f"ACT 1 {a.aim_at(base)} {deck[1]}", "DELETE")[1] == base[1]
-    print("PASS: free rail placement, explicit join, long anchored edits, reach and replication")
+    print("PASS: free and joined rails, paint presets, long anchored edits, reach and replication")
 
     # Both seats are in reach. The observer must see the requested ID, even
     # when another seat is closer. Deleting it should make the player stand.
@@ -192,7 +223,8 @@ def run(stage, target):
             'import os\nopen("bad.txt", "w")\n')
     (packs/"bad-zip.skypack").write_bytes(b"not a ZIP")
     with host(target, port) as (a, b):
-        architecture = check_materials(a, b, packs)
+        check_materials(a, b, packs)
+        stock = a.assets.copy()
         check_free_build(a, b)
         assert not (target/"engine"/"bad.txt").exists() and not (target/"escape.txt").exists()
         with zipfile.ZipFile(tv) as z:
@@ -208,34 +240,37 @@ def run(stage, target):
         print("PASS: streamed icons, icon-only hot reload, unsafe archives ignored")
         variant(sample, new, "example.vase", "Locked Vase", 'def interact(event):\n    return "deny"\n')
         row = a.read("ASSET")
-        assert row == b.read("ASSET") and row[1:3] == ["8", "0"]
+        vase_slot = int(row[1])
+        assert row == b.read("ASSET") and row[2] == "0" and vase_slot not in stock
         fetch(b, row)
-        a.send("ACT 0 0 -0.75 8\nPING")
+        a.send(f"ACT 0 0 -0.75 {vase_slot}\nPING")
         a.read("PONG")
         shutil.copyfile(sample, new)
         row = a.read("ASSET")
-        assert row == b.read("ASSET") and row[9:] == ["Celadon", "Vase"]
+        assert row == b.read("ASSET") and row[9:] == ["Celadon", "Vase"] and int(row[1]) == vase_slot
         for yaw in (0, 1, -1, 2, -2, 3):
             time.sleep(.18)
-            a.send(f"ACT 0 {yaw} -0.75 8\nPING")
+            a.send(f"ACT 0 {yaw} -0.75 {vase_slot}\nPING")
             block = a.read()
             if block[0] == "BLOCK":
                 a.read("PONG")
                 break
-        assert block[0] == "BLOCK" and block[12] == "16" and b.read("BLOCK") == block
+        assert block[0] == "BLOCK" and int(block[12]) == 2 * vase_slot and b.read("BLOCK") == block
         print("PASS: live pack replacement, interaction rules, custom OBJ placement and replication")
         new.unlink()
-        assert a.read("ASSET")[7] == b.read("ASSET")[7] == "0"
-        a.send("ACT 0 1 -0.75 8\nPING")
+        removed = a.read("ASSET")
+        assert removed == b.read("ASSET") and int(removed[1]) == vase_slot and removed[7] == "0"
+        a.send(f"ACT 0 1 -0.75 {vase_slot}\nPING")
         a.read("PONG")
         variant(tv, packs/"Another-TV.skypack", "example.crt", "Cabin TV")
         another = a.read("ASSET")
-        assert another == b.read("ASSET") and another[1:3] == ["9", "1"]
+        tv_slot = int(another[1])
+        assert another == b.read("ASSET") and another[2] == "1"
+        assert tv_slot not in stock and tv_slot != vase_slot
         assert fetch(b, another) == original
     shutil.copyfile(sample, packs/"Renamed.skypack")
     with host(target, port) as (a, b):
-        assert a.assets[8] == row and a.assets[9] == another
-        assert all(a.assets[int(old[1])] == old for old in architecture.values())
+        assert a.assets == b.assets == {**stock, vase_slot: row, tv_slot: another}
         assert a.blocks == b.blocks == [block]
         print("PASS: second TV, pack removal, renamed pack and restored world after restart")
 

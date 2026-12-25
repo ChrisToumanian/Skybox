@@ -10,7 +10,21 @@
 
 namespace skybox {
 namespace fs = std::filesystem;
-constexpr int protocol = 11;
+constexpr int protocol = 12;
+// Protocol 12 carries colors above the seven visibility bits in VISITOR.
+// Keeping a single gear field leaves the optional light, seat and swim
+// fields unambiguous, even with a pre-WEAR snapshot already in flight.
+constexpr unsigned outfitBits = 7;
+constexpr int outfitMask = (1 << outfitBits) - 1;
+inline uint32_t visitorGear(int outfit, uint32_t wardrobe) {
+    return uint32_t(outfit) | (wardrobe << outfitBits);
+}
+inline bool readGear(int gear, Visitor& visitor) {
+    if (gear < 0 || (uint32_t(gear) >> outfitBits) > wardrobeMask) return false;
+    visitor.outfit = gear & outfitMask;
+    visitor.wardrobe = uint32_t(gear) >> outfitBits;
+    return true;
+}
 inline bool validWorldName(const std::string& name) {
     if (name.empty() || name.size()>32 || name.front()==' ' || name.back()==' ' ||
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-")!=std::string::npos)

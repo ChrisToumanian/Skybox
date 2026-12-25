@@ -2,6 +2,7 @@
 #include "ui.hpp"
 #include "environment.hpp"
 #include "furniture.hpp"
+#include "forms.hpp"
 #include <map>
 #include <optional>
 #include <tuple>
@@ -11,10 +12,14 @@ struct View {
     double yaw = 0, pitch = -.105;
     double lens = 1.;
     bool studio = false;
+    const Mesh* studioGear = nullptr; // Borrowed for the synchronous gallery draw.
+    bool studioMask = false;
     Vec cameraOffset{};
-    Vec pivot() const { return body.eye()-body.axes.y*self.eyeDrop(); }
+    Vec pivot() const { return self.driving ? body.foot+body.axes.y*.08 : body.eye()-body.axes.y*self.eyeDrop(); }
     Vec eye() const { return pivot() + cameraOffset; }
     Visitor self{};
+    uint32_t doorId=0;
+    double doorAngle=0.;
     Forecasts fronts;
     std::vector<Strike> flashes;
     Hit hit;
@@ -42,9 +47,9 @@ class Renderer {
     size_t uploaded = 0;
     bool rebasing = false;
     Mesh avatars;
-    gl::Geometry boats;
+    gl::Geometry boats, windscreens;
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
-    double clock = 0, lastLight = -1;
+    double clock = 0, lastLight = -1, cityCover = 0;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
     struct Instance {
         Block block;
@@ -52,6 +57,9 @@ class Renderer {
         bool operator==(const Instance&) const;
     };
     std::vector<Instance> boatCache;
+    double lastDoor=0.;
+    struct WheelPose { double distance=0., steer=0.; };
+    std::map<uint32_t,WheelPose> drivers;
     struct Bounds {
         Vec lo{1.e20,1.e20,1.e20}, hi{-1.e20,-1.e20,-1.e20};
         void include(Vec point, double margin);
@@ -111,6 +119,7 @@ public:
     ~Renderer();
     void reset(const Planet&, const Body&, const Blocks&);
     void changed(const Blocks&, int refreshedSlot = -1);
+    bool inMotion(uint32_t id) const { return drivers.count(id)!=0; }
     void environment(const Planet& p) {
         planet.hour = p.hour;
         planet.dayMinutes = p.dayMinutes;

@@ -25,7 +25,7 @@ foliage = frozenset("""
     sagebrush flowering-brush desert-grass meadow-grass sedge wild-oats buttercups white-daisies
     poppies violet-meadow kelp seagrass
 """.split())
-limit = 128
+limit = 192
 mib = 1024 * 1024
 active = {}
 blocks = None
@@ -206,7 +206,7 @@ def read(path):
         else:
             kind = {"prop": 0, "tv": 1, "table": 2, "bench": 13, "deck": 14,
                     "rail": 15, "post": 16, "lumber": 17, "architecture": 19, "canoe": 20,
-                    "decor": 21, "planter": 22, "parasol": 23}[m["kind"]]
+                    "decor": 21, "planter": 22, "parasol": 23, "car": 24}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
         color = m.get("color", "67B3AD")
         check(re.fullmatch("[a-fA-F0-9]{6}", color), "expected RRGGBB")
@@ -250,7 +250,7 @@ def scan():
         ids = [row[0] for row in slots.values()]
         check(len(ids) == len(set(ids)) and all(reserved.get(k, v[0]) == v[0]
               and (k in reserved or v[0] >= 8) and v[0] < limit
-              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23) or v[1] in surfaces.values())
+              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24) or v[1] in surfaces.values())
               and len(v[2]) == 3 and all(.01 <= d <= (6 if v[1] >= 19 else 5 if v[1] == 18 and i == 1 else 1) for i, d in enumerate(v[2]))
               for k, v in slots.items()), "bad asset ID registry")
     files = sorted(folder.glob("*.skypack"))
@@ -272,7 +272,8 @@ def scan():
             row = mapping.get(obj.key)
             # Keep the original low-end allocation for custom furniture. Old
             # world IDs remain reserved even when the pack is temporarily out.
-            candidates = range(limit - 1, 7, -1) if obj.kind >= 3 else range(8, limit)
+            # Preserve the old catalogue order for worlds with <=128 slots.
+            candidates = (*range(127, 7, -1), *range(128, limit)) if obj.kind >= 3 else range(8, limit)
             slot = row[0] if row else reserved.get(obj.key, next((s for s in candidates if s not in used), -1))
             check(slot >= 6 and slot not in updated, "duplicate id or catalog full")
             check(row is None or obj.kind == row[1], "use a new id for a different type")

@@ -1,4 +1,5 @@
 #version 330 core
+#include "camera_depth.glsl"
 in vec2 uv;
 uniform sampler2D sceneTex,depthTex;
 uniform vec3 impact;
@@ -12,7 +13,7 @@ uniform vec3 rightDir,upDir,front,sun,eye,radial,climate,weather;
 float luma(vec3 c){return dot(c,vec3(.27,.62,.11));}
 float depth(vec2 coord){
     float d=textureLod(depthTex,coord,0.).r;
-    return .055/(1.-d*(1.-.055/6500.));
+    return cameraDistance(d);
 }
 vec3 position(vec2 coord,vec2 slope){
     return vec3((coord*2.-1.)*slope,-1.)*depth(coord);

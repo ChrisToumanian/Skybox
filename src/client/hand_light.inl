@@ -2,7 +2,7 @@
 // flashlight is carried palm-up, with four fingers wrapped under the barrel.
 HandLight torchGrip(Tailoring& model, const Visitor& peer, Vec wrist, Vec right, Vec aim) {
     const bool gloves=peer.outfit&8;
-    const Vec grip=gloves ? Vec{.175,.162,.171} : Vec{.895,.568,.409};
+    const Vec grip=gloves ? fabric(peer.wardrobe,cloth::Gloves,{.175,.162,.171}) : Vec{.895,.568,.409};
     const Vec gunmetal{.171,.207,.217}, enamel{.218,.31,.32}, brass{.874,.585,.254};
     Vec up=unit(cross(right,aim));
     right=cross(aim,up);
@@ -30,6 +30,7 @@ HandLight torchGrip(Tailoring& model, const Visitor& peer, Vec wrist, Vec right,
             {-.079,.037,.033,.027,.01},{-.078,.033,.029,.027,.01,.69}},12);
     }
     if (take<=0.) return {};
+    model.section(cloth::Count);
     // Reveal the short torch from the grip while the hand is at the hip.
     // The barrel is knurled at the pommel with a brass collar at the bezel.
     Basis core=tube;

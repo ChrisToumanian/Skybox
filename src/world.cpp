@@ -881,7 +881,213 @@ void paddle(Body& rider, Block& boat, const Motion& m, const Planet& p, const Bl
         rider.velocity={};
 }
 
+namespace {
+// Gather once per tick. Each wheel, the chassis and a possible glancing
+// contact can then reuse the same short list even on a busy city block.
+struct Road {
+    const Planet& planet;
+    std::vector<const Block*> nearby;
+
+    Road(const Planet& p, const Block& car, const Blocks& blocks) : planet(p) {
+        const double radius = car.halfExtents().length() + 1.5;
+        for (const auto& o : blocks) {
+            if ((car.id && o.id == car.id) || foliage(o.finish/2)) continue;
+            if ((car.center-o.center).length2() > 2.*(radius*radius+o.collisionHalf().length2())) continue;
+            if (o.withinReach(car.center, radius)) nearby.push_back(&o);
+        }
+    }
+
+    // Cast down from just above a tyre. Only sufficiently horizontal,
+    // load-bearing surfaces may lift it. Test at the actual wheel position
+    // so one axle can cross a joint while the other stays on the old road.
+    double support(Vec point, Vec up, double limit) const {
+        double level=walkRadius(planet,unit(point))-point.length();
+        for (const auto* slab : nearby) {
+            if (!building(slab->finish/2)) continue;
+            Vec dir=slab->axes.local(up);
+            if (dir.y<.79) continue;
+            Vec q=slab->axes.local(point-slab->center), h=slab->halfExtents();
+            double t=(h.y-q.y)/dir.y;
+            if (t<=level || t>limit || fabs(q.x+dir.x*t)>h.x+.012 || fabs(q.z+dir.z*t)>h.z+.012)
+                continue;
+            level=t;
+        }
+        if (planet.ocean && point.length()+level<planet.radius-.045) return -1.e6;
+        return level;
+    }
+
+    bool settle(Block& car, Vec heading) const {
+        Vec h=car.halfExtents(), up=unit(car.center);
+        Vec origin=car.center-up*h.y;
+        if (h.x<.05 || h.z<.10) return false;
+        Vec side=unit(cross(up,heading)), front=cross(side,up);
+        double x=h.x*.77, z=h.z*.64;
+        double under=support(origin,up,.41);
+        if (under<-.59 || under>.41) return false;
+        double limit=under+.24+.68*hypot(x,z);
+        auto tyre=[&](double i, double j){return support(origin+side*i+front*j,up,limit);};
+        double a=tyre(-x,-z), b=tyre(x,-z), c=tyre(-x,z), d=tyre(x,z);
+        double level=(a+b+c+d)*.25;
+        double roll=(b+d-a-c)/ (4*x), grade=(c+d-a-b)/(4*z);
+        // Reject deep holes, diagonal steps beyond the suspension travel,
+        // and gradients too steep to hold the road.
+        if (fabs(level-under)>.34 || fabs(a+d-b-c)>1.14 || roll*roll+grade*grade>.44) return false;
+        Vec normal=unit(up-side*roll-front*grade);
+        car.axes=orient(normal,cross(normal,front+up*grade));
+        car.center=origin+up*(std::max(level,under-.08)+h.y/dot(normal,up));
+        return true;
+    }
+
+    // Box/box separating axes detect even narrow posts and oblique walls.
+    // Leave room under the chassis for paving lips and suspension movement.
+    // Return the shallowest horizontal contact normal to slide along a scrape.
+    Vec contact(const Block& car) const {
+        Vec h=car.halfExtents();
+        double lift=std::min(.137,h.y*.22);
+        h.y-=lift;
+        Vec center=car.center+car.axes.y*lift, up=unit(center);
+        const Frame& f=car.axes;
+        for (auto* other : nearby) {
+            Vec delta=center-other->center;
+            Footprint shape=footprint(*other);
+            const Frame& g=other->axes;
+            Vec normal;
+            double best=1.e9;
+            auto separates=[&](Vec n){
+                double distance=dot(delta,n);
+                Vec axis=f.local(n);
+                double span=fabs(axis.x)*h.x+fabs(axis.y)*h.y+fabs(axis.z)*h.z;
+                double penetration=span+shape.support(g.local(n))-fabs(distance);
+                if (penetration<=.0001) return true;
+                Vec plane=n-up*dot(n,up);
+                double length=plane.length();
+                if (length>1.e-6 && penetration<best*length) {
+                    best=penetration/length;
+                    normal=plane*std::copysign(1./length,distance);
+                }
+                return false;
+            };
+            if (separates(f.y) || separates(f.x) || separates(f.z) ||
+                separates(g.y) || separates(g.x) || separates(g.z)) continue;
+            bool clear=false;
+            for (Vec a : {f.x,f.y,f.z})
+                for (Vec b : {g.x,g.y,g.z}) {
+                    Vec n=cross(a,b);
+                    if (n.length2()>1.e-12 && separates(unit(n))) clear=true;
+                }
+            if (!clear) return normal;
+        }
+        return {};
+    }
+};
+
+bool parked(const Planet& p, Block& car, const Blocks& blocks) {
+    if (dot(car.axes.y,unit(car.center))<.79) return false;
+    Road road(p,car,blocks);
+    return road.settle(car,car.axes.z) && road.contact(car).length2()<.5;
+}
+
+void leaveCar(Body& driver, const Block& car, const Planet& p, const Blocks& blocks) {
+    driver.velocity={};
+    Vec h=car.halfExtents(), up=unit(car.center);
+    Road road(p,car,blocks);
+    auto place=[&](Vec foot){
+        if (car.overlaps(foot)) return false;
+        for (const auto& o : blocks)
+            if (o.id!=car.id && o.overlaps(foot)) return false;
+        driver={orient(unit(foot),driver.axes.x),foot};
+        return true;
+    };
+    auto exitAt=[&](Vec edge,Vec outward){
+        Vec base=car.center+car.axes.world(edge);
+        Vec candidate=base+outward*.53;
+        double level=road.support(candidate,up,.49);
+        if (level<-.89 || level>.49) return false;
+        // A wheel is a point contact. Feet have width, so stand slightly
+        // higher on a sloping deck using the same clearance as a walker.
+        Vec point=candidate+up*level;
+        const auto bounds=clearance(unit(point),point.length(),point.length(),blocks,.23);
+        Vec foot=unit(point)*(bounds.bottom+.015);
+        for (const auto* o : road.nearby)
+            if (o->overlaps(foot-outward*.32)) return false;
+        return place(foot);
+    };
+    // Try both doors before considering the ends or the roof. A wall
+    // immediately alongside the driver must never become a shortcut.
+    for (double z : {0., h.z*.53, -h.z*.53})
+        for (double s : {1., -1.})
+            if (exitAt({s*h.x,-h.y,z},car.axes.x*s)) return;
+    for (double s : {-1.,1.})
+        if (exitAt({0,-h.y,s*h.z},car.axes.z*s)) return;
+    Vec roof=car.center+car.axes.y*h.y;
+    Contact c;
+    if (tiltedContact(car,roof-car.center,up,bodyWidth,.035,c))
+        roof=roof+up*c.high;
+    place(roof+up*.018);
+}
+} // namespace
+
+bool boardable(const Planet& p, const Block& object, const Blocks& blocks) {
+    if (canoe(object.finish/2)) return afloat(p,object,blocks);
+    Block car=object;
+    return automobile(car.finish/2) && parked(p,car,blocks);
+}
+
+void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blocks& blocks) {
+    if (canoe(car.finish/2)) return paddle(driver,car,m,p,blocks);
+    if (!automobile(car.finish/2)) return;
+    // All integrated state is in the replicated pose. The chassis pitch and
+    // roll are reconstructed at the wheel contacts on every predicted step.
+    const Frame f=driver.axes;
+    Vec forward=f.forward(0.);
+    double v=dot(driver.velocity,forward);
+    bool braking=m.forward*v<0;
+    if (!m.forward || braking || m.sprint) {
+        double drag=m.sprint ? 12.3 : braking ? 15. : .94+.0038*v*v;
+        v=std::copysign(std::max(0.,fabs(v)-drag*tick),v);
+    } else {
+        double top=m.forward>0 ? 24. : 7.4;
+        double thrust=m.forward>0 ? 7.4 : 4.7;
+        v+=m.forward*thrust*(1.-v*v/(top*top))*tick;
+    }
+    // Bicycle steering follows the direction of travel. Reduce lock as
+    // speed rises, preserving a tight turning circle while parking.
+    double axle=std::max(1.65,car.halfExtents().z*1.28);
+    double yaw=m.strafe*tick*v*.648/(axle+.455*fabs(v))*(m.sprint ? 1.48 : 1.);
+    Vec heading=f.forward(yaw);
+    Vec velocity=driver.velocity+forward*(v-dot(driver.velocity,forward));
+    Vec slip=velocity-heading*dot(heading,velocity);
+    // Locked rear wheels can swing out at speed, but regain grip when
+    // stopping so the car doesn't creep sideways after a handbrake turn.
+    double grip=m.sprint ? 14.-11.4*std::clamp(fabs(v)/5.,0.,1.) : 14.;
+    velocity=velocity-slip*(1.-exp(-grip*tick));
+    if (velocity.length2()<.0004) {
+        driver.velocity={};
+        return;
+    }
+    Road road(p,car,blocks);
+    Vec normal;
+    auto attempt=[&](Vec travel, Vec facing) {
+        Block next=car;
+        next.center=driver.foot+travel*tick;
+        if (!road.settle(next,facing)) return false;
+        normal=road.contact(next);
+        if (normal.length2()>.5) return false;
+        car=next;
+        Vec up=unit(car.center);
+        driver={orient(up,cross(facing,up)),car.center,travel-up*dot(travel,up)};
+        return true;
+    };
+    if (attempt(velocity,heading)) return;
+    double closing=dot(velocity,normal);
+    Vec slideAlong=velocity-normal*closing;
+    if (closing<0 && slideAlong.length2()>.01*velocity.length2() && attempt(slideAlong*.95,forward)) return;
+    if (yaw!=0. && attempt(velocity,forward)) return;
+    driver.velocity={};
+}
+
 void land(Body& rider, const Block& boat, const Planet& p, const Blocks& blocks) {
+    if (automobile(boat.finish/2)) return leaveCar(rider,boat,p,blocks);
     rider.velocity={};
     const double width=boat.halfExtents().x+.46;
     const Vec start=boat.center;
@@ -921,6 +1127,12 @@ BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested) {
         if (requested && b.id!=requested) continue;
         if (requested && canoe(b.finish/2) && (b.center-foot).length2()<4.)
             return {b.id, b.axes.y*.08, b.axes.z, b.axes.y};
+        // BOARD checks reach on the host. Remote vehicle and driver snapshots
+        // arrive at different rates and can be several metres apart at speed.
+        if (requested && automobile(b.finish/2)) {
+            Vec seat=openCar(b.finish/2) ? Vec{.40,-.14,-.05} : Vec{};
+            return {b.id, b.axes.world(seat)*b.size, b.axes.z, b.axes.y};
+        }
         if (!bench(b.finish/2) || (b.center-foot).length2()>2.6) continue;
         if (dot(b.axes.y,unit(foot))<.96) continue;
         Vec local=b.axes.local(foot-b.center), extent=b.halfExtents();
@@ -1070,9 +1282,10 @@ bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
     return true;
 }
 // Intersect in the block's own tangent frame, retaining the actual hit face.
-static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, double margin = 0) {
+static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, double margin = 0, bool collision = false) {
     Vec o = block.axes.local(origin - block.center), d = block.axes.local(dir);
-    double nearT = 0, farT = 1e9, half = block.halfExtents().y;
+    Vec half = collision ? block.collisionHalf() : block.halfExtents();
+    double nearT = 0, farT = 1e9;
     auto slab = [&](double a, double v, Vec axis, double extent) {
         extent += margin;
         if (std::abs(v) < 1.e-10)
@@ -1087,19 +1300,19 @@ static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, doubl
         farT = std::min(u, farT);
         return nearT < farT;
     };
-    if (!slab(o.x, d.x, block.axes.x, block.halfExtents().x) || !slab(o.y, d.y, block.axes.y, half) ||
-        !slab(o.z, d.z, block.axes.z, block.halfExtents().z))
+    if (!slab(o.x, d.x, block.axes.x, half.x) || !slab(o.y, d.y, block.axes.y, half.y) ||
+        !slab(o.z, d.z, block.axes.z, half.z))
         return 1e9;
     return nearT;
 }
 // Sweep an expanded box for near-plane clearance and sample the same relief
 // (including climbable boulders) that supports the player.
-double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec dir, double reach) {
+double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec dir, double reach, uint32_t ignore) {
     if (reach <= 0) return 0;
     for (const auto& object : blocks) {
         Vec normal;
-        if (foliage(object.finish/2)) continue;
-        reach = std::min(reach, rayBox(object, origin, dir, normal, .18));
+        if ((ignore && object.id==ignore) || foliage(object.finish/2)) continue;
+        reach = std::min(reach, rayBox(object, origin, dir, normal, .18, true));
     }
     auto clear = [&](double d) {
         Vec p = origin + dir*d;
@@ -1232,7 +1445,8 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         else if (!next.withinReach(o, reach))
             return h;
     }
-    h.canPlace = !next.overlaps(b.foot) && canFit(next, blocks, p);
+    h.canPlace = (!automobile(material) || parked(p,next,blocks)) &&
+                 !next.overlaps(b.foot) && canFit(next, blocks, p);
     return h;
 }
 } // namespace skybox

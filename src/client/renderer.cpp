@@ -74,10 +74,13 @@ Renderer::~Renderer() {
 void Renderer::resize(int w, int h) {
     width = w;
     height = h;
+    // Reversed depth needs floating point spacing near zero to retain distant detail.
+    const GLint depthFormat = reversedZ() ? 0x8CAC : 0x81A6; // DEPTH_COMPONENT32F / DEPTH_COMPONENT24
+    const GLenum depthType = reversedZ() ? GL_FLOAT : GL_UNSIGNED_INT;
     for (int i = 0; i < 2; ++i) {
         texture(0, screen[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, i ? 0x81A6 : GL_RGBA, w, h, 0, i ? GL_DEPTH_COMPONENT : GL_RGBA,
-                     i ? GL_UNSIGNED_INT : GL_UNSIGNED_BYTE, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, i ? depthFormat : GL_RGBA, w, h, 0, i ? GL_DEPTH_COMPONENT : GL_RGBA,
+                     i ? depthType : GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, i ? GL_NEAREST : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, i ? GL_NEAREST : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clampEdge);
@@ -96,6 +99,8 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     whileBuilding.clear();
     incoming.reset();
     staged.clear();
+    drivers.clear();
+    windscreens.upload({});
     boatCache.clear();
     boats.upload({});
     rebasing = true;
@@ -192,6 +197,22 @@ bool Renderer::Clip::sees(const Bounds& box) const {
     return inside(front) && inside(x+right) && inside(x-right) && inside(y+up) && inside(y-up);
 }
 
+static void splitGlass(Mesh& m, Mesh& glass) {
+    size_t solid=0;
+    for (size_t i=0;i<m.indices.size();i+=3) {
+        auto mat=m.vertices[m.indices[i]].material;
+        if (mat.x>4.5 && mat.x<4.7 && mat.y<.5) {
+            for (int j=0;j<3;++j) {
+                glass.indices.push_back(uint32_t(glass.vertices.size()));
+                glass.vertices.push_back(m.vertices[m.indices[i+j]]);
+            }
+        } else {
+            for (int j=0;j<3;++j) m.indices[solid++]=m.indices[i+j];
+        }
+    }
+    m.indices.resize(solid);
+}
+
 void Renderer::buildBatch(Batch& batch, const Chart& basis) {
     Mesh m;
     // Chamfered building materials use 96 vertices and 324 indices per box.
@@ -209,7 +230,7 @@ void Renderer::buildBatch(Batch& batch, const Chart& basis) {
             addImported(m, basis, b, model, modelNormals);
         else
             addBlock(m, basis, b);
-        if (b.paint)
+        if (b.paint && !automobile(type))
             for (size_t i = first; i < m.vertices.size(); ++i)
                 m.vertices[i].paint = paints[b.paint];
     }
@@ -222,21 +243,9 @@ void Renderer::buildBatch(Batch& batch, const Chart& basis) {
     // against buildings and players, but never block light or write depth.
     Mesh glass;
     if (std::any_of(batch.next.begin(),batch.next.end(),[](const Instance& item) {
-            return architecture(item.block.finish/2);
+            return architecture(item.block.finish/2) || automobile(item.block.finish/2);
         })) {
-        size_t solid=0;
-        for (size_t i=0;i<m.indices.size();i+=3) {
-            auto mat=m.vertices[m.indices[i]].material;
-            if (mat.x>4.5 && mat.x<4.7 && mat.y<.5) {
-                for (int j=0;j<3;++j) {
-                    glass.indices.push_back(uint32_t(glass.vertices.size()));
-                    glass.vertices.push_back(m.vertices[m.indices[i+j]]);
-                }
-            } else {
-                for (int j=0;j<3;++j) m.indices[solid++]=m.indices[i+j];
-            }
-        }
-        m.indices.resize(solid);
+        splitGlass(m,glass);
     }
     batch.glass.upload(glass);
     batch.geometry.upload(m);
@@ -247,7 +256,8 @@ void Renderer::buildBatch(Batch& batch, const Chart& basis) {
 }
 
 void Renderer::drawObjects(const Clip& clip) {
-    boats.draw();
+    // Mobile geometry is never stamped into a cached sun or shelter map.
+    if (!clip.span) boats.draw();
     int bound = 0;
     for (const auto& [key,batch] : batches) {
         if (!batch.geometry.count || !clip.sees(batch.bounds)) continue;
@@ -268,12 +278,19 @@ void Renderer::group(Batches& pages, const Chart& basis, Vec center, const Block
     // landscape center. Geometry itself is in the much longer-lived chart.
     for (auto& entry : pages) entry.second.next.clear();
     const Vec focus = basis.toWorld(center);
+    double skyline = 0.;
     for (const auto& item : blocks) {
         const auto& b = editing.id == item.id ? editing : item;
-        if (canoe(b.finish/2)) continue;
+        if (canoe(b.finish/2) || (automobile(b.finish/2) && inMotion(b.id))) continue;
         const Vec local = basis.toLocal(b.center);
         const double d = (local - center).length2();
-        const double range = b.prop() ? 180. : 600.;
+        // The skyline and broad park crowns stay visible across the park.
+        // Small street props drop out before the distant buildings.
+        const auto& asset = assets[b.finish / 2];
+        if (asset.city && architecture(b.finish/2) && d<1600000.)
+            skyline += smooth(8.,36.,b.halfExtents().y)*(1.-smooth(250000.,1600000.,d));
+        const double range = asset.city ? (b.prop() ? (asset.kind==22 ? 1120. : 805.) : 2400.)
+                                        : (b.prop() ? 180. : 600.);
         if (d > range*range && !b.withinReach(focus, range))
             continue;
         const int type = b.finish / 2;
@@ -289,6 +306,7 @@ void Renderer::group(Batches& pages, const Chart& basis, Vec center, const Block
         if (lights && d < 26.*26. && (type == 3 || (b.furniture() && assets[type].ready && b.finish % 2 == 0)))
             lights->push_back(&b);
     }
+    if (lights) cityCover = smooth(3.,30.,skyline);
     for (auto it = pages.begin(); it != pages.end();) {
         auto& batch = it->second;
         if (batch.next.empty()) {
@@ -411,6 +429,7 @@ void Renderer::lighting(const Program& p) {
     p.set("center", shadowFocus);
     p.set("phase", clock);
     p.set("climate", air);
+    p.set("cityCover",cityCover);
     p.set("weather", weather);
     p.set("radius", planet.ocean ? planet.radius : 0.);
 }
@@ -472,6 +491,22 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     clock = v.seconds;
     const double aspect = double(w) / h;
     stats.drawn = stats.deferred = 0;
+    // Keep parked traffic in the ordinary static batches. Only a change of
+    // occupants migrates geometry between those batches and the dynamic pass.
+    bool migrated=false;
+    for (auto i=drivers.begin(); i!=drivers.end();) {
+        auto seated=[&](const Visitor& who){return who.driving && who.seatId==i->first;};
+        if (v.doorId==i->first || seated(v.self) || std::any_of(v.visitors.begin(),v.visitors.end(),seated))
+            ++i;
+        else { i=drivers.erase(i); migrated=true; }
+    }
+    auto registerDriver=[&](const Visitor& who) {
+        if (who.driving && who.seatId && drivers.try_emplace(who.seatId).second) migrated=true;
+    };
+    if (v.doorId && drivers.try_emplace(v.doorId).second) migrated=true;
+    registerDriver(v.self);
+    for (const auto& rider : v.visitors) registerDriver(rider);
+    if (migrated) changed(blocks);
     if (activePending) activePending = !service(batches,chart,v,aspect,false);
     double hour = hourAt(planet, clock);
     if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -497,13 +532,32 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // A moving hull never invalidates a neighbouring house or an entire dock.
     std::vector<Instance> afloat;
     for (const auto& item : blocks) {
-        if (!canoe(item.finish/2)) continue;
+        if (!canoe(item.finish/2) && !(automobile(item.finish/2) && inMotion(item.id))) continue;
         const auto& boat = editing.id == item.id ? editing : item;
         if ((boat.center-v.eye()).length2() < 180.*180.) afloat.push_back({boat,false});
     }
-    if (afloat != boatCache) {
-        Mesh hulls;
-        for (const auto& i : afloat) furniture.add(hulls,chart,i.block);
+    if (afloat != boatCache || lastDoor!=v.doorAngle) {
+        lastDoor=v.doorAngle;
+        Mesh hulls, glass;
+        for (const auto& i : afloat) {
+            const auto& car=i.block;
+            if (!automobile(car.finish/2)) { furniture.add(hulls,chart,car); continue; }
+            auto& wheels=drivers.at(car.id);
+            for (const auto& prev : boatCache) if (prev.block.id==car.id) {
+                Vec delta=car.center-prev.block.center;
+                double travel=dot(delta,car.axes.z);
+                if (fabs(travel)<5.) wheels.distance+=travel;
+                if (fabs(travel)>.001) {
+                    double yaw=dot(car.axes.z,prev.block.axes.x);
+                    double angle=atan(car.halfExtents().z*1.28*yaw/travel);
+                    wheels.steer=mix(wheels.steer,std::clamp(angle,-.54,.54),.45);
+                }
+                break;
+            }
+            furniture.add(hulls,chart,car,false,wheels.distance,wheels.steer,car.id==v.doorId ? v.doorAngle : 0.);
+        }
+        splitGlass(hulls,glass);
+        windscreens.upload(glass);
         boats.upload(hulls);
         boatCache.swap(afloat);
     }
@@ -594,6 +648,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         dirty = false;
     }
     const bool thirdPerson = v.cameraOffset.length2() > 0;
+    const double mobileSpan=drivers.empty() ? 1.24 : (v.self.driving ? 4.2 : 12.);
     const bool drawPeople = thirdPerson || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
     // Keep the local beam plus the two nearest lamps, independently of how
     // many users are connected. A distant player still has a glowing lens.
@@ -602,7 +657,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     if (drawPeople) {
         avatars.vertices.clear();
         avatars.indices.clear();
-        if (thirdPerson) hand=traveler(avatars, chart, v.self);
+        if (v.studio && v.studioGear) avatars=*v.studioGear;
+        else if (thirdPerson && !v.self.enclosed) hand=traveler(avatars, chart, v.self);
         else if (v.self.drawLight>0.) {
             Vec right=chart.axes.local(v.body.axes.world({cos(v.yaw),0,sin(v.yaw)}));
             hand=firstPersonLight(avatars,v.self,chart.toLocal(v.eye()),right,
@@ -610,6 +666,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         }
         GLsizei localCount = GLsizei(avatars.indices.size());
         for (auto& peer : v.visitors) {
+            if (peer.enclosed) continue;
             double d=(peer.foot-v.eye()).length2();
             auto light=traveler(avatars, chart, peer,d>22.*22.);
             if (light.power<=0. || d>=distance[1]) continue;
@@ -619,8 +676,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             distance[idx]=d;
         }
         people.upload(avatars);
-        // The walker changes pose every frame. Only her own triangles are
-        // redrawn here, keeping the two static landscape cascades cached.
+        // The car moves even while the sun is paused. Reuse the local
+        // character map to ground the wheels without refreshing the city.
         if (thirdPerson && sun.y > .01) {
             BindFramebuffer(framebuffer, travelerShadow.fbo);
             glViewport(0,0,travelerShadow.res,travelerShadow.res);
@@ -628,9 +685,12 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             depth.use();
             lighting(depth);
             depth.set("center",center+Vec{0,.94,0});
-            depth.set("span",1.24);
-            BindVertexArray(people.vao);
-            glDrawElements(GL_TRIANGLES,localCount,GL_UNSIGNED_INT,nullptr);
+            depth.set("span",mobileSpan);
+            if (!drivers.empty()) boats.draw();
+            if (localCount) {
+                BindVertexArray(people.vao);
+                glDrawElements(GL_TRIANGLES,localCount,GL_UNSIGNED_INT,nullptr);
+            }
         }
     }
     BindFramebuffer(framebuffer, target);
@@ -638,6 +698,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     if (rw != width || rh != height)
         resize(rw, rh);
     glViewport(0, 0, rw, rh);
+    // Orthographic shadows above always use the default OpenGL depth convention.
+    cameraDepth(true);
     glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
     glDisable(GL_DEPTH_TEST);
     sky.use();
@@ -715,6 +777,27 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("beamCount", beams);
     scene.set("localFoot", chart.toLocal(v.body.foot));
     scene.set("thirdPerson", int(thirdPerson));
+    scene.set("mobileSpan", mobileSpan);
+    // A small soft contact under each chassis keeps the parked cars
+    // grounded in deep shade. Keep only the nearest footprints.
+    std::vector<std::pair<double,const Block*>> footprints;
+    for (const auto& car : blocks) if (automobile(car.finish/2)) {
+        double d=(car.center-v.eye()).length2();
+        if (d<22.*22.) footprints.emplace_back(d,&car);
+    }
+    int contacts=std::min(8,int(footprints.size()));
+    std::partial_sort(footprints.begin(),footprints.begin()+contacts,footprints.end());
+    scene.set("carCount",contacts);
+    for (int i=0;i<contacts;++i) {
+        const auto& car=*footprints[i].second;
+        auto slot="["+std::to_string(i)+"]";
+        Vec r=car.halfExtents();
+        Vec centerPoint=chart.toLocal(car.center-car.axes.y*r.y);
+        scene.set(("carBase"+slot).c_str(),centerPoint);
+        auto forward=chart.axes.local(car.axes.z);
+        scene.set(("carLong"+slot).c_str(),Vec{forward.x,forward.z,1./r.z});
+        scene.set(("carSide"+slot).c_str(),Vec{1./r.x,1.-smooth(256.,484.,footprints[i].first),0.});
+    }
     texture(6,travelerShadow.depth);
     scene.set("travelerMap",6);
     texture(12,canopy.depth);
@@ -734,7 +817,16 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         glClear(GL_COLOR_BUFFER_BIT);
     } else terrain[active].draw();
     drawObjects(Clip::camera(v,chart,aspect));
-    if (drawPeople) people.draw();
+    if (drawPeople) {
+        if (v.studio && v.studioMask) {
+            // Write solid black at exactly the shaded fragments, independent
+            // of fabric color or highlights. Use the normal resolve pass.
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ZERO,GL_ZERO);
+            people.draw();
+            glDisable(GL_BLEND);
+        } else people.draw();
+    }
     glEnable(GL_BLEND);
     const auto clip = Clip::camera(v,chart,aspect);
     std::vector<std::pair<double,const Batch*>> panes;
@@ -743,11 +835,12 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         if (batch.glass.count && clip.sees(batch.bounds))
             panes.emplace_back(batch.bounds.distance2(clip.origin),&batch);
     }
-    if (!panes.empty()) {
+    if (!panes.empty() || windscreens.count) {
         std::sort(panes.begin(),panes.end(),[](auto a,auto other){return a.first>other.first;});
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
         for (const auto& pane : panes) pane.second->glass.draw();
+        windscreens.draw();
         glDepthMask(GL_TRUE);
     }
     if (v.fade > .002 && v.hit.valid && b.center.length2()>1.) {
@@ -761,7 +854,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         } else if (type == 3) addLight(m,chart,b);
         else if (type == 4 && !model.empty()) addImported(m,chart,b,model,modelNormals);
         else addBlock(m,chart,b);
-        if (b.paint)
+        if (b.paint && !automobile(b.finish/2))
             for (auto& vertex : m.vertices) vertex.paint = paints[b.paint];
         preview.upload(m);
         // A depth prepass prevents back faces and internal parts from
@@ -773,7 +866,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthFunc(GL_EQUAL);
         preview.draw();
-        glDepthFunc(GL_LESS);
+        glDepthFunc(reversedZ() ? GL_GREATER : GL_LESS);
     }
     BindFramebuffer(framebuffer, 0);
     glViewport(0, 0, w, h);
@@ -841,6 +934,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         arcs.upload(channels);
         arcs.draw();
     }
+    // Particles and bolts still project in camera space despite their manual
+    // depth tests. Restore the default clip volume for UI and the next frame.
+    cameraDepth(false);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     ActiveTexture(texture0);
     if (state.page == Page::Play && state.showTags && planet.avatars && !v.visitors.empty())

@@ -31,7 +31,7 @@
     };
 
     // Lake refuge. A high gable with an open truss over a covered veranda.
-    locate({-.2147315502311,-.9419525128906,.2581004161068},2.54,1.25);
+    locate({-.2147315502311,-.9419525128906,.2581004161068},2.54,props.empty()?1.25:1.64);
     blockAt(stone,{0,-2.12,-.9},{7.84,4.,6.24});
     blockAt(pine,{0,-.13,.28},{8.26,.26,8.96},walnut);
     for (int i=0;i<8;++i) {
@@ -91,8 +91,23 @@
     blockAt(stone,{-2.62,2.41,-1.66},{1.03,8.36,1.08});
     blockAt(stone,{-2.62,6.62,-1.66},{1.27,.17,1.32});
     blockAt(brick,{-2.62,6.91,-1.66},{.65,.43,.68});
-    blockAt(18,{-2.42,.23,3.26});
-    blockAt(litTable,{2.6,.418,3.25});
+    if (props.empty()) {
+        blockAt(18,{-2.42,.23,3.26});
+        blockAt(litTable,{2.6,.418,3.25});
+    } else {
+        dress("cabin",site,origin);
+        for (Vec p:{Vec{-6.,9.,-1.}, {-7.3,6.,2.8}, {6.04,6.9,-3.7}, {8.6,9.2,-6.}, {6.15,4.2,2.5},
+                    {9.20,7.56,1.73}, {11.3,6.1,.2}, {8.15,4.,4.1}, {9.34,3.1,5.2}}) {
+            Vec up=unit(origin+site.world({p.x,0,p.z}));
+            auto ground=surface(planet,up);
+            if (ground.length()>planet.radius-.45)
+                blocks.push_back({uint32_t(blocks.size()+1),ground+up*(p.y*.5-.16),site,
+                                  p.y/(2*assets[23].half.y),46});
+        }
+        photo("gable",{-6.15,3.13,13.29},{.24,2.38,1.13},15.35);
+        photo("porch",{-2.58,1.94,8.82},{0,1.73,3.59},16.4);
+        photo("hearth",{-4.26,2.69,12.34},{0,2.44,2.1},16.63);
+    }
     photo("refuge",{-7.9,3.68,13.95},{0,2.28,.41},16.84);
     photo("cabin",{6.7,2.57,14.1},{0,2.5,1.},7.8);
     photo("alpine",{-6.84,2.64,13.81},{0,2.58,.8},9.67);
@@ -121,8 +136,10 @@
         for (double side:{-1.,1.})
             blockAt(pine,{x+side*.78,1.16,-.33},{.13,2.32,.17},dark);
     }
-    blockAt(18,{-3.78,.24,2.2});
-    blockAt(18,{1.77,.24,2.2});
+    if (props.empty()) {
+        blockAt(18,{-3.78,.24,2.2});
+        blockAt(18,{1.77,.24,2.2});
+    }
     wall(0.,3.23,0.,12.,.39,7.51);
     for (int i=0;i<18;i++)
         blockAt(pine,{-5.55+i*.65,3.14,.12},{.24,.26,8.25},walnut);
@@ -158,10 +175,18 @@
         blockAt(pine,{-2.98,5.96,z},{5.83,.25,.26},walnut);
     for (int i=0;i<14;++i)
         blockAt(pine,{-5.71+i*.42,6.15,-.67},{.21,.19,5.24},cedar);
-    blockAt(18,{-3.63,3.66,-1.81});
-    blockAt(litTable,{-2.37,3.84,-.52});
+    if (props.empty()) {
+        blockAt(18,{-3.63,3.66,-1.81});
+        blockAt(litTable,{-2.37,3.84,-.52});
+    } else dress("desert",site,origin);
     for(int i=0;i<19;++i)
         wall(-6.93,1.18-.18*i,-3.19+.38*i,1.71,4.42,.38);
+    if (!props.empty()) {
+        photo("awning",{-.58,5.12,5.25},{-3.22,4.35,-.277},16.24);
+        photo("arcade",{-5.2,3.6,15.5},{0,3.82,1.24},15.3);
+        photo("adobe",{6.5,5.26,17.6},{0,3.82,1.24},16.66);
+        photo("oasis",{-8.88,6.48,16.73},{.22,3.81,1.6},7.85);
+    }
     photo("outpost",{-11.,4.5,18.1},{.22,3.71,0},7.28);
     photo("lookout",{-9.4,2.78,17.2},{0,3.58,0},17.7);
     photo("terrace",{11.,6.04,17.6},{0,3.91,0},16.25);

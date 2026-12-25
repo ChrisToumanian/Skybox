@@ -20,9 +20,13 @@ public:
     void erase(int slot) { models[slot].reset(); }
     bool load(int slot, const std::string& bytes);
     static bool distant(int slot, double metres) {
-        return foliage(slot) && metres > (assets[slot].half.y > 1. ? 48. : 24.);
+        if (foliage(slot)) return metres > (assets[slot].half.y > 1. ? 48. : 24.);
+        if (slot <= litTable || slot >= materialCount || !assets[slot].city) return false;
+        if (automobile(slot)) return metres > 80.;
+        return assets[slot].kind == 22 && metres > 160.;
     }
-    void add(Mesh&, const Chart&, const Block&, bool distantPlant = false) const;
+    void add(Mesh&, const Chart&, const Block&, bool distantPlant = false,
+             double rollDistance = 0., double steering = 0., double door = 0.) const;
     Vec lightAt(int slot, double seconds) const;
     void bind(const gl::Program&, double seconds, int slot = -1) const;
 };

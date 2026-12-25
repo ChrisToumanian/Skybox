@@ -5,7 +5,50 @@
 #include <array>
 namespace skybox {
 namespace {
-enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder, Receiver, Count };
+enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder,
+            Receiver, Exhaust, Tread, Skid, Gear, Count };
+enum Channel { WindLoop, ReceiverLoop, EngineLoop, TyreLoop, SlipLoop, FirstShot, Voices=FirstShot+9 };
+
+// Two seconds at 2400 rpm, two firing pulses per crankshaft revolution.
+// Vary pressure slightly across the cylinders and engine cycles. The wind,
+// rolling tyre and rubber scrub need independent pitches and envelopes.
+void motorClips(std::array<std::vector<BYTE>, Count>& clips) {
+    constexpr int length=48000;
+    constexpr double tau=6.283185307179586;
+    auto emit=[&](Clip clip,double value){
+        int pcm=int(std::clamp(value,-1.,1.)*32767.);
+        clips[clip].push_back(BYTE(pcm));
+        clips[clip].push_back(BYTE(pcm >> 8));
+    };
+    for (auto i : {Exhaust,Tread,Skid}) clips[i].reserve(2*length);
+    // Warm the filters with the loop tail so they meet across the splice.
+    double fast=0.,mid=0.,low=0.,deep=0.;
+    for (int i=-1100;i<length;++i) {
+        double white=double(hash32(unsigned((i+length)%length))&65535)/32768.-1.;
+        fast=mix(fast,white,.42);
+        mid=mix(mid,white,.16);
+        low=mix(low,white,.055);
+        deep=mix(deep,white,.012);
+        if (i<0) continue;
+        const double t=tau*i/length;
+        const double phase=t*160.+.33*sin(t*3.)+.16*sin(t*9.);
+        const double pulse=phase/tau-floor(phase/tau);
+        double pressure=(1.-pulse)*(1.-pulse)*sin(pulse*tau*.5);
+        double firing=.26*sin(phase)+.18*sin(2.*phase-.7)+.08*sin(phase*.5+.3);
+        double rasp=sin(phase*3.)+.75*sin(phase*5.+.7)+1.6*(mid-deep);
+        emit(Exhaust,(firing+.52*pressure*rasp)*(1.+.13*sin(phase*.25)+.08*sin(t*13.))+.24*(low-deep));
+        emit(Tread,1.85*(low-deep)+.44*(mid-low)+.1*(fast-mid));
+        double squeal=t*1710.+2.6*sin(23.*t)+1.9*sin(38.*t);
+        emit(Skid,(.11*sin(squeal)+.7*(fast-low)+.12*white)*(.84+.15*sin(t*7.)));
+        if (i<3600) {
+            // A damped drivetrain knock, followed by a quieter latch.
+            double s=i/24000.;
+            double hit=exp(-39.*s)*sin(770.*s-1380.*s*s);
+            double latch=s>.034 ? exp(-77.*(s-.034))*sin(1490.*(s-.034)) : 0.;
+            emit(Gear,(.52*hit+.22*latch)+.53*(fast-low)*exp(-37.*s));
+        }
+    }
+}
 int ground(const Body& b, const Planet& p, const Blocks& blocks) {
     for (const auto& o : blocks) {
         Vec q = o.axes.local(b.foot - o.center);
@@ -21,7 +64,11 @@ int ground(const Body& b, const Planet& p, const Blocks& blocks) {
 struct Sound::Mixer {
     IXAudio2* engine = nullptr;
     IXAudio2MasteringVoice* master = nullptr;
-    IXAudio2SourceVoice* voices[11]{};
+    IXAudio2SourceVoice* voices[Voices]{};
+    struct {
+        double rpm=810., load=0., tyres=0., skid=0., gain=0., shift=0.;
+        int gear=0;
+    } car;
     std::array<std::vector<BYTE>, Count> clips;
     // Align the impact rather than the beginning of each recording. Values
     // are offsets in milliseconds into the bundled mono recordings.
@@ -73,6 +120,7 @@ struct Sound::Mixer {
             noise.push_back(BYTE(sample));
             noise.push_back(BYTE(sample >> 8));
         }
+        motorClips(clips);
         return true;
     }
 };
@@ -89,11 +137,16 @@ void Sound::start(bool muted) {
     }
     play(Wind, 0);
     play(Receiver, 0);
+    play(Exhaust, 0);
+    play(Tread, 0);
+    play(Skid, 0);
 }
 void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
     if (!mixer)
         return;
-    for (int i = id == Wind ? 0 : id == Receiver ? 1 : 2; i < 11; ++i) {
+    int channel=id==Wind ? WindLoop : id==Receiver ? ReceiverLoop :
+                id==Exhaust ? EngineLoop : id==Tread ? TyreLoop : id==Skid ? SlipLoop : FirstShot;
+    for (int i = channel; i < Voices; ++i) {
         auto* voice = mixer->voices[i];
         XAUDIO2_VOICE_STATE state{};
         voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
@@ -106,7 +159,7 @@ void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
             buffer.PlayBegin = 24 * Mixer::lead[id];
         buffer.AudioBytes = UINT32(data.size());
         buffer.Flags = XAUDIO2_END_OF_STREAM;
-        if (id == Wind || id == Receiver)
+        if (channel<FirstShot)
             buffer.LoopCount = XAUDIO2_LOOP_INFINITE;
         XAUDIO2_VOICE_DETAILS format{};
         mixer->master->GetVoiceDetails(&format);
@@ -119,7 +172,8 @@ void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
         voice->SetVolume(gain);
         voice->SetFrequencyRatio(pitch);
         voice->SubmitSourceBuffer(&buffer);
-        voice->Start();
+        if (channel<EngineLoop || channel>=FirstShot)
+            voice->Start();
         return;
     }
 }
@@ -134,9 +188,68 @@ void Sound::ambience(double dt, bool active, bool underwater) {
         return;
     double target = active ? (underwater ? .03 : .34) : 0.;
     wind = mix(wind, target, 1. - exp(-dt * 3.));
-    mixer->voices[0]->SetVolume(float(wind));
+    mixer->voices[WindLoop]->SetVolume(float(wind));
     if (!active)
         stepPhase = 0;
+}
+void Sound::motor(double dt, bool active, const Body& driver, int throttle, bool handbrake) {
+    if (!mixer || dt<=0.) return;
+    auto& car=mixer->car;
+    if (!active && !car.gain) return;
+    const Vec local=driver.axes.local(driver.velocity);
+    const double speed=fabs(local.z);
+    auto* engine=mixer->voices[EngineLoop];
+    auto* road=mixer->voices[TyreLoop];
+    auto* scrub=mixer->voices[SlipLoop];
+    // Automatic shifts use different up/down thresholds. Dipping the load
+    // during the change lets the pitch fall before the next gear engages.
+    static constexpr double upshift[]={7.,12.5,18.4};
+    static constexpr double downshift[]={5.,10.,15.8};
+    static constexpr double ratios[]={360.,217.,160.,132.};
+    if (!car.gain) {
+        while (car.gear<3 && speed>upshift[car.gear]) ++car.gear;
+        engine->Start();
+        road->Start();
+        scrub->Start();
+    }
+    car.gain=mix(car.gain,active ? 1. : 0.,1.-exp(-dt*19.));
+    if (!active && car.gain<.001) {
+        for (auto* voice : {engine,road,scrub}) {
+            voice->SetVolume(0);
+            voice->Stop();
+        }
+        car={};
+        return;
+    }
+    car.shift=std::max(0.,car.shift-dt);
+    if (active && !car.shift) {
+        int gear=car.gear;
+        if (gear<3 && speed>upshift[gear]) ++gear;
+        else if (gear>0 && speed<downshift[gear-1]) --gear;
+        if (gear!=car.gear) {
+            play(Gear,.047f,gear>car.gear ? .93f : 1.09f);
+            car.gear=gear;
+            car.shift=.21;
+        }
+    }
+    double coupled=1.-smooth(.02,.21,car.shift);
+    bool power=active && !handbrake && throttle && local.z*throttle<=0.;
+    car.load=mix(car.load,power ? coupled : 0.,1.-exp(-dt*20.));
+    double rpm=810.+speed*ratios[car.gear]+car.load*360.*(1.-smooth(0.,4.,speed));
+    car.rpm=mix(car.rpm,std::clamp(rpm,810.,4350.),1.-exp(-dt*11.));
+    engine->SetFrequencyRatio(float(car.rpm/2400.));
+    double rev=smooth(840.,3600.,car.rpm);
+    engine->SetVolume(float(car.gain*(.023+.017*rev+.021*car.load)*(.69+.31*coupled)));
+    XAUDIO2_FILTER_PARAMETERS filter{LowPassFilter,float(.16+.29*car.load+.13*rev),1.f};
+    engine->SetFilterParameters(&filter);
+    car.tyres=mix(car.tyres,smooth(.25,24.,speed),1.-exp(-dt*8.));
+    road->SetVolume(float(.023*car.gain*car.tyres));
+    road->SetFrequencyRatio(float(.65+.72*car.tyres));
+    double slide=smooth(.85,3.6,fabs(local.x));
+    double lock=handbrake ? .86*smooth(2.,12.,speed) : 0.;
+    car.skid=mix(car.skid,std::max(slide,lock),1.-exp(-dt*14.));
+    scrub->SetVolume(float(.025*car.gain*car.skid));
+    scrub->SetFrequencyRatio(float(.76+.32*rev+.09*car.skid));
 }
 void Sound::television(double dt, bool active, bool underwater, Vec listener, Vec right, const Blocks& blocks) {
     // A single shared voice keeps an entire shop of CRTs from adding up to
@@ -159,7 +272,7 @@ void Sound::television(double dt, bool active, bool underwater, Vec listener, Ve
     hiss = mix(hiss, peak * (underwater ? .008 : .095), response);
     balance = mix(balance, total ? .83 * pan / total : 0., response);
     if (!mixer) return;
-    auto* voice = mixer->voices[1];
+    auto* voice = mixer->voices[ReceiverLoop];
     voice->SetVolume(float(hiss));
     XAUDIO2_VOICE_DETAILS format{};
     mixer->master->GetVoiceDetails(&format);

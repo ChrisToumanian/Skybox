@@ -21,7 +21,21 @@ using namespace Gdiplus;
 namespace skybox {
 struct Ui::Brand {
     std::array<std::unique_ptr<Bitmap>, materialCount> icons;
+    // Local equipment has no server pack. Cache its studio renders on
+    // demand, using the same slot and dye indices as the worn outfit.
+    std::array<std::unique_ptr<Bitmap>, garmentCount*8+1> equipment;
+    Bitmap* gearIcon(int slot, int dye) {
+        auto& bitmap=equipment.at(slot*8+dye);
+        if (!bitmap) {
+            auto file=home()/"assets"/"gear"/(std::to_string(slot)+"-"+std::to_string(dye)+".png");
+            bitmap=std::make_unique<Bitmap>(file.c_str());
+        }
+        return bitmap->GetWidth() ? bitmap.get() : nullptr;
+    }
     int pictured = -1;
+    uint32_t picturedWardrobe = 0;
+    int cardItem = 0, cardX = 0, cardY = 0;
+    uint64_t cardOpened = 0;
     std::unique_ptr<Bitmap> portrait;
     std::unique_ptr<Bitmap> title;
 
@@ -33,12 +47,13 @@ struct Ui::Brand {
 
     // The equipment panel is a cached GDI+ overlay. Project the actual
     // traveler into it once per change of clothes, with fixed studio light.
-    Bitmap* dressingRoom(int outfit) {
-        if (pictured == outfit) return portrait.get();
+    Bitmap* dressingRoom(int outfit, uint32_t wardrobe) {
+        if (pictured == outfit && picturedWardrobe == wardrobe) return portrait.get();
         Visitor player;
         player.foot = {0,1,0};
         player.forward = unit({.265,0,1});
         player.outfit = outfit;
+        player.wardrobe = wardrobe;
         player.movement = 0;
         Mesh mesh;
         traveler(mesh, Chart{Frame{},player.foot}, player);
@@ -86,6 +101,7 @@ struct Ui::Brand {
         }
         image->UnlockBits(&data);
         pictured=outfit;
+        picturedWardrobe=wardrobe;
         portrait=std::move(image);
         return portrait.get();
     }
@@ -102,7 +118,49 @@ struct Layout {
         L = std::max(38.f, W * .078f);
         Y = H * .69f;
     }
+    static constexpr float swatchStep = 26, paletteSide = 3*swatchStep+12, columnPitch = 66;
+    // Span whole inventory columns so no partial neighbor or cut-off
+    // label peeks out from behind the expanded tile.
+    static float cardInset(RectF tile) {
+        return tile.Width==60 ? 2*columnPitch+4-paletteSide : 4;
+    }
+    static RectF previewPane(RectF tile, RectF body) {
+        const float x = body.X<tile.X ? body.GetRight() : tile.X-4;
+        const float right = body.X<tile.X ? tile.GetRight()+4 : body.X;
+        return {x,body.Y,right-x,body.Height};
+    }
+    static RectF swatch(RectF body, int i) {
+        return {body.X+6+swatchStep*(i%3),body.Y+6+swatchStep*(i/3),swatchStep,swatchStep};
+    }
+    static RectF inventorySlot(float x, float y, int cell) {
+        return {x + 91 + columnPitch * (cell % UiState::columns),
+                y + 80 + 88 * (cell / UiState::columns), 60, 85};
+    }
+    RectF variantTile(const UiState& a) const {
+        const float x=a.variantX/s, y=a.variantY/s;
+        RectF tile;
+        if (a.gear() && a.variantItem>=firstClothing && rect(PlayerBody,a).Contains(x,y))
+            tile = rect(Garment+a.variantItem-firstClothing,a);
+        else if (a.catalog())
+            tile = rect(Item+a.variantItem,a);
+        return tile.Contains(x,y) ? tile : RectF(x,y,0,0);
+    }
     RectF rect(int id, const UiState& a) const {
+        if (id == VariantBody) {
+            const int count = a.variantCount();
+            if (!count) return {};
+            const auto tile = variantTile(a);
+            const float gap=cardInset(tile);
+            const float left=tile.X-gap-paletteSide, right=tile.GetRight()+gap;
+            // Open toward the center of the screen, except in the first
+            // backpack column where the left side contains the tab controls.
+            const bool preferLeft = a.catalog() && left >= rect(PanelBody,a).X+57;
+            const bool fitsRight = right+paletteSide <= W-6;
+            const float x=preferLeft || !fitsRight ? left : right;
+            const float y=tile.Y+(tile.Height-paletteSide)/2;
+            return {std::clamp(x,6.f,max(6.f,W-paletteSide-6)),
+                    std::clamp(y,6.f,max(6.f,H-paletteSide-6)),paletteSide,paletteSide};
+        }
         if (a.gear()) {
             float x = 24, y = (H - 409) * .5f;
             if (id == PlayerClose) return {x+319, y+12, 34, 34};
@@ -159,7 +217,7 @@ struct Layout {
             if (id >= InventoryTab && id <= ClothingTab)
                 return {x + 10, y + 68 + 43 * (id - InventoryTab), 40, 40};
             if (id == ScrollTrack && a.overflow() > 0)
-                return {x + 510, y + 74, 14, 282};
+                return {x + 497, y + 80, 14, 261};
             if (isItem(id)) {
                 int index = id - Item, cell = -1;
                 if (a.category >= BuildingTab && a.category <= FunctionalTab && index <= materialCount)
@@ -173,8 +231,7 @@ struct Layout {
                 cell -= a.scroll * UiState::columns;
                 if (cell >= 0 && cell < UiState::columns * UiState::visibleRows)
                     // Include the caption in each item's click and drag target.
-                    return {x + 78 + 73 * (cell % UiState::columns),
-                            y + 74 + 98 * (cell / UiState::columns), 60, 89};
+                    return inventorySlot(x,y,cell);
             }
             return {};
         }
@@ -467,7 +524,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.7.0", W - L - 36, H - 43, 13, ivory,
+        label("0.8.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -589,73 +646,21 @@ struct Paint : Layout {
         label(d.status.empty() ? "Current seed   " + std::to_string(d.seed) : d.status,
               x, y+406, 13, d.status.empty() ? soft : teal);
     }
-    void clothingIcon(float cx, float cy, int i, float scale, bool worn) {
-        auto saved = g.Save();
-        g.TranslateTransform(cx, cy);
-        g.ScaleTransform(scale, scale);
-        DWORD linen = worn ? 0xffe8d5ad : 0xff74717a, cloth = worn ? 0xff5c999a : 0xff565460;
-        DWORD hide = worn ? 0xffb57450 : 0xff62606a;
-        if (i == 0) {
-            box({-10, -10, 20, 14}, 4, linen);
-            box({-10, -3, 20, 5}, 1, hide);
-            box({-17, 1, 34, 5}, 2, linen);
-        } else if (i == 1 || i == 2) {
-            poly({{-6, -12},
-                  {-15, -7},
-                  {-14, i == 2 ? 10.f : 0.f},
-                  {-10, 0},
-                  {-9, 12},
-                  {9, 12},
-                  {10, 0},
-                  {14, i == 2 ? 10.f : 0.f},
-                  {15, -7},
-                  {6, -12}},
-                 i == 1 ? linen : cloth);
-            poly({{-6, -12}, {0, -5}, {6, -12}}, dark);
-            if (i == 2)
-                line(0, -6, 0, 11, linen);
-        } else if (i == 3) {
-            for (float side : {-1.f, 1.f}) {
-                float c = side * 8;
-                box({c - 5, -5, 10, 16}, 3, hide);
-                for (int j = 0; j < 4; j++)
-                    line(c - 4 + j * 2.6f, -2, c - 4 + j * 2.6f, j == 1 ? -12.f : -9.f, hide, 2);
-                line(c, 6, c - side * 6, 0, hide, 3);
-                line(c - 4, 9, c + 4, 9, linen, 2);
-            }
-        } else if (i == 4) {
-            poly({{-10, -11}, {10, -11}, {9, 12}, {3, 12}, {0, -2}, {-3, 12}, {-9, 12}}, cloth);
-            line(-9, -9, 9, -9, hide, 3);
-        } else if (firstClothing+i == backpackItem) {
-            DWORD leather=worn?0xff72432f:0xff494750, brass=worn?0xffffc775:0xff77737d;
-            box({-5,-16,10,8},3,0,hide,2);
-            box({-15,-10,6,22},2,cloth);
-            line(-15,-5,-9,-5,leather,2);
-            line(-15,6,-9,6,leather,2);
-            box({8,0,7,12},3,cloth);
-            line(10,0,13,0,brass,2);
-            box({-11,-12,22,27},5,leather);
-            box({-11,-12,22,12},4,hide);
-            box({-9,4,18,8},2,hide);
-            for (float x : {-6.f,6.f}) {
-                line(x,-11,x,8,leather,2.7f);
-                box({x-2,0,4,3},.7f,brass);
-            }
-            poly({{0,-8},{3,-5},{0,-2},{-3,-5}},linen);
-        } else {
-            for (float side : {-1.f, 1.f}) {
-                box({side * 6 - 4, -9, 8, 16}, 2, hide);
-                box({side * 10 - 8, 1, 16, 8}, 3, hide);
-                line(side * 10 - 7, 9, side * 10 + 7, 9, linen, 2);
-            }
+    void clothingIcon(const UiState& a, float cx, float cy, int i, float scale, bool worn) {
+        if (!art || !worn) return;
+        if (auto* image=art->gearIcon(i,wardrobeIndex(a.wardrobe,i))) {
+            auto saved=g.Save();
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            const float half=24.f*scale;
+            g.DrawImage(image,RectF(cx-half,cy-half,2*half,2*half));
+            g.Restore(saved);
         }
-        g.Restore(saved);
     }
-    void icon(float x, float y, int id, float scale) {
+    void icon(const UiState& a, float x, float y, int id, float scale) {
         if (id < 0)
             return;
         if (id >= firstClothing) {
-            clothingIcon(x, y, id - firstClothing, scale, true);
+            clothingIcon(a, x, y, id - firstClothing, scale, true);
             return;
         }
         auto saved = g.Save();
@@ -664,18 +669,10 @@ struct Paint : Layout {
         if (id == 0) {
             poly({{-8,-13},{12,2},{3,3},{8,12},{4,14},{-1,5},{-7,11}}, 0xffffffff);
         } else if (id == flashlightItem) {
-            g.RotateTransform(42);
-            box({-5, -5, 10, 21}, 2, 0xff727d80, 0xffa5acab);
-            line(-3, 0, -3, 13, 0xffb2bcbe, 1.4f);
-            for (float v : {6.f, 9.f, 12.f})
-                line(-4, v, 4, v, 0xff454a51, 1.3f);
-            circle(1, 2, 1.8f, accent);
-            poly({{-9, -10}, {9, -10}, {5, -3}, {-5, -3}}, 0xff919da2);
-            box({-9, -14, 18, 7}, 2, 0xff54595d, 0xffb9bec7);
-            line(-7, -13, 7, -13, 0xffffedbf, 3);
+            clothingIcon(a,0,0,garmentCount,1.f,true);
         } else if (art && art->icons[id-1]) {
             g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-            g.DrawImage(art->icons[id-1].get(),RectF(-19.2f,-19.2f,38.4f,38.4f));
+            g.DrawImage(art->icons[id-1].get(),RectF(-24.f,-24.f,48.f,48.f));
         } else {
             // A neutral fallback for a third party pack with no artwork.
             DWORD color = 0xff000000 | assets[id-1].color;
@@ -732,7 +729,7 @@ struct Paint : Layout {
             bool over=a.hover==ActionSlot+i;
             bool active=item==flashlightItem ? a.flash : item>=firstClothing && holds(a,item);
             box(r,5,active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,active ? accent : 0);
-            if (item >= flashlightItem || a.available(item-1)) icon(r.X+22,r.Y+18,item,.60f);
+            if (item >= flashlightItem || a.available(item-1)) icon(a,r.X+22,r.Y+18,item,.60f);
             else if (item) label("?",r.X+21,r.Y+17,15,muted,L"Segoe UI",true);
             label(std::to_string(i+1),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
             if (over && !a.dragging()) {
@@ -748,7 +745,7 @@ struct Paint : Layout {
             box(r,12,0xf2191923,0x99e6c397);
             box({r.X+4,r.Y+4,34,34},5,a.tool ? 0xff514339 : a.hover==AttachedItem ? 0xff464450 : 0x10ffffff,
                 a.tool ? accent : 0);
-            icon(r.X+22,r.Y+22,a.material+1,.62f);
+            icon(a,r.X+22,r.Y+22,a.material+1,.62f);
             label("1", r.X+7,r.Y+10,10,0xffddd6c7,L"Segoe UI Semibold");
             if (a.hover == AttachedItem && !a.showPalette()) {
                 std::string name = itemName(a, a.material + 1);
@@ -774,7 +771,7 @@ struct Paint : Layout {
             g.ScaleTransform(.64f, .64f);
             g.TranslateTransform(-x, -y);
             if (i == 0)
-                icon(x, y, 0, 1.f);
+                icon(a, x, y, 0, 1.f);
             if (i == 1) {
                 auto saved = g.Save();
                 g.TranslateTransform(x, y);
@@ -828,6 +825,17 @@ struct Paint : Layout {
         line(cx - 5, cy - 5, cx + 5, cy + 5, ivory, 1.5f);
         line(cx - 5, cy + 5, cx + 5, cy - 5, ivory, 1.5f);
     }
+    void itemTile(RectF r, bool filled, bool over=false, bool selected=false) {
+        // Recess only the top edge. A single hairline catches the light at
+        // the bottom of an empty cell and at the top of a populated tile.
+        const DWORD base = selected ? 0xff1e343a : over ? 0xff34383b :
+                           filled ? 0xff151719 : 0xff232528;
+        box(r,4,base);
+        line(r.X+4,r.Y+1,r.GetRight()-4,r.Y+1,
+             selected ? 0xff87c8d2 : over ? 0x38ffffff : filled ? 0x18ffffff : 0x31000000,1);
+        if (!filled && !over)
+            line(r.X+4,r.GetBottom(),r.GetRight()-4,r.GetBottom(),0x0effffff,1);
+    }
     void wear(const UiState& a) {
         auto body = rect(PlayerBody, a);
         panel(body,a,"Player",PlayerClose);
@@ -835,7 +843,7 @@ struct Paint : Layout {
         SolidBrush shadow(Color(0x890e101a));
         g.FillEllipse(&shadow, center-43, body.Y+280, 86.f, 14.f);
         if (art) {
-            if (auto* model=art->dressingRoom(a.outfit)) {
+            if (auto* model=art->dressingRoom(a.outfit,a.wardrobe)) {
                 auto mode=g.GetInterpolationMode();
                 g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
                 g.DrawImage(model, RectF(center-66,body.Y+66,132,228));
@@ -847,12 +855,12 @@ struct Paint : Layout {
             auto r = rect(Garment + i, a);
             bool worn = (a.outfit & (1 << i)) != 0 && (!a.dragging() || a.origin != Garment + i);
             bool target = a.dragging() && accepts(Garment + i, a.drag);
-            keycap(r,a.hover == Garment+i,target);
+            itemTile(r,worn,a.hover == Garment+i,target);
             if (worn)
                 circle(r.GetRight() - 10, r.Y + 10, 2.6f, accent);
             bool back = firstClothing + i == backpackItem;
             float cx = r.X + r.Width / 2, cy = r.Y + (back ? 26 : 22);
-            clothingIcon(cx, cy, i, .75f, worn);
+            clothingIcon(a, cx, cy, i, a.hover == Garment+i ? .83f : .75f, worn);
             label(back ? "Back" : garments[i], cx, r.Y + (back ? 57 : 56), 13,
                   worn ? ivory : 0xffaca7af, L"Segoe UI Semibold", true);
         }
@@ -861,17 +869,18 @@ struct Paint : Layout {
             auto r = rect(id, a);
             bool over = a.dragging() ? accepts(id, a.drag) : a.hover == id;
             float x = r.X + r.Width / 2, y = r.Y + 26;
-            keycap(r,over,over || (i == 2 && a.flash));
             bool visible = !a.dragging() || a.origin != id;
+            itemTile(r,visible && (i == 2 ? a.hasFlashlight : a.hands[i] > 0),
+                     over,(a.dragging() && over) || (i == 2 && a.flash));
             if (i == 2)
                 label(keyName(a.physical('F')), r.X + 6, r.Y + 10, 11, accent, L"Segoe UI Semibold");
             if (i == 2 && a.hasFlashlight && visible) {
                 if (a.flash)
                     circle(x + 5, y - 6, 18, 0x33ffe7a0);
-                icon(x, y, flashlightItem, .76f);
+                icon(a, x, y, flashlightItem, .76f);
                 circle(r.GetRight() - 10, r.Y + 10, 3, a.flash ? accent : 0xff74727d);
             } else if (i != 2 && a.hands[i] > 0 && visible)
-                icon(x, y, a.hands[i], .76f);
+                icon(a, x, y, a.hands[i], .76f);
             else {
                 line(x - 8, y, x + 8, y, over ? accent : 0xff827e8a, 2);
                 line(x, y - 8, x, y + 8, over ? accent : 0xff827e8a, 2);
@@ -891,34 +900,45 @@ struct Paint : Layout {
         static_assert(std::size(categories) == ClothingTab - InventoryTab + 1);
         constexpr DWORD cyan = 0xff92ddea, grey = 0xffc3c8cc;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
-        surface(bounds);
-        box({x+6,y+6,514,397},9,0x0cd4a56e,0x46c5986a);
-        box({x+8,y+8,510,42},7,0xff473c36,0x55dfb987);
-        backpack(x+32,y+28,0xffffd7a3);
+        box({x-4,y+1,bounds.Width+8,bounds.Height+6},10,0x48000000);
+        box(bounds,7,0xff2b2d30);
+        line(x+7,y+1,bounds.GetRight()-7,y+1,0x1affffff,1);
+        backpack(x+32,y+28,0xffe0c4a6);
         label("Backpack",x+54,y+28,17,ivory,bold);
-        label(categories[a.category-InventoryTab],x+158,y+29,14,0xffdcc6ae,bold);
+        label(categories[a.category-InventoryTab],x+158,y+29,14,grey,bold);
         closeIcon(a,ClosePanel);
-        for (float i=x+15;i<x+507;i+=8)
-            line(i,y+54,i+4,y+54,0x91d0ac7c,1);
-        line(x+57,y+55,x+57,y+370,0xff151618,1);
-        line(x+58,y+55,x+58,y+370,0x12ffffff,1);
+        line(x+1,y+55,bounds.GetRight()-1,y+55,0x38000000,1);
+        line(x+58,y+55,x+58,y+370,0x38000000,1);
         for (int id = InventoryTab; id <= ClothingTab; ++id) {
             auto r = rect(id,a);
             bool active = id == a.category, over = a.hover == id;
-            if (active || over) keycap(r,over,active);
+            if (active || over) box(r,5,active ? 0xff334a52 : 0xff3b3e41);
             categoryIcon(id, r.X+20, r.Y+21, active || over ? 0xffffffff : 0xffb4b7b9);
         }
         int count = a.items();
+        const int filled=std::max(0,count-a.scroll*UiState::columns);
+        for (int cell=filled; cell<UiState::columns*UiState::visibleRows; ++cell) {
+            auto r = inventorySlot(x,y,cell);
+            itemTile({r.X,r.Y,r.Width,r.Width},false);
+        }
         std::string detail;
         for (int i=1; i<=lastItem; ++i) {
             auto r = rect(Item+i,a);
             if (!r.Width) continue;
             bool selected = a.attached && a.material == i-1, over = a.hover == Item+i;
-            matte({r.X,r.Y,r.Width,r.Width}, selected ? 0xff243941 : over ? 0xff393c40 : 0xff1b1c1e,
-                     selected ? 0xff37505a : over ? 0xff46494d : 0xff282a2c,
-                     selected ? cyan : over ? 0xff8d9599 : 0xff111214, true);
+            itemTile({r.X,r.Y,r.Width,r.Width},true,over,selected);
             float cx = r.X+r.Width/2;
-            icon(cx, r.Y+r.Width/2, i, a.category==FoliageTab ? 1.31f : .78f);
+            const float scale = 1.f;
+            icon(a, cx, r.Y+r.Width/2, i, over ? 1.1f*scale : scale);
+            if (i <= materialCount) {
+                // Artwork can contain several materials. Mark just the finish,
+                // preserving the pack artist's windows, trim and other details.
+                const unsigned paint = i == 3 && a.canWood ? woodPaint(a.wood) : a.finishes[i-1];
+                if (paint && paint < std::size(paints)) {
+                    circle(r.GetRight()-10, r.Y+50, 7, dark);
+                    circle(r.GetRight()-10, r.Y+50, 5.5f, paints[paint]);
+                }
+            }
             std::string name = itemName(a,i);
             bool equipped = i >= flashlightItem && holds(a,i);
             if (over || (selected && detail.empty())) {
@@ -938,12 +958,12 @@ struct Paint : Layout {
             std::wstring wide(name.begin(),name.end());
             auto caption = [&](const std::wstring& part, float top) {
                 g.DrawString(part.c_str(),int(part.size()),&font,
-                             RectF(r.X-1,top,r.Width+2,14),&format,&text);
+                             RectF(r.X-1,top,r.Width+2,13),&format,&text);
             };
             auto split = wide.size() > 8 ? wide.find(L' ') : std::wstring::npos;
-            caption(wide.substr(0,split), r.Y+62);
+            caption(wide.substr(0,split), r.Y+60);
             if (split != std::wstring::npos)
-                caption(wide.substr(split+1), r.Y+75);
+                caption(wide.substr(split+1), r.Y+72);
             if (equipped) {
                 float px = r.GetRight()-8, py = r.Y+8;
                 line(px-4,py,px-1,py+3,cyan,1.7f);
@@ -957,8 +977,7 @@ struct Paint : Layout {
             box({r.X+5, r.Y+(r.Height-size)*a.scroll/a.overflow(), 4, size}, 2,
                 a.hover == ScrollTrack ? cyan : 0xff9da1a5);
         }
-        line(x+1,y+370,bounds.GetRight()-1,y+370,0xff101112,1);
-        line(x+1,y+371,bounds.GetRight()-1,y+371,0x17ffffff,1);
+        line(x+1,y+370,bounds.GetRight()-1,y+370,0x38000000,1);
         if (detail.size()>36) detail=detail.substr(0,33)+"...";
         label(detail, x+17,y+390,13,cyan,bold);
         label(std::to_string(count)+(count==1 ? " item" : " items"),x+477,y+390,13,grey,bold,true);
@@ -967,6 +986,78 @@ struct Paint : Layout {
             float cx = tab.GetRight()+56, cy = tab.Y+21;
             matte({cx-48,cy-15,96,30},0xff262729,0xff141517,0xff525659);
             label(categories[a.hover-InventoryTab],cx,cy,13,ivory,bold,true);
+        }
+    }
+    void variants(const UiState& a, float lift) {
+        static constexpr const char* colors[] = {"Original", "Ivory", "Charcoal", "Terracotta",
+                                                "Amber", "Sage", "Teal", "Blue", "Plum"};
+        static_assert(std::size(colors) == basicPaints);
+        constexpr DWORD cyan = 0xff92ddea;
+        const auto body = rect(VariantBody,a);
+        const auto tile = variantTile(a);
+        const int slot = a.variantItem - firstClothing, selected = a.variantIndex();
+        const int hover = a.hover - VariantSwatch, count = a.variantCount();
+        const bool wood = a.variantWood();
+        // The extended tile is decorative. Its original button remains the
+        // drag/click target. The square palette intercepts the full grid,
+        // including its unused recesses, so they never click through.
+        const auto stem=previewPane(tile,body);
+        const RectF card = tile.Width ? RectF(min(stem.X,body.X),body.Y,
+                                               stem.Width+body.Width,body.Height) : body;
+        box({card.X-3,card.Y-1,card.Width+6,card.Height+5},9,0x64000000);
+        box(card,7,0xff181c1f);
+        line(card.X+7,card.Y+1,card.GetRight()-7,card.Y+1,0x31ffffff,1);
+        if (tile.Width) {
+            const bool gear = tile.Width > 70;
+            const float cx=stem.X+stem.Width/2;
+            const float scale = (gear ? .84f : 1.f) + .16f*lift;
+            icon(a,cx,tile.Y+(gear ? 23.f : 30.f)-lift,a.variantItem,scale);
+            const auto title = itemName(a,a.variantItem);
+            std::wstring wide(title.begin(),title.end());
+            Font font(L"Segoe UI Semibold",gear ? 13.f : 11.5f,FontStyleRegular,UnitPixel);
+            StringFormat fmt(StringFormat::GenericTypographic());
+            fmt.SetAlignment(StringAlignmentCenter);
+            fmt.SetLineAlignment(StringAlignmentCenter);
+            fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+            SolidBrush text{Color(ivory)};
+            g.DrawString(wide.c_str(),int(wide.size()),&font,
+                         RectF(stem.X+2,tile.Y+(gear ? 42.f : 58.f),stem.Width-4,30),&fmt,&text);
+            if (slot>=0 && holds(a,a.variantItem)) {
+                const float px=stem.GetRight()-10, py=tile.Y+9;
+                line(px-4,py,px-1,py+3,cyan,1.7f);
+                line(px-1,py+3,px+4,py-3,cyan,1.7f);
+            }
+        }
+        for (int i=0; i<9; ++i) {
+            auto r = swatch(body,i);
+            const float cx=r.X+r.Width/2, cy=r.Y+r.Height/2;
+            if (i >= count) {
+                box({cx-10,cy-10,20,20},2,0xff303235);
+                continue;
+            }
+            const DWORD tint = slot >= 0 ? 0xff000000 | wardrobeColor(slot,i) :
+                               wood ? woodColor(i) : i ? paints[i] : 0xff565360;
+            if (selected == i || hover == i)
+                box({cx-12,cy-12,24,24},4,dark,selected == i ? cyan : ivory,1.6f);
+            matte({cx-10,cy-10,20,20},tint,tint,0x9a08090b,false,2);
+            if (wood) {
+                for (float dy : {-5.f,0.f,5.f})
+                    line(cx-8,cy+dy+1,cx+8,cy+dy-1,0x36542814,1.2f);
+            } else if (slot < 0 && !i) {
+                line(cx-6,cy+6,cx+6,cy-6,ivory,2);
+            }
+            if (selected == i && (i || wood || slot>=0)) {
+                circle(cx,cy,7,0xb0141618);
+                line(cx-4,cy,cx-1,cy+3,ivory,1.8f);
+                line(cx-1,cy+3,cx+4,cy-3,ivory,1.8f);
+            }
+        }
+        if (hover>=0 && hover<count) {
+            std::string name = slot>=0 ? wardrobeName(slot,hover) : wood ? woodNames[hover] : colors[hover];
+            const auto chip = swatch(body,hover);
+            const float margin = 20 + 3.5f*float(name.size());
+            tip(std::clamp(chip.X+chip.Width/2,margin,max(margin,W-margin)),
+                body.Y<38 ? body.GetBottom()+42 : body.Y,name);
         }
     }
     void buildBar(const UiState& a) {
@@ -1007,7 +1098,7 @@ struct Paint : Layout {
         if (a.dragging()) {
             float cx = a.mx / s, cy = a.my / s;
             box({cx - 25, cy - 25, 50, 50}, 8, 0xcf221f28, accent);
-            icon(cx, cy, a.drag, 1.1f);
+            icon(a, cx, cy, a.drag, 1.1f);
         }
     }
     void editor(const UiState& a) {
@@ -1341,7 +1432,7 @@ struct Paint : Layout {
         }
 
         if (a.help) {
-            surface({25, 25, 337, 516});
+            surface({25, 25, 337, 556});
             label("Controls", 45, 51, 17, ivory, L"Segoe UI Semibold");
             int row = 0;
             auto hint = [&](std::string key, std::string text) {
@@ -1357,6 +1448,8 @@ struct Paint : Layout {
             hint("Wheel", "Zoom / first person");
             hint("Middle mouse", "Tap to run, hold and steer");
             hint("Right click", "Remove while building");
+            hint(keyName(a.physical('F')), "Enter / exit nearby car");
+            hint(keyName(a.physical(VK_SPACE)), "Handbrake while driving");
             hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");
         }
@@ -1379,7 +1472,8 @@ void upload(Bitmap& bitmap, int w, int h) {
 bool overDock(const UiState& a, int w, int h, int x, int y) {
     Layout m(w, h, true);
     return (a.catalog() && m.rect(PanelBody,a).Contains(x/m.s,y/m.s)) ||
-           (a.gear() && m.rect(PlayerBody,a).Contains(x/m.s,y/m.s));
+           (a.gear() && m.rect(PlayerBody,a).Contains(x/m.s,y/m.s)) ||
+           (a.menu() && m.rect(VariantBody,a).Contains(x/m.s,y/m.s));
 }
 void scrollList(UiState& a, int w, int h, int y) {
     Layout m(w, h, true);
@@ -1439,6 +1533,18 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                 if (hit(KeyButton + i))
                     return KeyButton + i;
         }
+    }
+    if (dock && hit(VariantBody)) {
+        const auto body = m.rect(VariantBody,a);
+        for (int i=0; i<a.variantCount(); ++i)
+            if (m.swatch(body,i).Contains(x/m.s,y/m.s)) return VariantSwatch+i;
+        return VariantBody;
+    }
+    if (dock && a.variantCount()) {
+        const auto tile=m.variantTile(a), body=m.rect(VariantBody,a);
+        if (tile.Width && !tile.Contains(x/m.s,y/m.s) &&
+            m.previewPane(tile,body).Contains(x/m.s,y/m.s))
+            return VariantBody;
     }
     if (dock && a.gear()) {
         if (hit(PlayerClose)) return PlayerClose;
@@ -1547,7 +1653,10 @@ void Ui::loadIcon(int slot, const std::string& png) {
     if (source.GetLastStatus()!=Ok || source.GetWidth()!=size || source.GetHeight()!=size) return;
     auto copy=std::make_unique<Bitmap>(size,size,PixelFormat32bppPARGB);
     Graphics g(copy.get());
-    if (g.DrawImage(&source,0,0)==Ok) icon=std::move(copy);
+    // Asset exporters may record print DPI. Always map the full raster 1:1.
+    g.SetCompositingMode(CompositingModeSourceCopy);
+    if (g.DrawImage(&source,Rect(0,0,INT(size),INT(size)),0,0,INT(size),INT(size),UnitPixel)==Ok)
+        icon=std::move(copy);
 }
 Ui::~Ui() {
     glDeleteTextures(1, &tagAtlas);
@@ -1583,6 +1692,24 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     key << '|' << a.scroll << '|' << a.wood << a.admin << a.flying << a.canWood
         << a.canFurnish << a.edit.visible;
     key << '|' << a.category << '|' << a.outfit << '|' << a.flash << a.hasFlashlight;
+    // Quantize the short lift so the cached HUD goes idle after five updates.
+    const int card = a.variantCount() ? a.variantItem : 0;
+    int frame = 0;
+    if (card) {
+        const auto now = GetTickCount64();
+        if (card!=brand->cardItem || a.variantX!=brand->cardX || a.variantY!=brand->cardY) {
+            brand->cardX=a.variantX;
+            brand->cardY=a.variantY;
+            brand->cardOpened=now;
+        }
+        frame = int(min<uint64_t>(5,(now-brand->cardOpened)/16));
+    }
+    brand->cardItem=card;
+    key << '|' << a.wardrobe << '|' << card << '|' << a.variantX << '|' << a.variantY << '|' << frame << '|';
+    if (a.catalog()) {
+        for (size_t i=0; i<a.finishes.size(); ++i)
+            if (a.finishes[i]) key << i << '=' << a.finishes[i] << ',';
+    }
     key << a.aa << a.draftAA << a.mode << a.hasModel << a.keyPage << '|' << a.picking;
     for (auto v : a.hands)
         key << '|' << v;
@@ -1652,6 +1779,10 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
             if (a.catalog()) dock.inventory(a);
             if (a.gear()) dock.wear(a);
             if (a.environment()) dock.worldPanel(a);
+            if (card) {
+                const float remaining = 1.f - frame*.2f;
+                dock.variants(a,1.f-remaining*remaining);
+            }
             g.Restore(saved);
         }
         paint.dragged(a);
@@ -1718,7 +1849,8 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
             continue;
         const double s = scale * (1. - .22 * smooth(10., 85., z));
         // Match the OpenGL depth transform in scene.vert.
-        double depth = (1. - .055 / (z - .36)) / (1. - .055 / 6500.);
+        const double q = .055 / (z - .36), end = .055 / 6500.;
+        double depth = (gl::reversedZ() ? q - end : 1. - q) / (1. - end);
         Vec anchor{x / w, y / h, depth};
         Vec top = head + vertical * .275;
         double bottom = h * .5 + focal * dot(top, up) / std::max(.1, dot(top, front)) + 4. * s;

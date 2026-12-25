@@ -111,14 +111,15 @@ static_assert(sizeof(paints) / sizeof(*paints) == basicPaints + woodCount - 1);
 inline constexpr int tv = 6, litTable = 7;
 // Stable save IDs. The first six types use the original construction tools.
 // Slots 6 and 7 retain the original TV and table IDs across upgrades.
-inline constexpr int materialCount = 128;
+inline constexpr int materialCount = 192;
 struct Asset {
-    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage, 19 architecture, 20 canoe, 21 decor, 22 tree, 23 parasol
+    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage, 19 architecture, 20 canoe, 21 decor, 22 tree, 23 parasol, 24 car
     Vec half{.5, .5, .5};
     unsigned color = 0;
     size_t bytes = 0;
     std::string digest, name;
     bool ready = false;
+    bool city = false; // Derived locally from the mesh finish IDs after streaming.
 };
 inline std::array<Asset, materialCount> assets;
 inline bool display(int slot) { return slot == tv || (slot > litTable && assets[slot].kind == 1); }
@@ -131,6 +132,9 @@ inline bool lumber(int slot) { return slot>litTable && slot<materialCount && ass
 inline bool foliage(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==18; }
 inline bool architecture(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==19; }
 inline bool canoe(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==20; }
+inline bool automobile(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==24; }
+inline bool vehicle(int slot) { return canoe(slot) || automobile(slot); }
+inline bool openCar(int slot) { return automobile(slot) && assets[slot].color==0x79AA74; }
 inline bool structural(int slot) { return bridge(slot) || lumber(slot) || architecture(slot); }
 inline bool building(int slot) {
     return slot==0 || slot==1 || slot==2 || slot==5 ||
@@ -210,23 +214,29 @@ using Blocks = std::vector<Block>;
 constexpr double canoeFreeboard = .12;
 inline Block* hull(Blocks& blocks, uint32_t id) {
     for (auto& b : blocks)
-        if (b.id == id && canoe(b.finish/2)) return &b;
+        if (b.id == id && vehicle(b.finish/2)) return &b;
     return nullptr;
 }
 bool afloat(const Planet&, const Block&, const Blocks&);
+bool boardable(const Planet&, const Block&, const Blocks&);
 void paddle(Body&, Block&, const Motion&, const Planet&, const Blocks&);
+void drive(Body&, Block&, const Motion&, const Planet&, const Blocks&);
 void land(Body&, const Block&, const Planet&, const Blocks&);
 struct BenchSeat {
     uint32_t id=0;
     Vec offset,front,up;
 };
 BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested=0);
+// Three bits per garment, from hat (least significant) through backpack.
+// A zero index selects that garment's original finish.
+inline constexpr uint32_t wardrobeMask = (1u << (7 * 3)) - 1;
 struct Visitor {
     uint32_t id = 0;
     Vec foot, forward;
     double stride = 0;
     std::string name;
     int outfit = 126;
+    uint32_t wardrobe = 0;
     double movement = 1;
     // Client-side pose hints. They do not affect collisions or the network pose.
     Vec groundNormal{};
@@ -236,6 +246,7 @@ struct Visitor {
     int posture=0; // 1 seated, 2 asleep, 3 kneeling
     uint32_t seatId=0;
     bool bench=false;
+    bool driving=false, enclosed=false;
     Vec seat{},seatFront{},seatUp{};
     void sitOn(const BenchSeat& target) {
         bench=target.id!=0;
@@ -288,7 +299,7 @@ void move(Body&, const Motion&, const Planet&, const Blocks&);
 void moveAmong(Body&, const Motion&, const Planet&, const Blocks&, const std::vector<Body*>& neighbors);
 Body spawn(const Planet&, uint32_t entropy, const Blocks&);
 Body destination(const Planet&, Region, uint32_t variant = 0);
-double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, double reach);
+double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, double reach, uint32_t ignore = 0);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
         int material = 0, bool join = false);
 } // namespace skybox
