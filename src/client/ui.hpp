@@ -71,6 +71,7 @@ enum Button {
     ScrollTrack,
     PlayerClose, MenuBody, MenuClose, MenuButton, BackpackButton, UtilityBody, AttachedItem,
     Control = 40,
+    SizeField = 45,
     Axis = 50,
     Garment = 60,
     KeyPanel = 70,
@@ -100,7 +101,7 @@ struct UiState {
     int chatScroll = 0;
     WorldControls world;
     std::string worldName;
-    bool canFly = false, canTeleport = false, canSit = false, targetMap = false, mapDragged = false;
+    bool canFly = false, canTeleport = false, targetMap = false, mapDragged = false;
     int mapDownX = 0, mapDownY = 0;
     double targetX = 0, targetY = 0;
     bool radar = false, spawnCapable = false, sharedSpawn = false;
@@ -200,7 +201,7 @@ struct UiState {
     int rows() const { return (items() + columns - 1) / columns; }
     int overflow() const { return std::max(0, rows() - visibleRows); }
     Button category = InventoryTab;
-    int outfit = 127;
+    int outfit = 126; // Hat belongs in the backpack until equipped.
     bool flash = false, hasFlashlight = true, canWear = false, canShareLight = false;
     bool attached = false;
     int drag = -1, dragX = 0, dragY = 0, origin = -1;

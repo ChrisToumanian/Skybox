@@ -103,9 +103,11 @@ struct Peer {
     Clock::time_point lastTravel{};
     uint32_t id = 0, seq = 0, sync = 0;
     Clock::time_point management{}, lastChat{};
-    int outfit = 127;
+    int outfit = 126;
     bool flashCapable = false, flash = false;
     int posture = 0;
+    uint32_t seatId = 0;
+    void stand() { posture=0; seatId=0; }
     bool watchesSpawn = false, wardrobe = false, admin = false, flying = false;
     double credit = 15;
     bool ready = false, checkFloor = true, pushed = false;
@@ -234,7 +236,7 @@ class Server {
         site.velocity = {};
         site.jumpGrace = site.jumpBuffer = 0;
         p.body = site;
-        p.posture = 0;
+        p.stand();
         p.checkFloor = true;
         p.yaw = p.pitch = p.stride = 0;
         world.journal.remember(p.name, p.body);
@@ -359,7 +361,7 @@ class Server {
     }
     void join(Peer& p) {
         p.body = world.arrival(p.name, entropy());
-        p.posture = 0;
+        p.stand();
         p.ready = true;
         p.admin = admins.count(p.name) != 0;
         p.net.sendLine("WELCOME", protocol, world.planet.seed, world.planet.radius, world.planet.walk, world.planet.sprint,
@@ -380,12 +382,12 @@ class Server {
         return std::count_if(world.blocks.begin(), world.blocks.end(),
                              [](const Block& b) { return b.finish / 2 < tv || building(b.finish/2); });
     }
-    void act(Peer& p, int key, double yaw, double pitch, int material, unsigned wood) {
+    void act(Peer& p, int key, double yaw, double pitch, int material, unsigned wood, bool join) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return;
         p.action = Clock::now();
         Hit h = aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
-                    key == 0 ? cfg.range(material) : std::max(7., cfg.reach), material);
+                    key == 0 ? cfg.range(material) : std::max(7., cfg.reach), material, join);
         if (!h.valid)
             return;
         for (auto& other : players)
@@ -462,7 +464,7 @@ class Server {
             return false;
         auto change = transformed(*it, delta, angle, tilt);
         if (before.x>0.) {
-            if ((it->stretch-before).length2()>1.e-10 || it->freePlaced()) return false;
+            if ((it->stretch-before).length2()>1.e-10 || it->prop()) return false;
             change.stretch=after;
         }
         if (paint >= basicPaints && it->finish / 2 != 2)
@@ -475,7 +477,7 @@ class Server {
         }
         if (paint >= basicPaints && change.finish == 5)
             change.finish = 4;
-        if ((change.center - p.body.eye()).length() > cfg.range(change.finish / 2) + change.halfExtents().length() ||
+        if (!change.withinReach(p.body.eye(), cfg.range(change.finish / 2)) ||
             !canFit(change, world.blocks, world.planet))
             return false;
         for (auto& other : players)
@@ -769,7 +771,16 @@ class Server {
         if (kind == "REST") {
             int pose;
             if (!(s >> pose) || pose<0 || pose>3) return false;
+            uint32_t requested=0;
+            s >> std::ws;
+            if (!s.eof()) {
+                std::string extra;
+                if (pose!=1 || !(s >> requested) || !requested || s >> extra) return false;
+            }
+            // Never fall back to a neighboring bench on a stale click.
             p.posture=p.flying || p.body.swimming(world.planet) ? 0 : pose;
+            p.seatId=p.posture==1 ? nearbySeat(p.body.foot,world.blocks,requested).id : 0;
+            if (requested && !p.seatId) p.stand();
             if(p.posture) p.flash=false;
             return true;
         }
@@ -780,7 +791,7 @@ class Server {
             // format. Coalesce toggles into the normal nearby-player update.
             p.flashCapable = true;
             p.flash = state == "1";
-            if (p.flash) p.posture=0;
+            if (p.flash) p.stand();
             return true;
         }
         if (kind == "FETCH") {
@@ -799,7 +810,7 @@ class Server {
         if (kind == "FLY") {
             if (canFly(p)) {
                 p.flying = !p.flying;
-                p.posture = 0;
+                p.stand();
                 p.body.velocity = {};
                 p.body.jumpGrace = p.body.jumpBuffer = 0;
                 p.checkFloor = true;
@@ -818,7 +829,7 @@ class Server {
                 !(fabs(m.pitch) <= 1.571))
                 return false;
             m.flying = p.flying;
-            if (m.forward || m.strafe || m.vertical) p.posture = 0;
+            if (m.forward || m.strafe || m.vertical) p.stand();
             p.seq = m.seq;
             moved = true;
             // The input clock can catch up after a network stall, but can never
@@ -861,7 +872,9 @@ class Server {
             uint32_t id;
             double angle, tilt, yaw, pitch;
             if (!(s >> id >> origin >> east >> up >> delta >> angle >> tilt >> yaw >> pitch) ||
-                !(delta.length() < 32 && fabs(angle) < 7 && fabs(tilt) < 7 &&
+                // An anchored resize can move the center a long way. The
+                // original ray and the resulting box must both stay in reach.
+                !(std::isfinite(delta.length2()) && fabs(angle) < 7 && fabs(tilt) < 7 &&
                   fabs(yaw) < 1000 && fabs(pitch) < 1.571))
                 return false;
             unsigned paint = 0;
@@ -889,10 +902,21 @@ class Server {
             if (!(s >> material) || material < 0 || material >= materialCount)
                 return false;
             unsigned wood = 0;
+            bool join = false;
             s >> std::ws;
-            if (!s.eof() && (!(s >> wood) || wood >= woodCount || material != 2 || key != 0))
-                return false;
-            act(p, key, yaw, pitch, material, wood);
+            if (!s.eof()) {
+                if (key != 0) return false;
+                if (material == 2) {
+                    if (!(s >> wood) || wood >= woodCount) return false;
+                } else {
+                    std::string option;
+                    if (!structural(material) || !(s >> option) || option != "JOIN") return false;
+                    join = true;
+                }
+                s >> std::ws;
+                if (!s.eof()) return false;
+            }
+            act(p, key, yaw, pitch, material, wood, join);
             return true;
         }
         return false;
@@ -913,7 +937,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.3.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.4.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -960,6 +984,8 @@ public:
             }
             if (now - seen > std::chrono::milliseconds(112) && world.planet.avatars) {
                 seen = now;
+                for (auto& p : players)
+                    if (p.seatId && !nearbySeat(p.body.foot,world.blocks,p.seatId).id) p.stand();
                 for (auto& player : players)
                     if (player.ready) {
                         for (auto& other : players)
@@ -971,6 +997,7 @@ public:
                                 if (player.flashCapable) {
                                     gear += other.flash ? " 1 " : " 0 ";
                                     gear += std::to_string(other.posture);
+                                    if (other.seatId) gear += " " + std::to_string(other.seatId);
                                 }
                                 player.net.sendLine("VISITOR", other.id, other.body.foot,
                                                     other.body.axes.forward(other.yaw, other.pitch), other.stride,

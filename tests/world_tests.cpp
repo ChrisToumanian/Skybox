@@ -7,9 +7,9 @@ static void check(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
 }
-static void checkFaceSnapping(const Planet& p, const Body& site) {
-    // Isolate each face above the surface. Aim off-centre to catch a preview
-    // that tracks the cursor instead of snapping to the neighbour's centre.
+static void checkFacePlacement(const Planet& p, const Body& site) {
+    // Isolate each face and aim off-center. The new piece must stay flush
+    // while following the ray continuously across the struck surface.
     const Frame& frame = site.axes;
     for (double size : {.5, 1., 1.75}) {
         Block base{7, site.foot + frame.y * 15, frame, size};
@@ -22,11 +22,11 @@ static void checkFaceSnapping(const Planet& p, const Body& site) {
             Hit hit = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, {base}, size, 7);
             check(hit.target == base.id && hit.canPlace, "face not buildable");
             check((hit.normal - normal).length() < 1e-8, "wrong face");
-            check((hit.preview.center - base.center - normal * size).length() < 1e-8,
-                  "snapped centre must be one cell along the face normal");
+            check((hit.preview.center - point - normal * (.5 * size)).length() < 1e-8,
+                  "off-center placement missed the contact");
             check((hit.preview.axes.x - base.axes.x).length() < 1e-8 &&
                       (hit.preview.axes.y - base.axes.y).length() < 1e-8,
-                  "snapped grid must retain its orientation");
+                  "mounting face must retain its orientation");
             if (fabs(dot(normal, frame.y)) < .5) {
                 auto prop = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, {base}, 1, 7, tv);
                 auto toEye = prop.preview.axes.local(eye - prop.preview.center);
@@ -54,26 +54,26 @@ static void checkStructuralSnapping(const Planet& p) {
     part(beam, 17, {.05, .1, 1.});
     part(plank, 17, {.025, .05, 1.});
     auto site = destination(p, Region::Meadow);
-    for (int slot : {deck, beam, plank}) {
+    for (int slot : {deck, rail, pile, beam, plank}) {
         auto h = aim(site, .25, -.53, p, {}, 1., 7., slot);
         const auto& obj = h.preview;
-        Vec grid = obj.axes.local(obj.center);
+        Vec offset = obj.axes.local(obj.center - h.point);
         double height = obj.center.length() - walkRadius(p, unit(obj.center));
-        check(h.valid && h.canPlace && !obj.freePlaced(), "place timber on soil");
-        check(fabs(grid.x - round(grid.x)) < 1.e-6 && fabs(grid.z - round(grid.z)) < 1.e-6,
-              "timber missed sector grid");
+        check(h.valid && h.canPlace && !obj.prop(), "place timber on soil");
+        check(hypot(offset.x, offset.z) < 1.e-6, "timber drifted away from the cursor");
         check(height > 0. && height <= obj.halfExtents().y + .002, "floating or buried timber");
     }
     Block foundation{123, site.foot + site.axes.y * 19., site.axes};
     foundation = transformed(foundation, {}, .673, .23);
-    auto shoot = [&](const Block& base, int slot, Vec face, Vec aimOffset, Blocks others = {}) {
+    auto shoot = [&](const Block& base, int slot, Vec face, Vec aimOffset, Blocks others = {},
+                     bool join = true) {
         others.push_back(base);
         Vec normal = base.axes.world(face);
         Vec point = base.center + base.axes.world(aimOffset) + normal * base.support(normal);
         Vec eye = point + normal * 4.8;
         Body viewer{site.axes, eye - site.axes.y * 1.68};
         Vec q = site.axes.local(normal * -1.);
-        auto h = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, others, 1., 7., slot);
+        auto h = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, others, 1., 7., slot, join);
         check(h.valid && h.target == base.id, "missed structural target");
         return h;
     };
@@ -87,6 +87,12 @@ static void checkStructuralSnapping(const Planet& p) {
     check(at(span, foundation, {0.,.62,0.}), "deck top on ordinary foundation");
     auto base = span.preview;
     base.id = 124;
+    // The same deck accepts a free rail anywhere, including fractions of
+    // the width of a post. Edge alignment requires an explicit join.
+    for (double xPos : {.331, .338}) {
+        auto placed = shoot(base, rail, top, {xPos,0.,-.147}, {}, false);
+        check(at(placed, base, {xPos,.66,-.147}), "rail snapped without an explicit join");
+    }
     Blocks supports;
     for (double s : {-1., 1.}) {
         auto edge = shoot(base, deck, top, z * (.87 * s));
@@ -130,7 +136,7 @@ static void checkStructuralSnapping(const Planet& p) {
     post.center = site.foot - site.axes.y * 1.02;
     check(!canFit(post, {}, p), "fully buried pile accepted");
     auto stock = shoot(foundation, beam, top, x * .128);
-    check(at(stock, foundation, {.15,.6,0.}), "timber on ordinary block");
+    check(at(stock, foundation, {.128,.6,0.}), "timber on ordinary block");
     auto timber = stock.preview;
     timber.id = 172;
     timber.stretch = {1.4, .75, 2.35};
@@ -288,20 +294,17 @@ static void checkMovement(const Planet& p) {
         check(placed.valid && toEye.z > 0 && fabs(toEye.x) < 1.e-6, "front must face player");
     }
     for (int material : {0, 1, 2, 5}) {
-        auto grid = aim(site, .25, -.65, p, {}, 1, 7, material);
-        Vec sector = grid.normal * (p.radius / 96.);
-        auto fixed = northFrame(unit({round(sector.x), round(sector.y), round(sector.z)}));
-        check(grid.valid && (grid.preview.axes.x - fixed.x).length() < 1.e-8 &&
-              (grid.preview.axes.y - fixed.y).length() < 1.e-8,
-              "first foundation must retain sector grid orientation");
+        auto hit = aim(site, .25, -.65, p, {}, 1, 7, material);
+        check(hit.canPlace && (hit.preview.center - hit.point - hit.normal * .46).length() < 1.e-8,
+              "foundation missed the ground contact");
     }
     auto table = aim(site, .21, -.65, p, {}, 1, 7, litTable);
-    check(table.canPlace && table.preview.freePlaced(), "place table off-grid");
+    check(table.canPlace && table.preview.prop(), "place table off-grid");
     table.preview.id = 24;
     auto top = table.preview.center + table.preview.axes.y * table.preview.halfExtents().y;
     Vec look = site.axes.local(unit(top - site.eye()));
     auto screen = aim(site, atan2(look.x, -look.z), asin(look.y), p, {table.preview}, 1, 7, tv);
-    check(screen.target == 24 && screen.canPlace && screen.preview.freePlaced(), "TV fits on table");
+    check(screen.target == 24 && screen.canPlace && screen.preview.prop(), "TV fits on table");
     check(
         (screen.preview.center - top - screen.preview.axes.y * screen.preview.halfExtents().y).length() <
             .00001,
@@ -311,12 +314,12 @@ static void checkMovement(const Planet& p) {
     auto withLamp = aim(site, 1.4, -.72, p, {lamp.preview}, 1, 7);
     auto withoutLamp = aim(site, 1.4, -.72, p, {}, 1, 7);
     check((withLamp.preview.center - withoutLamp.preview.center).length() < .00001,
-          "prop disturbed grid");
+          "prop disturbed ground placement");
     Block inclined{903, withoutLamp.preview.center + f.z * 4, f};
     auto withTilt = aim(site, 1.4, -.72, p, {transformed(inclined, {}, .5, .4)}, 1, 7);
     check((withTilt.preview.center - withoutLamp.preview.center).length() < .00001 &&
               (withTilt.preview.axes.x - withoutLamp.preview.axes.x).length() < .00001,
-          "tilted wall disturbed ground grid");
+          "tilted wall disturbed ground placement");
     Block edited = transformed(step, {2, 0, 0}, .76);
     check(canFit(edited, {step}, p) &&
               !canFit(transformed(edited, {-1.5, 0, -1.3}, -.76),
@@ -505,8 +508,10 @@ static void checkExpedition(const Planet& planet) {
     for (int n:count) check(n>40,"missing rock variety");
     Block wall{1,Vec{planet.radius+501.,0.,0.},northFrame({1,0,0})};
     wall.stretch={6.,2.,.08};
-    check(validStretch(wall.stretch) && !validStretch({-1.,2.,1.}) &&
-          !validStretch({1.,.04,1.}) && !validStretch({8.01,1.,1.}),"safe edit limits");
+    check(validStretch(wall.stretch) && validStretch({125.67,minStretch,maxStretch}) &&
+          !validStretch({-1.,2.,1.}) && !validStretch({1.,.04,1.}) &&
+          !validStretch({maxStretch+.01,1.,1.}) && !validStretch({NAN,1.,1.}) &&
+          !validStretch({1.,1.,INFINITY}),"safe edit limits");
     check(fabs(wall.support(wall.axes.z)-.04)<1.e-6,"thin wall");
     Block joint=wall;
     joint.id=2;
@@ -515,6 +520,17 @@ static void checkExpedition(const Planet& planet) {
     check(!canFit(joint,{wall},planet),"far end of stretched wall");
     joint.center=wall.center+wall.axes.x*3.5;
     check(canFit(joint,{wall},planet),"flush end of wall");
+    wall.stretch.x=200.125;
+    const auto& f = wall.axes;
+    Vec end = wall.center + f.x * 99.24;
+    Body viewer{f, end + f.z * 3. - f.y * 1.68};
+    auto pointed = aim(viewer, 0., 0., planet, {wall}, 1., 7.);
+    check(pointed.target == wall.id && wall.withinReach(viewer.eye(), 7.) &&
+          !wall.withinReach(viewer.eye()+f.z*5., 7.), "reach must follow long wall faces");
+    check(wall.overlaps(end) && !wall.overlaps(end+f.z*.42), "long wall end collision");
+    check(cameraRoom(planet, {wall}, viewer.eye(), f.z*-1., 7.) < 3., "long wall camera");
+    joint.center=end;
+    check(!canFit(joint,{wall},planet), "distant joint overlaps long wall");
 }
 int wmain() {
     try {
@@ -569,14 +585,14 @@ int wmain() {
         check(!lamp.overlaps(under.foot), "walk past lamp");
         lamp.finish = 0;
         check(lamp.overlaps(under.foot), "solid block collision");
-        checkFaceSnapping(p, swimmer);
+        checkFacePlacement(p, swimmer);
         input.vertical = 1;
         for (int i = 0; i < 180; i++)
             move(swimmer, input, p, {});
         check(swimmer.eye().length() > p.radius, "resurface");
         p.ocean = false;
         auto a = spawn(p, 5678, {}), b = spawn(p, 5678, {});
-        checkFaceSnapping(p, a);
+        checkFacePlacement(p, a);
         check((a.foot - b.foot).length() < 1e-9, "repeatability");
         Planet other = p;
         other.seed++;
@@ -589,7 +605,7 @@ int wmain() {
         Vec q = a.axes.local(d);
         auto stack = aim(a, atan2(q.x, -q.z), asin(q.y), p, blocks, 1, 7);
         check(stack.target == 1, "hit block before ground");
-        check(fabs((stack.preview.center - h.preview.center).length() - 1) < 1.e-6, "face snap");
+        check((stack.preview.center - stack.point - stack.normal*.5).length() < 1.e-6, "flush face");
         check(!aim(a, 0, 1.3, p, {}, 1, 7).valid, "sky");
         check(!aim(a, 0, -1.56, p, {}, 1, 7).canPlace, "self overlap");
         std::stringstream s;

@@ -113,9 +113,9 @@ void Renderer::changed(const Blocks& blocks) {
     for (const auto& item : blocks) {
         const auto& b = editing.id == item.id ? editing : item;
         double d = (chart.toLocal(b.center) - lastCenter).length2();
-        if (d > 600. * 600.)
-            continue;
-        if (b.freePlaced() && d > 180. * 180.)
+        // A long wall can extend into view while its center is well beyond it.
+        const double range = b.prop() ? 180. : 600.;
+        if (d > range*range && !b.withinReach(chart.toWorld(lastCenter), range))
             continue;
         int type = b.finish / 2;
         auto& m = display(type) && assets[type].ready ? sets[type] : other;
@@ -458,14 +458,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("nearMap", 1);
     scene.set("farMap", 2);
     auto& b = v.hit.preview;
-    scene.set("gridAlpha", b.freePlaced() ? 0. : v.fade);
     scene.set("propAlpha", 0.);
-    scene.set("gridOrigin", chart.toLocal(b.center));
-    scene.set("cell", b.size);
-    scene.set("hitPoint", chart.toLocal(v.hit.point));
-    scene.set("gridX", chart.axes.local(b.axes.x));
-    scene.set("gridY", chart.axes.local(b.axes.y));
-    scene.set("gridZ", chart.axes.local(b.axes.z));
     terrain.draw();
     objects.draw();
     for (int i = tv; i < materialCount; ++i) {
@@ -490,7 +483,6 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         if (b.paint)
             for (auto& vertex : m.vertices) vertex.paint = paints[b.paint];
         preview.upload(m);
-        scene.set("gridAlpha",0.);
         // A depth prepass prevents back faces and internal parts from
         // stacking opacity on a translucent preview.
         glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);

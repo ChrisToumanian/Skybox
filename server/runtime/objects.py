@@ -111,7 +111,7 @@ def obj_model(data, size, screen):
     return bytes(result) + struct.pack(f"<{n}H", *range(n))
 
 
-# Grid packs share the same canonical cell on the wire and in the client
+# Building packs share the same canonical cell on the wire and in the client
 # cache. The client generates the actual stretched geometry and face UVs.
 cell_mesh = obj_model(b"""v -1 -1 -1
 v 1 -1 -1

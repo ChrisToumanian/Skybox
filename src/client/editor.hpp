@@ -24,7 +24,7 @@ struct EditTool {
     static constexpr int stretchMode = 4, firstStretch = 6, handleCount = firstStretch + 3;
     std::array<RotationRing, 2> rings{};
     Block source, preview;
-    Vec offset{}, center{}, right, front, up, eye;
+    Vec offset{}, center{}, right, front, up, eye, pickedPoint;
     std::array<Vec, 3> directions{}, stretchDirections{};
     double rotation = 0., tilt = 0., pixels = 0., width = 0., height = 0., scale = 1.;
     int handle = -1;
@@ -34,8 +34,38 @@ struct EditTool {
     Vec savedOffset{};
     Vec savedStretch{1, 1, 1}, startStretch{}, startDirection{};
     double savedRotation = 0., savedTilt = 0.;
+    int dimension = -1;
+    std::string input;
 
     bool stretchable() const { return building(source.finish / 2); }
+    static double component(Vec v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
+    double originalSpan(int axis) const {
+        return 2. * component(source.halfExtents(), axis) / component(source.stretch, axis);
+    }
+    std::string centimetres(int axis) const {
+        // Preserve the exact cross-section of inch-size boards (e.g. 10.16 cm).
+        auto n = int(std::round(20000. * component(preview.halfExtents(), axis)));
+        std::string result = std::to_string(n / 100);
+        if (n % 100) {
+            result += '.';
+            result += char('0' + n / 10 % 10);
+            if (n % 10) result += char('0' + n % 10);
+        }
+        return result;
+    }
+    void resize(int axis, double metres) {
+        const double span = originalSpan(axis);
+        Vec& s = preview.stretch;
+        double& factor = axis == 0 ? s.x : axis == 1 ? s.y : s.z;
+        const double next = std::clamp(metres / span, minStretch, maxStretch);
+        // Anchor the lower face and the starting end of a piece of stock.
+        if (axis == 1 || (axis == 2 && lumber(source.finish / 2))) {
+            Vec axisDir = axis == 1 ? preview.axes.y : preview.axes.z;
+            offset = offset + source.axes.local(axisDir) * ((next - factor) * .5 * span);
+            preview.center = source.center + source.axes.world(offset);
+        }
+        factor = next;
+    }
     std::array<Vec, 3> projectAxes(const Frame& axes, Vec ray, double z) const {
         std::array<Vec, 3> out;
         std::array<Vec, 3> basis{axes.x, axes.y, axes.z};
@@ -74,7 +104,12 @@ struct EditTool {
         front = body.axes.forward(yaw, pitch);
         right = body.axes.world({cos(yaw), 0, sin(yaw)});
         up = cross(right, front);
-        Vec ray = preview.center - eye;
+        // When only the near end of a long member is on screen, keep its
+        // handles anchored near the selected surface, rather than far away.
+        Vec pivot = preview.center;
+        if (source.id && (pivot - pickedPoint).length2() > 25.)
+            pivot = preview.closestPoint(pickedPoint);
+        Vec ray = pivot - eye;
         visible = dot(ray, front) > .15;
         double z = std::max(.15, dot(ray, front));
         pixels = height / (2 * viewScale * z);
@@ -142,18 +177,9 @@ struct EditTool {
             // Freeze the drag plane at press time. As a block grows upward,
             // its center moves, but its lower face must stay put.
             int axis = handle - firstStretch;
-            Vec base=source.halfExtents();
-            Vec size{2.*base.x/source.stretch.x,2.*base.y/source.stretch.y,2.*base.z/source.stretch.z};
-            double span=axis==0?size.x:axis==1?size.y:size.z;
-            double change = dot(delta, startDirection) / (startPixels * span);
-            Vec value = startStretch;
-            double& factor = axis == 0 ? value.x : axis == 1 ? value.y : value.z;
-            factor = std::clamp(factor + change, .05, 8.);
-            double lift = (value.y - startStretch.y) * .5 * size.y;
-            // Keep the starting end fixed as a timber's length changes.
-            double extension=lumber(source.finish/2) ? (value.z-startStretch.z)*.5*size.z : 0.;
-            offset = startOffset + source.axes.local(preview.axes.y*lift + preview.axes.z*extension);
-            preview.stretch = value;
+            double length = component(startStretch, axis) * originalSpan(axis);
+            resize(axis, length + dot(delta, startDirection) / startPixels);
+            return;
         } else if (handle == 3 || handle == 5) {
             const auto& ring = rings[handle == 3 ? 0 : 1];
             Vec a = ring.parameter(startMouse - center), b = ring.parameter(mouse - center);

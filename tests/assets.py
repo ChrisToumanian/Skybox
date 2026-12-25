@@ -1,6 +1,7 @@
 """Exercise live add, replacement, removal, archive safety and stable world IDs."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import shutil
 import socket
@@ -74,7 +75,7 @@ def check_materials(a, b, packs):
             assert a.icons[slot] == z.read("icon.png")
             assert json.loads(z.read("asset.json"))["kind"] == "building"
         fetch(a, row)
-        # Reuse one clear site. Every material must snap to the same grid pose.
+        # Reuse the same ray. Every material must follow its exact impact.
         for yaw in (0, 1, -1, 2, -2, 3):
             time.sleep(.08)
             a.send(f"ACT 0 {yaw} -0.69 {slot}\nPING")
@@ -93,8 +94,69 @@ def check_materials(a, b, packs):
         time.sleep(.08)
         a.send(f"ACT 1 {look} {slot}")
         assert a.read("DELETE") == b.read("DELETE") == ["DELETE", placed[1]]
-    print("PASS: ten building packs with icons, matching grid, alternate finishes and replication")
+    print("PASS: ten building packs with icons, matching free placement, alternate finishes and replication")
     return rows
+
+
+def check_free_build(a, b):
+    # Use the same flat site on every run, independently of the random spawn.
+    a.send("GO Meadow")
+    arrival = a.read("ARRIVE")
+    a.foot = tuple(map(float, arrival[1:4]))
+    a.east = tuple(map(float, arrival[4:7]))
+    deck, rail = (next(row for row in a.assets.values() if int(row[2]) == k) for k in (14, 15))
+
+    def action(command, result="BLOCK"):
+        time.sleep(.08)
+        a.send(command)
+        message = a.read(result)
+        if result != "NOTE":
+            assert message == b.read(result)
+        return message
+
+    base = action(f"ACT 0 0 -.58 {deck[1]}")
+    center, east, up = (list(map(float, base[i:i+3])) for i in (2, 5, 8))
+    point = base.copy()
+    point[2:5] = [c + x*.287 + y*float(deck[4]) for c, x, y in zip(center, east, up)]
+    for option, offset in [("", .287), (" JOIN", float(deck[3])-float(rail[3]))]:
+        side = action(f"ACT 0 {a.aim_at(point)} {rail[1]}{option}")
+        expected = [c + x*offset + y*(float(deck[4])+float(rail[4])) for c, x, y in zip(center, east, up)]
+        assert math.dist(expected, list(map(float, side[2:5]))) < .00001
+        look = a.aim_at(side)
+        if not option:
+            # The anchor stays within reach when the center moves over 60 m.
+            lift = float(rail[4]) * 123.5
+            tall = action(f"EDIT {side[1]} {' '.join(side[2:11])} 0 {lift} 0 0 0 {look} 0 -1 1 1 1 1 124.5 1")
+            assert list(map(float, tall[14:])) == [1.,124.5,1.]
+            # Its large bounding sphere must not permit a distant sideways edit.
+            action(f"EDIT {tall[1]} {' '.join(tall[2:11])} 25 0 0 0 0 {look} 0 -1 1 124.5 1 1 124.5 1", "NOTE")
+        assert action(f"ACT 1 {look} {rail[1]}", "DELETE")[1] == side[1]
+    assert action(f"ACT 1 {a.aim_at(base)} {deck[1]}", "DELETE")[1] == base[1]
+    print("PASS: free rail placement, explicit join, long anchored edits, reach and replication")
+
+    # Both seats are in reach. The observer must see the requested ID, even
+    # when another seat is closer. Deleting it should make the player stand.
+    b.send("GO Meadow\nFLASH 0")
+    b.read("ARRIVE")
+    slot = next(row[1] for row in a.assets.values() if row[2] == "13")
+    seats = [action(f"ACT 0 {angle} -1.17 {slot}") for angle in (0, 3.14159)]
+
+    def expect_pose(*pose):
+        for _ in range(8):
+            line = b.read("VISITOR")
+            if line[9] == "Scout" and line[12:] == list(pose):
+                return
+        raise AssertionError((line, pose))
+
+    for seat in seats:
+        a.send(f"REST 1 {seat[1]}")
+        expect_pose("1", seat[1])
+    for seat in reversed(seats):
+        assert action(f"ACT 1 {a.aim_at(seat)} {slot}", "DELETE")[1] == seat[1]
+        expect_pose("0")
+        a.send(f"REST 1 {seat[1]}")
+        expect_pose("0")
+    print("PASS: two reachable benches, selected seat replication, deletion and stale clicks")
 
 
 def run(stage, target):
@@ -115,6 +177,7 @@ def run(stage, target):
     (packs/"bad-zip.skypack").write_bytes(b"not a ZIP")
     with host(target, port) as (a, b):
         architecture = check_materials(a, b, packs)
+        check_free_build(a, b)
         assert not (target/"engine"/"bad.txt").exists() and not (target/"escape.txt").exists()
         with zipfile.ZipFile(tv) as z:
             assert a.icons[6] == z.read("icon.png")

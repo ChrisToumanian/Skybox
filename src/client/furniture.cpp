@@ -186,14 +186,8 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b) const {
         // Preserve the saved object and its bounds when the pack is offline.
         Block placeholder = b;
         placeholder.finish = 0;
-        size_t start = into.vertices.size();
+        placeholder.stretch = b.halfExtents() * (2 / b.size);
         addBlock(into, chart, placeholder);
-        Vec scale = b.halfExtents() * (2 / b.size);
-        for (size_t i = start; i < into.vertices.size(); ++i) {
-            auto& p = into.vertices[i].pos;
-            Vec v = b.axes.local(chart.toWorld(p) - b.center);
-            p = chart.toLocal(b.center + b.axes.world({v.x*scale.x, v.y*scale.y, v.z*scale.z}));
-        }
         return;
     }
     const auto& model = models[slot]->mesh;

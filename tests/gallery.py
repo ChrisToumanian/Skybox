@@ -29,7 +29,8 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
                  "divide", "arete", "cirque", "head", "hair", "trail", "base-layers",
                  "drawing", "lantern", "torch", "torch-first", "pack", "no-pack", "portrait",
                  "sit","sleep","kneel","sit-rise","sleep-rise","kneel-rise","stormheads","snow","surfaces",
-                 "bench","bench-sit","bridge","bridge-walk"):
+                 "bench", "bench-sit", "bridge", "bridge-walk", "bridge-dusk",
+                 "terrace", "chalet", "villa"):
         assert (folder / f"{view}.png").stat().st_size > 50000, f"Missing or blank view: {view}"
     for a, b in (("head", "hair"), ("run-front", "base-layers"), ("pack","no-pack"),("snow","snow-later"),
                  ("profile","drawing"), ("drawing","lantern"), ("torch-first","torch-off")):

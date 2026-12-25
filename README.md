@@ -3,11 +3,14 @@
 </h1>
 
 <p align="center">
-  <strong>Explore a planet in first or third person and build on it together.</strong><br>
-  Skybox 0.3.1 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
+  Skybox 0.4.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
+  <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.4.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
   <a href="#controls">Controls</a> ·
@@ -16,17 +19,29 @@
   <a href="#build-and-test">Build from source</a>
 </p>
 
-In **Skybox**, every server hosts a single spherical planet. Pick a seed and a radius, then meet friends on the coast, swim out to an island or build a lookout above the sandstone ridges. The server saves your structures and last position. The default planet measures **175.7 miles (282.7 km)** around the equator.
+**Skybox** is a free, open-source multiplayer world. Each self-hosted server generates one spherical planet from a seed and radius. Walk around it, swim between islands or build a lookout above the sandstone ridges. The default planet measures **175.7 miles (282.7 km)** around the equator. Anyone with the matching client, a username and the server address can join an open server. No account or registration is required.
 
-| Cove | Badlands | Meadow |
+Press **M** to follow sunset around the globe or turn on the cloud layer to find local storms. Rain falls in the valleys while snow drifts over the alpine passes. Your structures and last position stay with the world.
+
+![Early light over the sandstone mesas and Joshua trees](src/client/assets/guide/sunrise.jpg)
+
+| Alpine lake | Pine forest | River crossing |
 | :---: | :---: | :---: |
-| ![The starter pier in the turquoise waters of Cove](src/client/assets/guide/cove.jpg) | ![Morning light on layered sandstone in Badlands](src/client/assets/guide/badlands.jpg) | ![Golden trees on a hillside overlooking the sea in Meadow](src/client/assets/guide/meadow.jpg) |
+| ![Sunrise over the alpine lake](src/client/assets/guide/icefall.jpg) | ![Golden hour in a mountain meadow](src/client/assets/guide/Pines.jpg) | ![Hand-built bridge in the morning light](src/client/assets/guide/bridge-dawn.jpg) |
 
-![Early sun across the Joshua trees on Copper Sands](src/client/assets/guide/sunrise.jpg)
+### Built in Skybox
+
+| A timber crossing at dusk | Lagoon villa |
+| --- | --- |
+| ![Pier lights along a bridge spanning a river at dusk](src/client/assets/guide/bridge-dusk.jpg) | ![A villa made of stone, white marble and cedar overlooking the lagoon](src/client/assets/guide/villa.jpg) |
+| **Lakeside chalet** | **Desert lookout** |
+| ![A timber chalet with a slate roof beside an alpine lake](src/client/assets/guide/chalet.jpg) | ![Sunlit sandstone lookout with a shaded terrace](src/client/assets/guide/terrace.jpg) |
+
+These examples use the materials in the Windows download. They were assembled in the in-game screenshot gallery. New worlds start with the starter pier unless the host turns it off.
 
 ## Play on this PC
 
-Extract the portable ZIP into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.3.1`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.4.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.4.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -61,7 +76,7 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 | Command | Action |
 | --- | --- |
 | `/help` | List chat commands |
-| `/sit`, `/kneel`, `/sleep` | Rest on the ground. Move or jump to stand up. |
+| `/sit`, `/kneel`, `/sleep` | Rest on the ground. `/sit` uses the nearest bench in reach. Move or jump to stand up. |
 | `/setspawn` | Set the start for new players at your position (admin) |
 | `/clear` | Clear local chat history |
 | `/disconnect` | Return to the connection screen |
@@ -75,7 +90,9 @@ Each online player needs a distinct name. `Chris` and `chris` count as the same 
 
 ## Object packs
 
-Drop a **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe`. The server scans for changes every second. Connected players can open **E** and find materials in **Building** and props in **Decorations** and benches in **Functional**. The server streams validated visuals and icons. The client stores them in `worlds/<world name>/cache` by content hash. Clients never need the scripts or an installed copy of the packs.
+Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **27 free items in 22 packages**. The Windows release includes 21 packs. Jade Cluster is an optional example. Six items share the Blocks package, so installing it once adds all six.
+
+Drop a **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Keep the package zipped. In **E**, look under **Building**, **Decorations** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
 
 | CRT TV and Lit Table | Jade Cluster |
 | :---: | :---: |
@@ -106,11 +123,11 @@ The [Jade example](https://github.com/ChrisToumanian/Skybox/tree/main/examples/j
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.3.1\assets\Jade-Cluster.skypack
+.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.4.0\assets\Jade-Cluster.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
-- For a grid material, set `kind` to `building` and choose a supported `surface` such as `fired-brick`. The [brick pack](https://github.com/ChrisToumanian/Skybox/tree/main/server/assets/fired-brick) shows the manifest, script and icon. These packs use the client's built-in procedural surfaces.
+- For a building material, set `kind` to `building` and choose a supported `surface` such as `fired-brick`. The [brick pack](https://github.com/ChrisToumanian/Skybox/tree/main/server/assets/fired-brick) shows the manifest, script and icon. These packs use the client's built-in procedural surfaces.
 - Include an `icon.png` in the pack and reference it from `icon` in the manifest. Use a square PNG up to 128 × 128 and 16 KiB. The bundled icons use transparent backgrounds at 96 × 96. The Blocks manifest has six entries in `icons`, one for each material or prop. Replacing an icon updates connected inventories.
 - For **TVs**, supply a JPEG `texture` and an animated GIF `screen`. For OBJ TVs, use `usemtl screen` and UV coordinates on the screen faces. The client follows GIF frame delays and uses the screen colors to illuminate nearby surfaces. Keep animations within 256 frames and 18 million pixels across the frames.
 - An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The server still enforces reach, collisions and build permissions.
@@ -142,7 +159,8 @@ After the first build, run the packer from the repository.
 | Left click in Building | Place the selected item or pick an existing object with a control |
 | Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
 | Right click in Building | Remove the targeted object |
-| R in Play | Sit on a nearby bench or get up |
+| Left click a nearby bench in Play | Sit down. Start walking to stand up. |
+| Ctrl + left click in Build | Align compatible pieces at a bridge or timber joint |
 | R in Building | Toggle glow, change a finish or cycle wood colors |
 | Enter / Esc while editing | Save and end selection |
 | Y with permission | Toggle flight. Space rises and Shift descends. |
@@ -151,7 +169,7 @@ After the first build, run the packer from the repository.
 | F11 | Toggle borderless fullscreen |
 | Esc | Close an open panel or toggle the menu. Keep the current bar. |
 
-A faint white grid fades in within a few cells of the aim point. It fades away when you turn toward the sky, aim out of reach or leave build mode. A translucent model shows your next placement. A red tint marks a blocked spot. Player overlap, occupied cells and obstructions can prevent placement.
+Place a block, fence or decoration anywhere within reach. The preview follows the cursor without a grid. Its base rests on the terrain or the surface you point at. A red tint marks a blocked placement.
 
 ## Building and equipment
 
@@ -169,13 +187,13 @@ Press **E** for your backpack and **P** for Player. The Player window shows the 
 
 The gear or **Esc** opens a centered menu with Settings, Environment for admins, Disconnect and Quit. The **×** or **Esc** returns you to the same mode. Switching windows releases the mouse and movement keys and leaves your panels as they were.
 
-- **Building** includes Concrete, Travertine, Wood Plank and white Glazed Tile. Ten individual packs add Fired Brick, Fieldstone, Sandstone, White Marble, Slate Tile, Parquet Oak, Hammered Copper, Weathered Bronze, Terrazzo and Shoji Panel. Press **R** for an alternate finish. Blocks snap to the local grid.
+- **Building** includes Concrete, Travertine, Wood Plank and white Glazed Tile. Ten individual packs add Fired Brick, Fieldstone, Sandstone, White Marble, Slate Tile, Parquet Oak, Hammered Copper, Weathered Bronze, Terrazzo and Shoji Panel. Press **R** for an alternate finish. Click to place the material where you point.
 - **Decorations** holds the pier light, ceramic pot, CRT TV, lit table and downloaded props. They face you, follow the point under the mouse and sit slightly below the soil.
 - For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. Press **R** on the TV or table to switch its glow on or off. The table uses a single smooth orange shell with diffused internal lighting. The silent 25 fps screen keeps looping with glow off. Each client plays the same 126 frames against server time. The renderer limits local illumination to eight nearby sources shared with pier lights.
-- **Functional** includes the [Rustic Bench](src/client/assets/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. Press **R** or type `/sit` to sit. Press **R** again or move to stand up.
+- **Functional** includes the [Rustic Bench](src/client/assets/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the pointer becomes a hand, left-click the bench to sit. Start walking to stand up and walk away.
 - **Equipment** holds the backpack and flashlight. Drag the pack off **Back** to stow it without changing your jacket. **E** still opens your inventory. Equip the flashlight in **Accessory** and press **F** to draw or put it away. The beam follows the lamp in your hand.
-- **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
+- **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. New players start with the hat in their backpack. Existing outfits are preserved. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
 
 Drag a building item to Main hand or Off hand to save a shortcut. Click an occupied hand in Player to select that item. Drag between hands to swap them. Drag back to the backpack or right-click a slot to clear it. Loadouts and bindings are saved in the local client profile.
 
@@ -185,7 +203,7 @@ Drag a building item to Main hand or Off hand to save a shortcut. Click an occup
 
 The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate**, **5 Paint** and **6 Stretch**. Choose Select and click an existing object to see its move and rotation handles. Drag an arrow to move along its axis or the center to move in the view plane. The gold **Turn** ring rotates around the local vertical. The teal **Tilt** ring pitches the object about its right axis. Each shows its angle in degrees. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
 
-Choose **6 Stretch** and click a building block. Drag **X** and **Z** to change width and depth around the center, or **Y** to change height while keeping the bottom in place. Each axis ranges from 5% to 800%. To make a thin wall, reduce one horizontal axis and extend the other. The surface pattern repeats at its original scale. Collision, picking and placement use the new dimensions.
+Choose **6 Stretch** and click a building block. Drag **X** and **Z** to change width and depth around the center, or **Y** to change height while keeping the bottom in place. For an exact size, click an **X**, **Y** or **Z** field, type centimetres with up to two decimal places and press **Enter**. Press **Esc** or switch tools to save. Each axis can range from 5% to 256 times its original dimension. To make a thin wall, reduce one horizontal axis and extend the other. The surface pattern repeats at its original scale. Collision, picking and placement use the new dimensions.
 
 | Building materials | Stretch |
 | --- | --- |
@@ -193,9 +211,9 @@ Choose **6 Stretch** and click a building block. Drag **X** and **Z** to change 
 
 ### A timber footbridge
 
-Choose **Building → Bridge Planks** for a two-metre section. Set the first section on the bank. Aim at its end or near the far end of its top face to extend it. The **Bridge Rail** snaps to the left or right edge you point at and follows the length of that section. Use **Bridge Post** on either side of the deck to add the supporting piles below. Aim low on a post to extend it down into deeper water.
+Choose **Building → Bridge Planks** for a two-metre section. Place it on the bank. Click to place the next piece freely, or hold **Ctrl** and click the end to join sections. **Bridge Rail** also works as a freestanding fence. Use **Ctrl** on a deck edge to align it with the span. Add **Bridge Posts** for supports below the deck.
 
-For custom framing, scroll down to **2×4 Board**, **4×4 Timber**, **4×8 Beam** or **6×6 Timber**. These sizes are in inches. Each piece starts two metres long. Choose **6**, click the piece and drag the blue **Z** square to lengthen it from its fixed end. The readout shows centimetres. Aim at the end with another piece to continue a run.
+For custom framing, scroll down to **2×4 Board**, **4×4 Timber**, **4×8 Beam** or **6×6 Timber**. These sizes are in inches. Each piece starts two metres long. Choose **6**, click the piece and drag the blue **Z** square to lengthen it from its fixed end. The readout shows centimetres. Use **Ctrl** at the end with another piece to continue a run. A two-metre beam can extend up to 512 metres.
 
 | Timber span | Rest stop |
 | --- | --- |
@@ -229,15 +247,15 @@ In **Cove**, look across the water to see the cloud banks catch the light. Turn 
 
 A short runoff pass on each terrain mesh traces drainage paths and loose rock deposits. The renderer projects rock texture from three directions, shades hollows at the foot of cliffs and varies snow cover by slope, altitude and shelter. These surface details are visual. The server and client use the same underlying heights for walking and placing objects.
 
-| The high divide | The explorer |
+| The high divide | A storm in the badlands |
 | --- | --- |
-| ![A traveler crossing a snow slope below a rocky ridge](src/client/assets/guide/divide.jpg) | ![Close view of the explorer wearing the removable hat and jacket](src/client/assets/guide/head.jpg) |
+| ![A traveler crossing a snow slope below a rocky ridge](src/client/assets/guide/divide.jpg) | ![Storm clouds above the desert](src/client/assets/guide/stormheads.jpg) |
 
 In cold uplands, long ridges branch into shorter spurs. The terrain generator samples along the downhill direction to cut narrower gullies into the slopes. This approximates erosion without running a full simulation when a player explores a new area. Wind-exposed rock shows through the snow and mist gathers in valleys.
 
-The [flashlight](src/client/assets/guide/lantern.jpg) and [backpack](src/client/assets/guide/pack.jpg) are visible to nearby players. On dry ground use [`/sit`](src/client/assets/guide/sit.jpg), [`/kneel`](src/client/assets/guide/kneel.jpg) or [`/sleep`](src/client/assets/guide/sleep.jpg). The explorer rolls onto her side and closes her eyes to sleep. Movement brings her back to her feet.
+The [flashlight](src/client/assets/guide/torch-first.jpg) and backpack are visible to nearby players. On dry ground use [`/sit`](src/client/assets/guide/sit.jpg), [`/kneel`](src/client/assets/guide/kneel.jpg) or [`/sleep`](src/client/assets/guide/sleep.jpg). The explorer rolls onto her side and closes her eyes to sleep. Movement brings her back to her feet.
 
-The explorer leans into slopes and changes stride while running or stepping sideways. Compare the [walking pose](src/client/assets/guide/trail.jpg) and [uncovered hair](src/client/assets/guide/hair.jpg), or see the [mountain pass](src/client/assets/guide/cirque.jpg), [sandstone cliffs](src/client/assets/guide/spires.jpg) and [alpine shoreline](src/client/assets/guide/moraine.jpg).
+The explorer leans into slopes and changes stride while running or stepping sideways. See the [mountain pass](src/client/assets/guide/cirque.jpg), [sandstone cliffs](src/client/assets/guide/spires.jpg) and [alpine shoreline](src/client/assets/guide/moraine.jpg).
 
 ## Groves and coastal details
 
@@ -303,7 +321,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Let all players teleport using the world map |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Optional `COLORS` and `STRETCH` sections store paint and dimensions. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 9. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Optional `COLORS` and `STRETCH` sections store paint and dimensions. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 10. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 
@@ -365,12 +383,12 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.3.1`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.4.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
 The build also creates the two starter packs from `server/assets`. These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.3.1"
+$package = ".\dist\Skybox-0.4.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package

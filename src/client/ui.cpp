@@ -183,6 +183,9 @@ struct Layout {
                 return {left, H - 56, toolsWidth, 42};
             if (id >= Control && id < Control + UiState::toolCount)
                 return {left + 4 + 42 * (id - Control), H - 52, 40, 34};
+            if (a.page == Page::Edit && a.mode == EditTool::stretchMode && a.edit.stretchable() &&
+                id >= SizeField && id < SizeField + 3)
+                return {W * .5f - 91 + 116 * (id - SizeField), 29, 111, 27};
             if (a.showPalette()) {
                 float cell = a.woodPalette() ? 54.f : 30.f, width = cell * a.colors();
                 if (id == PaletteBody)
@@ -499,7 +502,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.3.1", W - L - 36, H - 43, 13, ivory,
+        label("0.4.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -782,6 +785,11 @@ struct Paint : Layout {
                 a.tool ? accent : 0);
             icon(r.X+22,r.Y+22,a.material+1,.62f);
             label("1", r.X+7,r.Y+10,10,0xffddd6c7,L"Segoe UI Semibold");
+            if (a.hover == AttachedItem && !a.showPalette()) {
+                std::string name = itemName(a, a.material + 1);
+                if (structural(a.material)) name += "    Ctrl + click to join";
+                tip(r.X + 21, r.Y, name);
+            }
         }
         constexpr const char* names[] = {"Select", "Move", "Rotate", "Paint", "Stretch"};
         static_assert(std::size(names) == UiState::toolCount);
@@ -1098,22 +1106,25 @@ struct Paint : Layout {
             }
         }
         float cx = W * .5f;
-        box({cx - 222, 23, 444, 39}, 10, 0xde191824);
+        float half = stretch && e.stretchable() ? 260.f : 222.f;
+        box({cx - half, 23, half * 2, 39}, 10, 0xde191824);
         std::string title = materialName(e.source.finish / 2);
         if (stretch) {
             if (!e.stretchable()) {
                 label("Select a building material to stretch", cx, 42, 15, ivory, L"Segoe UI Semibold", true);
                 return;
             }
-            label(e.valid ? title : "Position blocked", cx-124, 42, 15, e.valid ? ivory : gold,
+            if (title.size()>18) title = title.substr(0,16)+"...";
+            label(e.valid ? title : "Position blocked", cx-176, 42, 14, e.valid ? ivory : gold,
                   L"Segoe UI Semibold", true);
-            bool stock=structural(e.source.finish/2);
-            Vec values=stock ? e.preview.halfExtents()*2. : e.preview.stretch;
-            double extent[] = {values.x, values.y, values.z};
             for (int i = 0; i < 3; ++i) {
-                std::string axis(1, char('X' + i));
-                label(axis+"  "+std::to_string(int(round(extent[i]*100)))+(stock?" cm":"%"), cx+84*i, 42, 14,
-                      active(EditTool::firstStretch + i) ? ivory : inks[i], L"Segoe UI Semibold", true);
+                auto r = rect(SizeField+i, a);
+                bool typing = e.dimension == i;
+                bool hot = typing || active(EditTool::firstStretch + i) || a.hover == SizeField+i;
+                matte(r, 0xff171819, 0xff242629, hot ? inks[i] : 0xff101112, true);
+                label(std::string(1, char('X'+i)), r.X+12, 42, 14, inks[i], L"Segoe UI Bold", true);
+                label(typing ? e.input+"|" : e.centimetres(i), r.X+54, 42, 13, ivory, L"Segoe UI Semibold", true);
+                label("cm", r.X+97, 42, 12, muted, L"Segoe UI", true);
             }
             return;
         }
@@ -1320,8 +1331,6 @@ struct Paint : Layout {
     void play(const UiState& a) {
         if (!a.menu()) chat(a);
         float x = W * .5f, y = H * .5f;
-        if (a.canSit && !a.menu() && !a.chatting)
-            tip(x, H - 85, keyName(a.physical('R')) + "   Sit");
         if (a.firstPerson && !a.menu() && !a.chatting) {
             circle(x, y, 3.05f, 0x7b231920);
             circle(x, y, 1.95f, ivory);
@@ -1480,6 +1489,9 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                 return PaletteBody;
         }
         if (a.page == Page::Edit) {
+            for (int i = 0; i < 3; ++i)
+                if (hit(SizeField+i))
+                    return SizeField+i;
             int handle = a.edit.hit(x / m.s, y / m.s, a.mode);
             if (handle >= 0)
                 return Axis + handle;
@@ -1545,7 +1557,7 @@ void Ui::draw(int w, int h, const UiState& a) {
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
-        << a.toolsOpen << a.firstPerson << a.canSit;
+        << a.toolsOpen << a.firstPerson;
     for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld;
     for (auto& l : a.labels)
@@ -1558,7 +1570,8 @@ void Ui::draw(int w, int h, const UiState& a) {
             key << '|' << r.major.x << '|' << r.major.y << '|' << r.minor.x << '|' << r.minor.y;
         if (a.mode == EditTool::stretchMode) {
             auto value = a.edit.preview.stretch;
-            key << '|' << value.x << '|' << value.y << '|' << value.z;
+            key << '|' << value.x << '|' << value.y << '|' << value.z
+                << '|' << a.edit.dimension << '|' << a.edit.input;
             for (Vec axis : a.edit.stretchDirections)
                 key << '|' << axis.x << '|' << axis.y;
         }

@@ -15,7 +15,7 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 9 " + player)
+        self.send("HELLO 10 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
@@ -147,14 +147,14 @@ def check(source, path):
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
         assert a.foot != b.foot
-        # Older prediction clients would use different walking heights.
+        # The old client predicts snapped positions and rejects longer walls.
         with socket.create_connection(("127.0.0.1", port), timeout=4) as previous:
-            previous.sendall(b"HELLO 8 OlderTerrain\n")
+            previous.sendall(b"HELLO 9 OlderBuilder\n")
             assert previous.recv(1) == b""
 
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 9 {name}\n".encode())
+                duplicate.sendall(f"HELLO 10 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""

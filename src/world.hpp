@@ -125,8 +125,11 @@ inline bool building(int slot) {
     return slot==0 || slot==1 || slot==2 || slot==5 ||
            (slot>litTable && slot<materialCount && assets[slot].kind>=3 && !bench(slot));
 }
+// The factors are continuous. Keep an upper bound for physics and vertex
+// precision, including when loading an untrusted server's object snapshot.
+inline constexpr double minStretch = .05, maxStretch = 256.;
 inline bool validStretch(Vec s) {
-    auto valid=[](double v) {return v>=.05 && v<=8.;};
+    auto valid=[](double v) {return v>=minStretch && v<=maxStretch;};
     return valid(s.x) && valid(s.y) && valid(s.z);
 }
 struct Block {
@@ -139,13 +142,13 @@ struct Block {
     Vec stretch{1,1,1};
     bool stretched() const { return (stretch-Vec{1,1,1}).length2()>1.e-14; }
     bool furniture() const { return display(finish / 2) || diffuser(finish / 2); }
-    bool freePlaced() const { return !building(finish / 2); }
+    bool prop() const { return !building(finish / 2); }
     Vec halfExtents() const {
         if (structural(finish/2)) {
             Vec full=assets[finish/2].half;
             return Vec{full.x*stretch.x,full.y*stretch.y,full.z*stretch.z}*size;
         }
-        if (!freePlaced()) return stretch*(.5*size);
+        if (!prop()) return stretch*(.5*size);
         if (finish / 2 > litTable)
             return assets[finish / 2].half * size;
         switch (finish / 2) {
@@ -165,6 +168,16 @@ struct Block {
         Vec r = halfExtents();
         return r.x * fabs(dot(n, axes.x)) + r.y * fabs(dot(n, axes.y)) + r.z * fabs(dot(n, axes.z));
     }
+    // Measure to the oriented box. A long beam can have an accessible end
+    // while its center is distant, or pass well outside reach edge-on.
+    Vec closestPoint(Vec point) const {
+        Vec v = axes.local(point - center), h = halfExtents();
+        return center + axes.world({std::clamp(v.x, -h.x, h.x), std::clamp(v.y, -h.y, h.y),
+                                    std::clamp(v.z, -h.z, h.z)});
+    }
+    bool withinReach(Vec eye, double reach) const {
+        return (closestPoint(eye) - eye).length2() <= reach * reach + 1.e-8;
+    }
     bool overlaps(Vec feet, double width = .31) const;
 };
 using Blocks = std::vector<Block>;
@@ -172,13 +185,13 @@ struct BenchSeat {
     uint32_t id=0;
     Vec offset,front,up;
 };
-BenchSeat nearbySeat(Vec foot,const Blocks& blocks);
+BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested=0);
 struct Visitor {
     uint32_t id = 0;
     Vec foot, forward;
     double stride = 0;
     std::string name;
-    int outfit = 127;
+    int outfit = 126;
     double movement = 1;
     // Client-side pose hints. They do not affect collisions or the network pose.
     Vec groundNormal{};
@@ -186,6 +199,7 @@ struct Visitor {
     double clock=0, drawLight=0;
     bool lightOn=false;
     int posture=0; // 1 seated, 2 asleep, 3 kneeling
+    uint32_t seatId=0;
     bool bench=false;
     Vec seat{},seatFront{},seatUp{};
     void sitOn(const BenchSeat& target) {
@@ -238,5 +252,5 @@ Body spawn(const Planet&, uint32_t entropy, const Blocks&);
 Body destination(const Planet&, Region, uint32_t variant = 0);
 double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, double reach);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
-        int material = 0);
+        int material = 0, bool join = false);
 } // namespace skybox

@@ -18,8 +18,7 @@ uniform sampler2DArray screenFrames;
 uniform int screenFrame;
 uniform vec3 screenLight;
 uniform vec3 eye,sun,lightX,lightY,center;
-uniform vec3 gridOrigin,gridX,gridY,gridZ,hitPoint;
-uniform float gridAlpha,cell,propAlpha;
+uniform float propAlpha;
 uniform sampler2D grain,groundMap,rockMap;
 uniform sampler2DShadow travelerMap,nearMap,farMap,oldNearMap,oldFarMap;
 uniform vec3 previousSun,previousX,previousY,currentSun,currentX,currentY;
@@ -323,7 +322,7 @@ void shadeScene(){
     if(mat.x>3.5&&mat.x<4.5){
         vec2 border=(1.-abs(uv.xy))/max(fwidth(uv.xy),vec2(.0001));
         float edge=1.-smoothstep(.28,1.7,min(border.x,border.y));
-        color=vec4(mix(vec3(1.,.977,.87),coating.rgb,coating.a*.75),(.08+.58*edge)*gridAlpha);
+        color=vec4(mix(vec3(1.,.977,.87),coating.rgb,coating.a*.75),.08+.58*edge);
         return;
     }
     vec3 albedo;
@@ -838,23 +837,6 @@ void shadeScene(){
 
     rgb+=.006*(texture(grain,gl_FragCoord.xy/256.).r-.5);
 
-    // Restrict the projected grid to the actual surface under the cursor.
-    // A radial falloff and a separate temporal envelope avoid any terrain overlay
-    // when the user just equips the tool or points into the sky.
-    if(!vegetation&&gridAlpha>.001&&(mat.x<.5||mat.x>2.5)){
-        vec3 offset=(pos-gridOrigin)/cell;
-        vec3 q=vec3(dot(offset,gridX),dot(offset,gridY),dot(offset,gridZ));
-        vec3 line=abs(fract(q)-.5)/max(fwidth(q),vec3(.0001));
-        if(mat.x<.5)line.y=100.;
-        else {
-            vec3 axis=abs(vec3(dot(n,gridX),dot(n,gridY),dot(n,gridZ)));
-            line+=100.*step(vec3(.77),axis);
-        }
-        float thin=1.-smoothstep(.15,1.12,min(line.x,min(line.y,line.z)));
-        float radius=length(pos-hitPoint)/cell;
-        float fade=1.-smoothstep(.35,2.8,radius);
-        rgb=mix(rgb,vec3(1.),thin*fade*gridAlpha*.64);
-    }
     color=vec4(rgb,1.);
 }
 void main(){

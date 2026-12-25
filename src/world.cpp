@@ -780,10 +780,11 @@ Block transformed(Block source, Vec offset, double angle, double tilt) {
 }
 // The same support is resolved from the replicated feet and bench on
 // every client. Only the pose moves, never the player's collision body.
-BenchSeat nearbySeat(Vec foot,const Blocks& blocks) {
+BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested) {
     BenchSeat result{};
     double nearest=.94*.94;
     for (auto& b:blocks) {
+        if (requested && b.id!=requested) continue;
         if (!bench(b.finish/2) || (b.center-foot).length2()>2.6) continue;
         if (dot(b.axes.y,unit(foot))<.96) continue;
         Vec local=b.axes.local(foot-b.center), extent=b.halfExtents();
@@ -838,7 +839,7 @@ bool joinStructure(Hit& hit, const Block& base, const Blocks& blocks) {
     int part = assets[slot].kind, support = assets[parent].kind;
     if (support == deckKind) {
         if (part == railKind) {
-            next.stretch.z = std::clamp(a.z / b.z, .05, 8.);
+            next.stretch.z = std::clamp(a.z / b.z, minStretch, maxStretch);
             return place({side * std::max(0., a.x - b.x), a.y + b.y, 0.});
         }
         if (part == pileKind)
@@ -884,7 +885,7 @@ bool joinStructure(Hit& hit, const Block& base, const Blocks& blocks) {
             if (fabs(half - b.x) >= best) continue;
             best = fabs(half - b.x);
             x = sign(delta.x) * (half - a.x);
-            next.stretch.x = std::clamp(half / b.x, .05, 8.);
+            next.stretch.x = std::clamp(half / b.x, minStretch, maxStretch);
         }
         return place({x, a.y + b.y, 0.});
     }
@@ -977,7 +978,7 @@ double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec di
     return reach;
 }
 Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
-        double reach, int material) {
+        double reach, int material, bool join) {
     Hit h;
     Vec o = b.eye(), dir = b.axes.forward(yaw, pitch);
     double end = reach;
@@ -1025,7 +1026,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         if (east.length2() < 1.e-8) east = cross(b.axes.forward(yaw), up);
         return orient(up, east);
     };
-    if (next.freePlaced()) {
+    if (next.prop()) {
         // Props have an independent base at the actual ray intersection.
         // Flush on a deck, slightly buried on soil so the rim doesn't float.
         Vec up = unit(h.point);
@@ -1053,65 +1054,22 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
             }
         }
         next.center = h.point + h.normal * depth;
-    } else if (!terrain) {
-        if (found->freePlaced()) {
-            h.target = found->id;
-            return h;
-        }
+    } else if (terrain) {
+        // Place the base at the actual intersection. A small inset keeps a
+        // thin board grounded without burying it as the slope changes.
+        h.normal = unit(h.point);
+        next.axes = northFrame(h.normal);
+        double half = next.halfExtents().y;
+        next.center = h.point + h.normal * (half - std::min(.04 * size, .16 * half));
+    } else {
+        // A face sets the local axes, never the cursor's position on it.
+        // Only an explicit kit join can move a piece to a mating edge.
         h.target = found->id;
         next.axes = found->axes;
-        bool kit = structural(material);
-        if (!kit || !joinStructure(h, *found, blocks)) {
-            // Snap from the near corner using the physical piece dimensions.
-            double depth = kit ? next.support(h.normal) : size * .5;
-            next.center = found->center + h.normal * (depth + found->support(h.normal));
-            for (Vec axis : {next.axes.x, next.axes.y, next.axes.z}) {
-                if (fabs(dot(axis, h.normal)) > .5) continue;
-                double half = found->support(axis), span = kit ? 2. * next.support(axis) : size;
-                if (half <= span * .5 + .00001) continue;
-                double first = span * .5 - half;
-                double index = round((dot(h.point - found->center, axis) - first) / span);
-                double last = floor((2. * half + .00001) / span) - 1.;
-                next.center = next.center + axis * (first + span * std::clamp(index, 0., last));
-            }
-        }
-    } else {
-        h.normal = unit(h.point);
-        // A stable tangent grid per planetary sector. Existing foundations
-        // extend their exact frame across sector boundaries.
-        Vec n = h.normal;
-        double scale = p.radius / 96.;
-        Vec tile = unit({round(n.x * scale), round(n.y * scale), round(n.z * scale)});
-        next.axes = northFrame(tile);
-        Vec anchor = tile * p.radius;
-        double nearest = 12 * size;
-        for (auto& obj : blocks) {
-            // A manually tilted wall only extends by aiming at its face.
-            // Allow normal sector curvature even on a 4 km planet.
-            if (obj.freePlaced() || dot(obj.axes.y, n) < .999 ||
-                (structural(obj.finish / 2) && !structural(material)))
-                continue;
-            double d = (obj.center - h.point).length();
-            if (d < nearest && fabs(obj.size - size) < .0001) {
-                anchor = obj.center;
-                next.axes = obj.axes;
-                nearest = d;
-            }
-        }
-        Vec loc = next.axes.local(h.point - anchor);
-        loc.x = round(loc.x / size) * size;
-        loc.z = round(loc.z / size) * size;
-        Vec at = anchor + next.axes.world(loc);
-        double ground = next.axes.local(unit(at) * walkRadius(p, unit(at)) - anchor).y;
-        if (structural(material)) {
-            double half = next.halfExtents().y;
-            loc.y = ground + half - std::min(.04 * size, .16 * half);
-        } else {
-            loc.y = ground + size * .46;
-            if (nearest < 12 * size)
-                loc.y = floor((loc.y + .05 * size) / size) * size;
-        }
-        next.center = anchor + next.axes.world(loc);
+        if (!join || !joinStructure(h, *found, blocks))
+            next.center = h.point + h.normal * next.support(h.normal);
+        else if (!next.withinReach(o, reach))
+            return h;
     }
     h.canPlace = !next.overlaps(b.foot) && canFit(next, blocks, p);
     return h;
