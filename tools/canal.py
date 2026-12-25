@@ -21,6 +21,12 @@ def author(stage, out):
     with tempfile.TemporaryDirectory(dir=out) as scratch:
         try:
             os.chdir(scratch)
+            # Keep the original 32 waterfront model IDs when newer packs
+            # (including the working replacement portal) are installed.
+            saved=root/"examples"/"venice"/"data"/"asset-ids.json"
+            if saved.exists():
+                Path("data").mkdir()
+                shutil.copyfile(saved,"data/asset-ids.json")
             objects.base=stage
             objects.scan()
             shutil.copyfile("data/asset-ids.json",data/"asset-ids.json")
@@ -56,6 +62,8 @@ def author(stage, out):
         if seed==3 and lx>0: depth=3.26
         if lx==-12. and lz==-13.62: depth=1.025
         mid=W/2
+        step=(W-.68)/cols
+        entry=.34+(cols//2+.5)*step
         waterfront=lz< -30 and lx> -35 and seed<=11
         # Hollow shells, real window and door openings, interior floors.
         piece('plinth',mid,.02,-depth*.5,W,1.66,depth)
@@ -68,9 +76,27 @@ def author(stage, out):
         if seed==9:
             for y in (2.58,6.76,10.94):
                 for z in (-1.88,-4.11):
-                    piece("casement",W+.077,y,z,1.23,2.45,.33,pi/2)
+                    # Recess the sash into the reveal. A projecting sill
+                    # here used to catch walkers beside the next doorway.
+                    piece("casement",W-.154,y,z,1.23,2.45,.296,pi/2)
         for s in (.15,W-.15):
-            piece(wall,s,H*.5,-depth*.5,.3,H,depth-.03)
+            # Return windows need an unobstructed view through the gable
+            # too. Fill only the masonry between the rows and columns.
+            columns=[]
+            if s==.15 and seed==3 and lx>0:
+                columns=[(-1.67,1.23,2.43,(2.38,6.46,10.31))]
+            if s!=.15 and seed==9:
+                columns=[(z,.98,1.96,(2.58,6.76,10.94)) for z in (-4.11,-1.88)]
+            edge=-depth+.015
+            for z,w,h,centers in columns:
+                piece(wall,s,H*.5,(edge+z-w*.5)*.5,.3,H,z-w*.5-edge)
+                low=0.
+                for y in centers:
+                    piece(wall,s,(low+y-h*.5)*.5,z,.3,y-h*.5-low,w)
+                    low=y+h*.5
+                piece(wall,s,(low+H)*.5,z,.3,H-low,w)
+                edge=z+w*.5
+            piece(wall,s,H*.5,(edge-.015)*.5,.3,H,-.015-edge)
             piece('stucco',s,H*.5,.04,.22,H,.11)
         if waterfront:
             # Individual stepped setbacks break the continuous cornice line.
@@ -81,7 +107,6 @@ def author(stage, out):
             level=.68+j*(H-.68)/floors
             rise=(H-.68)/floors
             piece('stucco',mid,level,-depth*.5,W-.55,.19,depth-.44,tint=13)
-            step=(W-.68)/cols
             window='casement' if j==0 or (j==floors-1 and seed%3) else style
             if waterfront and seed in (3,8,9,11) and j:
                 piece('cornice',mid,level-.058,.105,W,.232,.46)
@@ -93,6 +118,11 @@ def author(stage, out):
                 key='portal' if door else window
                 wid=min(step*.69,1.86 if door else 1.31 if key!='casement' else 1.12)
                 ht=min(rise*(.87 if door else .72),3.12 if door else 2.67)
+                if door:
+                    # Keep at least 1.90 m clear below the arched fanlight
+                    # and space for the two open leaves on narrow frontages.
+                    wid=min(step*.95,max(1.15,wid))
+                    ht=max(2.72,ht)
                 sill=level+(.1 if door else .19*(rise-ht)+.2)
                 head=sill+ht
                 # Stone frame sits proud of the reveal. Gaps between windows
@@ -107,9 +137,8 @@ def author(stage, out):
                 fill(x,(top+level+rise)*.5,gap,level+rise-top)
                 piece(key,x,sill+ht*.5,.067,wid,ht)
                 if waterfront and not door:
-                    # Darker inner recesses, with a few unshuttered openings.
-                    if (3*seed+2*j+k)%5:
-                        piece('stucco',x,sill+ht*.5,-.67,wid+.12,ht+.22,.04,tint=14 if (j+k)%3 else 13)
+                    # The outer glass now shades the room. Leave the inner
+                    # face clear so people can see the canal from inside.
                     if seed in (3,4,7,8,9) and j:
                         piece('cornice',x,sill-.045,.099,wid+.145,.166,.324)
                     if seed in (8,9,11) and j==2:
@@ -141,15 +170,19 @@ def author(stage, out):
                 piece('chimney',x,H+roofH*.94,-depth*.29,.46,1.58,.46)
         if seed%3!=1:
             for s in (-1,1):
-                piece('lantern',mid+s*min(mid-.39,1.39),2.79,.39)
+                piece('lantern',entry+s*min(W-entry-.39,1.39),2.79,.39)
         if seed in (4,7,10):
             piece('cafe',mid,3.69,.35)
+        # Even bay counts shift the doorway off centre. Anchor both the
+        # pier and the architectural details to the operable door instead.
         if seed%4!=1:
-            piece('jetty',mid,.155,1.38,min(4.1,W-.5),.976,2.57)
+            piece('jetty',entry,.155,1.38,min(4.1,W-.5),.976,2.57)
             for s in (-1,1):
-                piece('mooring',mid+s*1.45,.87,2.91,.17,3.8,.17)
+                piece('mooring',entry+s*1.45,.87,2.91,.17,3.8,.17)
+        elif lz < -30 or lx==-27:
+            piece('jetty',entry,.155,.97,2.11,.976,1.82)
         if seed%3==2:
-            for s in (-1,1): piece('column',mid+s*1.14,2.12,.42,.39,3.2,.39)
+            for s in (-1,1): piece('column',entry+s*1.14,2.12,.42,.39,3.2,.39)
     bank=[(65,442),(143,443),(190,445),(268,445),(386,455),(508,467),
           (598,483),(649,493),(812,517),(967,537),(1072,553),(1250,618)]
     details=[(15,'rose','arch',4,3),(12,'ochre','casement',4,3),
@@ -181,8 +214,7 @@ def author(stage, out):
     # Carved window surround cropped by the near edge of the view.
     for y in (4.15,7.32,10.55):
         put('stucco',-6.61,y,-13.73,1.46,3.18,.28)
-        put('stucco',-6.28,y,-13.51,.63,2.03,.073,paint=14)
-        put('arch',-6.28,y,-13.43,.86,2.51,.26)
+        put('arch',-6.28,y,-13.39,.86,2.51,.26)
         for x in (-6.69,-5.88):
             put('column',x,y,-13.39,.165,2.48,.149)
         put('cornice',-6.59,y-1.31,-13.42,1.69,.23,.425)
@@ -191,6 +223,7 @@ def author(stage, out):
     for i in range(20):
         x=-13.2+i*1.57
         z=-68.7+i*1.14
+        if i==3: x,z=x-.85,z-.62  # Clear the nearby landing.
         put('mooring',x,.535,z,.13,2.28+(i%4)*.21,.13,paint=13 if i%3 else 14)
     for x,z in [(-11,-34),(-12,-30),(-13.2,-36),(-10.4,-37),(-9.3,-36),(-11.9,-31.92),(-13.74,-34.2),(-10.76,-32),(-12.62,-33.4)]:
         put('mooring',x,.8,z,.108,3.71,.108)
@@ -223,7 +256,7 @@ def author(stage, out):
         rest('lattice',x,-6.72)
         put('awning',x,3.88,-8.76,2.95,.75,1.57)
     for i,(x,z) in enumerate([(11.07,-5.2),(14.28,-5.38),(17.28,-4.88),(17.92,1.1),(10.31,3.83)]):
-        if i in (1,3): rest('shade',x+.49,z-.58)
+        if i in (1,3): rest('shade',x+.49,z+(.17 if i==3 else -.58))
         rest('table',x,z)
         for facing in (1,-1):
             rest('chair',x+.87*facing,z+.04,yaw=-facing*1.49)
@@ -251,7 +284,9 @@ def author(stage, out):
            (10.92,2.31,-6.92,12.5,2.03,-1.23,16.4,.92),
            (11.65,2.25,2.62,8.52,3.32,1.5,13.1,.87),
            (0,8,0,0,8,-55,14.7,.42614),
-           (0,8,0,0,8,-55,17.2,.42614)]
+           (0,8,0,0,8,-55,17.2,.42614),
+           # Inside the side arch looking out through the geraniums.
+           (9.08,2.29,-10.64,7.45,2.42,-11.25,15.4,.92)]
     rows=plan+[str(len(scene))]+scene+['.85 .79 1.56']+[" ".join(map(str,v)) for v in views]
     if "--catalog" in sys.argv:
         rows.append("catalog "+str(models["plinth"][0]))

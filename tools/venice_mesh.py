@@ -25,6 +25,7 @@ class Mesh:
     def __init__(self):
         self.faces=[]
         self.cap=0.
+        self.hinges={}
         self.uvs={}
         self.normals={}
 
@@ -160,7 +161,10 @@ class Mesh:
                 smooth=self.normals.get(pt,smooth)
                 st=coords[j] if coords else (dot(rel,u),dot(rel,v))
                 if projected: st=(0.,0.)
-                packed=struct.pack("<8fI",*sub(pt,self.center),*smooth,*st,part+256*round(self.cap*100))
+                # Door assets reserve the cap byte for the leaf index. Keep
+                # the original face UVs, including both sides of the glass.
+                high=self.hinges.get(face,round(self.cap*100))
+                packed=struct.pack("<8fI",*sub(pt,self.center),*smooth,*st,part+256*high)
                 # Furniture shares identical packed vertices. Keep separate
                 # texture bases for stretched faces, except their invariant
                 # zero origin and the world-projected finishes above.

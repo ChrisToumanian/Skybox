@@ -4,7 +4,8 @@
 struct GroundPose {
     Basis floor;
     bool kneel, bench;
-    static constexpr double benchHeight=.445;
+    double benchHeight=.445;
+    bool paddling=false;
     double stepOff=0.;
     double down, curl, crouch;
     Vec shift;
@@ -19,6 +20,10 @@ struct GroundPose {
             // and hands, independent of where the standing pose started.
             floor.origin=origin+seatOffset;
             stepOff=1.-smooth(.055,.36,dot(seatOffset,normal));
+            // The floor of the canoe is shallow and narrows at the bow.
+            // Draw the ankles in and raise the knees above the keel.
+            paddling=peer.vehicleScale>0. && !peer.driving;
+            if (paddling) benchHeight=peer.vehicleSeat==1 ? .145 : .246;
         }
         // Lie down via a supported low seat, rolling onto the right
         // shoulder only once the pelvis has reached the ground.
@@ -59,7 +64,8 @@ struct GroundPose {
         Vec shaft=up*cos(pitch)+toes*(-sin(pitch));
         Vec target;
         if (bench) {
-            target=floor.at(.128*s,.092-benchHeight,.479+.038*s);
+            target=paddling ? floor.at(.081*s,.092-benchHeight,.446+.012*s)
+                            : floor.at(.128*s,.092-benchHeight,.479+.038*s);
         } else if(kneel) {
             target=raised ? floor.at(-.173,.092,.348) : floor.at(.145,.188,-.424);
         } else {
@@ -119,6 +125,7 @@ struct GroundPose {
         if (bench) {
             bend=floor.at(.234*s,.263,.029);
             hand=floor.at(.139*s,.208-.006*s,.252+.019*s);
+            if (paddling) hand=hand+floor.vertical*(.445-benchHeight)*.6;
             palm=unit(floor.vertical*(.284-.026*s)-floor.front+floor.right*(.14*s));
         } else if (kneel) {
             if(s<0.) {

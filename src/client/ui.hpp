@@ -4,6 +4,7 @@
 #include "map.hpp"
 #include "environment.hpp"
 #include "wardrobe.hpp"
+#include <utility>
 namespace skybox {
 
 enum class Page { Welcome, Connecting, Play, Paused, Settings, Build, Map, Edit, Environment };
@@ -108,6 +109,14 @@ struct UiState {
     int mapDownX = 0, mapDownY = 0;
     double targetX = 0, targetY = 0;
     bool radar = false, spawnCapable = false, sharedSpawn = false;
+    struct TravelPin {
+        std::string name;
+        Vec foot;
+    };
+    std::vector<TravelPin> travelPins;
+    // Occupied 16384 x 8192 map cells, independent of the local object list.
+    std::vector<std::pair<int,int>> settlements;
+    bool travelCapable = false;
     double homeX = .5, homeY = .5;
     void setHome(Vec point, bool shared) {
         auto n = unit(point);
@@ -137,6 +146,9 @@ struct UiState {
     bool backpackOpen = false, playerOpen = false, toolsOpen = false;
     static constexpr int actionCount = 10, toolCount = 5;
     std::array<int, actionCount> shortcuts{materialCount + 1};
+    bool inVehicle = false, drivingCar = false, passenger = false, headlights = false;
+    int vehicleActions() const { return inVehicle ? (drivingCar ? 3 : 1) : 0; }
+    int barSlots() const { return inVehicle ? vehicleActions() : actionCount; }
     bool firstPerson = false;
     bool buildMode() const { return page == Page::Build || page == Page::Edit; }
     bool scene() const { return page == Page::Play || buildMode(); }
@@ -184,7 +196,7 @@ struct UiState {
     }
     static Button materialTab(int slot) {
         if (foliage(slot)) return FoliageTab;
-        if (bench(slot) || vehicle(slot)) return FunctionalTab;
+        if (bench(slot) || vehicle(slot) || door(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }
     int buildRow(int index) const {
@@ -293,6 +305,8 @@ inline bool accepts(int id, int item) {
     return isHand(id) && item > 0;
 }
 void chooseMapSpot(UiState&, int w, int h);
+// -2 is empty map space, -1 is spawn, other results index travelPins.
+int travelPinAt(const UiState&, int w, int h, int x, int y);
 void changeTime(UiState&, int w, int h, int x);
 bool overDock(const UiState&, int w, int h, int x, int y);
 void scrollList(UiState&, int w, int h, int y);
@@ -318,6 +332,7 @@ struct Ui {
     uint64_t buildRevision = 0;
     void draw(int w, int h, const UiState& state, const Blocks& blocks);
     void loadIcon(int slot, const std::string& png);
+    HCURSOR actionCursor(int slot, bool powered, bool passenger = false, bool isDoor = false);
     void screenshot(int w, int h, const fs::path& path);
 };
 } // namespace skybox

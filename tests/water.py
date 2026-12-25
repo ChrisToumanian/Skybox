@@ -31,7 +31,10 @@ def run(stage, path):
         start = player.foot
         height = math.hypot(*start) - radius
         watcher.send("FLASH 0\nFLY")
-        assert watcher.read("FLIGHT")[2] == "1"
+        # The platform can settle while the nearby buildings stream in.
+        while (row := watcher.read())[0] != "FLIGHT":
+            assert row[:2] == ["POSE", "0"], row
+        assert row[2] == "1"
         watcher.read("POSE")
         watcher.send("MOVE 1 0 0 0 0 0 0 0")
         watcher.read("POSE")

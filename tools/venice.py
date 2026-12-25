@@ -262,16 +262,17 @@ def build(dest):
         for key,name,m in pieces():
             folder=dest.parent/'venetian-source'/key
             folder.mkdir(parents=True,exist_ok=True)
-            kind={"canoe":"canoe","tree":"planter","shade":"parasol"}.get(key,
+            kind={"canoe":"canoe","tree":"planter","shade":"parasol","portal":"door"}.get(key,
                    "decor" if key in {"chair","table","cafe","lantern","lattice","fountain","flowers","launch"} else "architecture")
             (folder/'model.owm').write_bytes(m.bake(weld=kind!="architecture"))
             (folder/'icon.png').write_bytes(pack.preview('venice.'+key, m))
             manifest=dict(format=1,id="venice."+key,name=name,kind=kind,
-                          model="model.owm",color="E2BA8A",icon="icon.png")
+                          model="model.owm",color="C8B09A" if kind=="door" else "E2BA8A",icon="icon.png")
             (folder/'asset.json').write_text(json.dumps(manifest,indent=2))
             path=dest/(name.replace(" ","-")+".skypack")
             pack.pack(folder,path)
-            bundle.writestr(zipfile.ZipInfo(path.name),path.read_bytes())
+            if kind!="door":
+                bundle.writestr(zipfile.ZipInfo(path.name),path.read_bytes())
 
 if __name__=="__main__":
     build(Path(sys.argv[1]))

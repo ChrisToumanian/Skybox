@@ -50,7 +50,7 @@ def receive(players, state, until):
                     p["delay"].append(time.perf_counter() - p["sent"][seq])
                 elif f[0] == b"ARRIVE":
                     p["arrived"] = True
-                elif f[0] not in (b"PONG",b"PRESENCE"):
+                elif f[0] not in (b"PONG",b"PRESENCE",b"REGION",b"STREAMED",b"BLOCK",b"LOAD",b"DROP"):
                     raise RuntimeError(f)
 
 
@@ -111,7 +111,8 @@ def run(source, folder):
         port = tmp.getsockname()[1]
     config = folder/"world.yaml"
     lines = config.read_text().splitlines()
-    settings = {"bind": "127.0.0.1", "port": str(port), "max_players": "16", "avatars": "true"}
+    settings = {"bind": "127.0.0.1", "port": str(port), "max_players": "16", "avatars": "true",
+                "allow_teleport": "true"}
     lines = [line for line in lines if line.partition(":")[0].strip() not in settings]
     config.write_text("\n".join(lines+[f"{k}: {v}" for k,v in settings.items()])+"\n")
     proc = subprocess.Popen([folder/"SkyboxServer.exe", "--headless"], cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -132,7 +133,7 @@ def run(source, folder):
                 stack.enter_context(s)
                 s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 players[s] = f"Walker{i:05d}".encode()
-                s.sendall(b"HELLO 12 "+players[s]+b"\n")
+                s.sendall(b"HELLO 13 "+players[s]+b"\n")
                 stream = stack.enter_context(s.makefile("rb",buffering=0))
                 size=0
                 while True:

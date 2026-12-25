@@ -15,15 +15,31 @@ SILL = .415
 BELT = 1.169
 HINGE = .88
 LATCH = -.156
+REAR_HINGE = LATCH-.081
+REAR_LATCH = -1.194
 END = 2.145
 STATIONS = (0., .47, .737, .837, .919, .964, .991, 1.)
+# Match the wheel opening exactly on both the inside and outside skins.
+DOOR_LEVELS = (SILL, *(RADIUS + ARCH*sin(pi*i/16) for i in range(1,9)),
+               .925,1.011,1.082,1.113,1.144,BELT)
 
 
-def _hinged(m, start):
-    # Positions passed to the engine are relative to the baked box centre.
-    # A negative U tag is reserved for the rotating parts of each wheel.
+def _hinged(m, start, side, rear=False):
+    # Positive U stores the hinge distance and seat, V the longitudinal
+    # pivot. X and Z are already centred on the baked bounding box.
+    seat = (2 if rear else 0) + (side<0)
+    pivot = (20.+6*seat+.978, REAR_HINGE if rear else HINGE)
     for polygon, _ in m.faces[start:]:
-        m.uvs[polygon] = ((20.978,HINGE),)*len(polygon)
+        m.uvs[polygon] = (pivot,)*len(polygon)
+
+
+def _gap(y):
+    return sqrt(max(0.,ARCH**2-max(0.,y-RADIUS)**2)) if y<RADIUS+ARCH else 0.
+
+
+def _rear_edge(y):
+    # A narrow fixed flange follows the front of the rear wheel arch.
+    return max(REAR_LATCH,-AXLE+_gap(y)+.037)
 
 
 def _mix(a,b,t):
@@ -66,24 +82,21 @@ def _end_point(sign,u,y,rise=0.):
 def _body(m):
     # Matching stations on the cutout and outside lip make a real empty
     # wheelwell. The steering wheel can turn into the shadow behind it.
-    heights = [.19,.257,.311,.367,SILL]
-    heights += [RADIUS + ARCH*sin(pi*i/16) for i in range(1,9)]
-    heights += [.925,1.011,1.082,1.113,1.144,BELT]
+    heights = (.19,.257,.311,.367,*DOOR_LEVELS)
     for s in (-1,1):
-        def gap(y):
-            return sqrt(max(0.,ARCH**2-max(0.,y-RADIUS)**2)) if y<RADIUS+ARCH else 0.
         def limits(y):
-            g = gap(y)
-            return ((-END,-AXLE-g),(-AXLE+g,LATCH),(LATCH,HINGE),
-                    (HINGE,AXLE-g),(AXLE+g,END))
+            g = _gap(y)
+            rear = _rear_edge(y)
+            return ((-END,-AXLE-g),(-AXLE+g,rear),(rear,REAR_HINGE),
+                    (REAR_HINGE,LATCH),(LATCH,HINGE),(HINGE,AXLE-g),(AXLE+g,END))
         for lo,hi in zip(heights,heights[1:]):
             mat = TYRE if hi<=.311 else ONYX
             for j,((a,b),(c,d)) in enumerate(zip(limits(lo),limits(hi))):
                 start=len(m.faces)
                 _face(m,mat,(s,0,0),_side_point(s,lo,a),_side_point(s,lo,b),
                       _side_point(s,hi,d),_side_point(s,hi,c))
-                if s>0 and j==2 and lo>=SILL:
-                    _hinged(m,start)
+                if j in (2,4) and lo>=SILL:
+                    _hinged(m,start,s,rear=j==2)
             for half in (-1,1):
                 for a,b in zip(STATIONS,STATIONS[1:]):
                     _face(m,mat,(half*a,0,s),
@@ -92,7 +105,7 @@ def _body(m):
 
         for z in (-AXLE,AXLE):
             arch = [(RADIUS, -1.,0.)]
-            arch += [(y,-gap(y)/ARCH,max(0.,y-RADIUS)/ARCH) for y in heights
+            arch += [(y,-_gap(y)/ARCH,max(0.,y-RADIUS)/ARCH) for y in heights
                      if RADIUS<y<=RADIUS+ARCH]
             arch += [(y,-a,b) for y,a,b in reversed(arch[:-1])]
             def loop(y,t,v):
@@ -281,8 +294,8 @@ def _upper(m):
         # The pinched waist opens into a full-width window, with separate
         # satin trim, quarter glass and raked pillars. Cut at the door jamb.
         def posts(t):
-            return (-END+.22*t,-2.017+.223*t,-1.345-.093*t,-1.194-.093*t,
-                    LATCH-.081,LATCH,LATCH+.066,HINGE-.47*t,.992-.501*t,1.092-.569*t)
+            return (-END+.22*t,-2.017+.223*t,-1.345-.093*t,REAR_LATCH-.093*t,
+                    REAR_HINGE,LATCH,LATCH+.066,HINGE-.47*t,.992-.501*t,1.092-.569*t)
         for a,b in ((0,.032),(.032,.944),(.944,1)):
             trims=(TYRE,GLASS,TYRE,GLASS,TYRE,TYRE,GLASS,TYRE,TYRE)
             left,right=posts(a),posts(b)
@@ -291,8 +304,8 @@ def _upper(m):
                 _face(m,CHROME if a==0 else TYRE if b==1 else mat,(s,0,0),
                       _side_window(s,a,left[i]),_side_window(s,a,left[i+1]),
                       _side_window(s,b,right[i+1]),_side_window(s,b,right[i]))
-                if s>0 and i in (5,6):
-                    _hinged(m,start)
+                if i in (3,5,6):
+                    _hinged(m,start,s,rear=i==3)
 
     for end in (-1,1):
         for s in (-1,1):
@@ -385,14 +398,13 @@ def _sides(m):
             start=len(m.faces)
             panel(z-.09,z+.117,.973,1.021,.006,TYRE)
             panel(z-.074,z+.108,.985,1.012,.012,CHROME)
-            if z>-.1 and s>0:
-                _hinged(m,start)
-        for z in (LATCH,HINGE,-1.12):
-            begin=.733 if z<-1. else SILL
-            levels=[begin,.505,.683,.83,.925,1.011,1.082,1.113,1.144,BELT]
-            ticks=[t for t in levels if t>=begin]
-            for a,b in zip(ticks,ticks[1:]):
+            _hinged(m,start,s,rear=z<REAR_HINGE)
+        for a,b in zip(DOOR_LEVELS,DOOR_LEVELS[1:]):
+            for z in (REAR_HINGE,LATCH,HINGE):
                 panel(z-.005,z+.005,a,b,.003,TYRE)
+            lo,hi=_rear_edge(a),_rear_edge(b)
+            _face(m,TYRE,(s,0,0),_side_point(s,a,lo-.005,.003),_side_point(s,a,lo+.005,.003),
+                  _side_point(s,b,hi+.005,.003),_side_point(s,b,hi-.005,.003))
         panel(.896,.982,.628,.894,.013,TYRE)
         panel(.927,.948,.648,.871,.018,CHROME)
         panel(.975,1.164,.934,.962,.008,CHROME)
@@ -400,40 +412,51 @@ def _sides(m):
         panel(-END,-1.907,1.026,1.068,.008,TAIL)
         start=len(m.faces)
         _mirror(m,s)
-        if s>0:
-            _hinged(m,start)
+        _hinged(m,start,s)
+
+
+def _door_card(m,s,rear):
+    # Close each shell around its actual outline. The bottom of a rear
+    # panel is shorter so that it clears the fixed wheel-arch moulding.
+    start=len(m.faces)
+    hinge=REAR_HINGE if rear else HINGE
+    def edge(y):
+        return _rear_edge(y) if rear else LATCH
+    x=s*.845
+    for a,b in zip(DOOR_LEVELS,DOOR_LEVELS[1:]):
+        for lo,hi,sign in ((edge(a),edge(b),-1),(hinge,hinge,1)):
+            _face(m,TYRE,(0,0,sign),(x,a,lo),_side_point(s,a,lo),
+                  _side_point(s,b,hi),(x,b,hi))
+        _face(m,TYRE,(-s,0,0),(x,a,edge(a)),(x,b,edge(b)),(x,b,hinge),(x,a,hinge))
+    for y,sign in ((SILL,-1),(BELT,1)):
+        _face(m,ONYX,(0,sign,0),(x,y,edge(y)),_side_point(s,y,edge(y)),
+              _side_point(s,y,hinge),(x,y,hinge))
+    z=-.653 if rear else .334
+    m.box((s*.839,.89,z),(.027,.351,.71 if rear else .88),SADDLE)
+    m.box((s*.806,.789,z),(.086,.076,.59 if rear else .697),ONYX)
+    m.box((s*.811,1.002,z+.194),(.038,.036,.172),CHROME)
+    _hinged(m,start,s,rear)
 
 
 def _inside(m):
-    # The door is a separate solid shell, with a leather insert on the
-    # cabin face. The fixed aperture has a sill, jambs and a shadowed floor.
-    start=len(m.faces)
-    heights=(SILL,.505,.683,.83,.925,1.011,1.082,1.113,1.144,BELT)
-    for z,sign in ((LATCH,-1),(HINGE,1)):
-        for a,b in zip(heights,heights[1:]):
-            _face(m,TYRE,(0,0,sign),(.845,a,z),_side_point(1,a,z),
-                  _side_point(1,b,z),(.845,b,z))
-    for y,sign in ((SILL,-1),(BELT,1)):
-        _face(m,ONYX,(0,sign,0),(.845,y,LATCH),_side_point(1,y,LATCH),
-              _side_point(1,y,HINGE),(.845,y,HINGE))
-    _face(m,TYRE,(-1,0,0),(.845,SILL,LATCH),(.845,BELT,LATCH),
-          (.845,BELT,HINGE),(.845,SILL,HINGE))
-    m.box((.839,.89,.334),(.027,.351,.88),SADDLE)
-    m.box((.806,.789,.332),(.086,.076,.697),ONYX)
-    m.box((.811,1.002,.565),(.038,.036,.172),CHROME)
-    _hinged(m,start)
-    m.box((0,.394,.214),(1.87,.049,1.49),TYRE)
-    m.box((.819,.791,LATCH-.049),(.211,.749,.091),TYRE)
+    # The floor, B-pillars and all seats stay in the vehicle.
+    m.box((0,.39,-.014),(1.87,.049,1.975),TYRE)
+    m.box((0,.39,-1.546),(1.39,.049,1.102),TYRE)
     m.box((0,.785,.991),(1.85,.755,.215),ONYX)
     m.box((0,1.017,.794),(1.69,.224,.292),TYRE)
     m.box((0,1.05,.644),(1.409,.028,.023),CHROME)
     m.box((0,.607,.184),(.227,.365,.986),ONYX)
     for s in (-1,1):
+        _door_card(m,s,False)
+        _door_card(m,s,True)
+        m.box((s*.819,.791,(LATCH+REAR_HINGE)*.5),(.211,.749,.077),TYRE)
+        m.beam((s*.842,BELT,LATCH-.04),(s*.745,1.72,LATCH-.04),.084,.067,TYRE)
         x=s*.421
-        m.box((x,.529,.211),(.56,.213,.536),TYRE)
-        m.box((x,.681,.199),(.571,.126,.551),SADDLE,bevel=.037)
-        m.box((x,.932,-.098),(.549,.524,.134),SADDLE,tilt=-.132,bevel=.049)
-        m.box((x,1.279,-.159),(.269,.179,.152),TYRE,bevel=.041)
+        for z in (.15,-.85):
+            m.box((x,.529,z+.061),(.56,.213,.536),TYRE)
+            m.box((x,.681,z+.049),(.571,.126,.551),SADDLE,bevel=.037)
+            m.box((x,.932,z-.248),(.549,.524,.134),SADDLE,tilt=-.132,bevel=.049)
+            m.box((x,1.279,z-.309),(.269,.179,.152),TYRE,bevel=.041)
     for i in range(14):
         def at(j,r):
             t=j*tau/14

@@ -567,9 +567,12 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     model.isolate=isolate;
     const size_t firstVertex=m.vertices.size();
     const Vec origin=chart.toLocal(peer.foot);
-    const Vec u=chart.axes.local(unit(peer.foot)), look=chart.axes.local(peer.forward);
+    const bool belted=peer.driving && peer.bench && peer.posture==1;
+    const Vec u=chart.axes.local(belted ? peer.seatUp : unit(peer.foot));
+    const Vec look=chart.axes.local(belted ? peer.seatFront : peer.forward);
     Vec x=unit(cross(look,u)), f=cross(u,x);
     bool atBench=peer.bench && peer.posture==1;
+    const bool steering=peer.driving && peer.vehicleSeat==0;
     if (atBench) {
         Vec outward=chart.axes.local(peer.seatFront);
         double turn=atan2(dot(outward,x),dot(outward,f))*smooth(0.,.66,peer.restAmount);
@@ -892,7 +895,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                     +(forward*sin(lowerAngle)-spine*cos(lowerAngle))*(.251-.036*air);
         Vec palm{};
         Basis grip{};
-        if(peer.driving) grip=steeringGrip(pose.floor,s,shoulder,elbow,wrist);
+        if(steering) grip=steeringGrip(pose.floor,s,shoulder,elbow,wrist);
         else if(pose.down>0.) pose.arms(s,shoulder,elbow,wrist,palm);
         if(swim.amount>0.) swim.arms(s,body,shoulder,elbow,wrist);
         // Reach back to the belt, then bring the lamp forward. Swing the
@@ -1017,7 +1020,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         // A naturally pronated hand. Index through little finger have
         // progressively more curl and the thumb opposes them at the palm.
         model.material=gloves ? 3 : 4;
-        if(peer.driving) {
+        if(steering) {
             drivingHand(model,grip,wrist,handTint);
             continue;
         }
@@ -1329,6 +1332,16 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     if(swim.amount>0.) swim.head(headUp,headRight,headFront,look);
     explorerHead(model,peer,body,headUp,headRight,headFront,lateral,forward,stride,weight);
     if(pose.down>0.) pose.compress(m,firstVertex);
+    if (atBench && peer.vehicleScale>0. && peer.vehicleScale!=1.) {
+        // The seat contact already includes the hull scale. Scale just
+        // this rider around it to keep grips and boots on the controls.
+        const auto resize=[&](Vec p) {
+            return pose.floor.origin+(p-pose.floor.origin)*peer.vehicleScale;
+        };
+        for (size_t i=firstVertex;i<m.vertices.size();++i)
+            m.vertices[i].pos=resize(m.vertices[i].pos);
+        if (light.power>0.) light.lens=resize(light.lens);
+    }
     return light;
 }
 HandLight traveler(Mesh& mesh, const Chart& chart, const Visitor& peer, bool lowDetail) {

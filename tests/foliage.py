@@ -18,22 +18,25 @@ def run(stage, path):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     (path / "world.yaml").write_text(f"seed: 3081991\nradius_m: 45000\nport: {port}\n"
-                                     "bind: 127.0.0.1\nmax_players: 4\nwalk_mps: 4.4\nsprint_mps: 6.4\nocean: true\n")
+                                     "bind: 127.0.0.1\nmax_players: 4\nwalk_mps: 4.4\nsprint_mps: 6.4\nocean: true\n"
+                                     "allow_teleport: true\n")
     exe = Path(__file__).resolve().parents[1] / "build/Release/PlantTests.exe"
     lines = subprocess.check_output([exe, "--clearing"], text=True).splitlines()
     hits = [line for line in lines if line.startswith("UPROOT ")]
     wanted = {line.split()[1] for line in hits[:-1]}
     assert len(wanted) >= 2
-    with host(path, port) as (a, b):
-        initial = a.blocks
+    with host(path, port, "Watcher") as (a, b):
         # A real key from the meadow cannot clear a plant from across the planet.
         a.send("GO Cove")
         a.read("ARRIVE")
         a.send(hits[0] + "\nPING")
         a.read("PONG")
         time.sleep(.55)
-        a.send("GO Meadow")
-        a.read("ARRIVE")
+        for client in (a, b):
+            client.send("GO Meadow")
+            client.read("ARRIVE")
+        initial = list(a.blocks)
+        assert initial == b.blocks
         for line in hits[:-1]:
             time.sleep(.08)
             a.send(line + "\nPING")
@@ -49,14 +52,15 @@ def run(stage, path):
         a.send(f"ACT 0 0 -.82 {spruce}")
         tree = a.read("BLOCK")
         assert int(tree[12]) == int(spruce)*2 and b.read("BLOCK") == tree
-    with host(path, port) as (a, b):
+    with host(path, port, "Watcher") as (a, b):
         assert a.cleared == b.cleared == wanted
         assert a.blocks == b.blocks and a.blocks[:-1] == initial and a.blocks[-1][1:5] == tree[1:5]
-    # A city at both save limits must still fit in the join snapshot. Use an
-    # actual object's coordinates and axes so the payload has realistic size.
+    # Exercise both limits in one dense region using the meadow tree, so
+    # both saved players must receive every object across multiple batches.
     save, = (path / "worlds").rglob("*.owb")
     original = save.read_bytes()
-    record = original.decode().splitlines()[1].split(maxsplit=1)[1]
+    record = next(row.split(maxsplit=1)[1] for row in original.decode().splitlines()
+                  if row.startswith(tree[1] + " "))
     with save.open("w") as file:
         file.write("OWB1 16384 16385\n")
         for i in range(1, 16385):
@@ -64,12 +68,14 @@ def run(stage, path):
         file.write("CLEARED 65536\n")
         for i in range(65536):
             file.write(f"{(1 << 64) - 1 - i}\n")
-    with host(path, port) as (a, b):
+    with host(path, port, "Watcher") as (a, b):
         assert len(a.blocks) == len(b.blocks) == 16384
+        assert [int(row[1]) for row in a.blocks] == list(range(1, 16385))
+        assert a.blocks == b.blocks
         assert len(a.cleared) == 65536 and a.cleared == b.cleared
         assert str((1 << 64) - 1) in a.cleared
     save.write_bytes(original)
-    print("PASS: two clients joined a full 16,384-object, 65,536-clearing snapshot")
+    print("PASS: two clients streamed a dense 16,384-object region with 65,536 clearings")
     pack = path / "assets" / "Blocks.skypack"
     edit_pack(pack, {"blocks.yaml": lambda text: text.replace("allow_remove: true", "allow_remove: false")})
     with host(path, port) as (a, b):

@@ -15,13 +15,17 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 12 " + player)
+        self.events = []
+        self.send("HELLO 13 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.tp_capable = self.world[-1] == "TP"
+        if self.tp_capable:
+            self.world.pop()
         self.flash_capable = self.world[-1] == "FLASH"
         if self.flash_capable:
             self.world.pop()
@@ -58,8 +62,47 @@ class Client:
             assert line[0] == "BLOCK", line
             self.blocks.append(line)
         self.seq = 0
+        self.drain_region()
+        self.send("PREVIEWS")
+        while (row := self.packet())[0] != "PREVIEWS_OK":
+            self.events.append(row)
+
+    def drain_region(self):
+        while True:
+            row = self.packet()
+            if row[0] == "STREAMED":
+                self.blocks.sort(key=lambda b: int(b[1]))
+                break
+            if row[0] == "LOAD":
+                self.blocks.append(["BLOCK", *row[1:]])
+            else:
+                self.events.append(row)
 
     def read(self, kind=None):
+        while True:
+            row = self.events.pop(0) if self.events else self.packet(kind)
+            if row[0] == "REGION":
+                self.blocks = []
+                row = self.packet()
+                while row[0] == "BLOCK":
+                    self.blocks.append(row)
+                    row = self.packet()
+                assert row[0] == "ARRIVE", row
+                self.foot = tuple(map(float, row[1:4]))
+                self.east = tuple(map(float, row[4:7]))
+                self.drain_region()
+            elif row[0] == "LOAD":
+                self.blocks.append(["BLOCK", *row[1:]])
+                continue
+            elif row[0] == "DROP":
+                self.blocks = [b for b in self.blocks if b[1]!=row[1]]
+                continue
+            elif row[0] == "STREAMED":
+                continue
+            assert kind is None or row[0] == kind, (kind, row)
+            return row
+
+    def packet(self, kind=None):
         line = self.stream.readline().decode().strip().split()
         while line and (line[0] == "ICON" or (line[0] in ("VISITOR","PRESENCE") and line[0] != kind)):
             if line[0] == "PRESENCE":
@@ -73,7 +116,7 @@ class Client:
                 if kind == "ICON":
                     return line
             line = self.stream.readline().decode().strip().split()
-        assert line and (kind is None or line[0] == kind), (kind, line)
+        assert line, ("Connection closed", kind)
         return line
 
     def send(self, message):
@@ -140,26 +183,26 @@ def check(source, path):
         port = s.getsockname()[1]
     yaml = path / "world.yaml"
     yaml.write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
-                    "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
+                    "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\nallow_teleport: true\n")
     pack = path / "assets" / "Blocks.skypack"
     edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")
                                                      .replace("cooldown_ms: 160", "cooldown_ms: 0"),
                      "ui.xml": lambda text: text.replace('name="Concrete"', 'name="Cast stone"')})
     with host(path, port) as (a, b):
-        assert a.world[-6:]==["FLY","0","0","0","FURNITURE","Scout"] and a.world[7:10]==["255","255","255"], a.world
+        assert a.world[-6:]==["FLY","0","0","1","FURNITURE","Scout"] and a.world[7:10]==["255","255","255"], a.world
         b.send("FLY")
         assert b.read("FLIGHT")[1:3]==["0","0"]
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
         assert a.foot != b.foot
-        # Protocol 11 has a smaller asset table and no driver seat or car models.
+        # Older clients cannot evict far objects or atomically swap neighbourhoods.
         with socket.create_connection(("127.0.0.1", port), timeout=4) as previous:
-            previous.sendall(b"HELLO 11 OlderBuilder\n")
+            previous.sendall(b"HELLO 12 OlderBuilder\n")
             assert previous.recv(1) == b""
 
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 12 {name}\n".encode())
+                duplicate.sendall(f"HELLO 13 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""
@@ -177,6 +220,11 @@ def check(source, path):
         a.read("PONG")
         print("PASS: online name uniqueness, guest labels, original session and name release")
         assert 1.7 < a.walk(True) / a.walk(False) < 2.3
+        # Spawn points are random. Test edit replication with both players
+        # in the same neighbourhood, then leave it and return after a restart.
+        for peer in a,b:
+            peer.send("GO Meadow")
+            peer.read("ARRIVE")
         a.send("ACT 0 0 1.25 0\nPING")
         a.read("PONG")  # Cannot place into the sky
         for yaw in (0, 1, -1, 2, -2, 3):
@@ -244,6 +292,18 @@ def check(source, path):
         a.send(f"EDIT {persistent[1]} {' '.join(persistent[2:8])} {' '.join(previous[8:11])} "
                f"0 0 0 0 .18 {a.aim_at(persistent)} 6")
         a.read("NOTE") # stale tilt alone refused
+        # A scale-only edit leaves the transform unchanged. Even with the
+        # correct frame a second edit based on the old size must fail.
+        scale = (f"EDIT {persistent[1]} {' '.join(persistent[2:11])} "
+                 f"0 0 0 0 0 {a.aim_at(persistent)} 6 -2 {persistent[11]} .8125 -1")
+        time.sleep(.09)
+        a.send(scale)
+        persistent = a.read("BLOCK")
+        assert persistent == b.read("BLOCK") and float(persistent[11]) == .8125
+        assert persistent[12:] == ["8", "6"]
+        time.sleep(.09)
+        a.send(scale)
+        a.read("NOTE")
         assert a.world[1]=="1" and a.triangles==1008
         # Weather, build and glow changes must remain independent of player files.
         saved = [persistent]
@@ -340,9 +400,14 @@ def check(source, path):
         assert a.read("MARK") == b.read("MARK") == ["MARK", "Jetty"]
         a.read("NOTE")
     with host(path, port) as (a, b):
-        assert a.blocks == b.blocks == saved
-        assert a.places == ["Jetty"]
+        assert a.places == ["Dunes", "Jetty"]
         assert math.dist(a.foot, tuple(map(float, arrival[1:4]))) < .001
+        assert not a.blocks
+        for peer in a,b:
+            peer.send("GO Meadow")
+            peer.read("ARRIVE")
+        assert a.blocks == b.blocks == saved
+        time.sleep(.52)
         b.send("GO Jetty")
         assert math.dist(tuple(map(float, b.read("ARRIVE")[1:7])), tuple(map(float, arrival[1:7]))) < .00001
     pack.unlink()
@@ -370,7 +435,7 @@ def check(source, path):
         yaml.write_text((source/"world.yaml").read_text().replace("bind: 0.0.0.0","bind: 127.0.0.1").replace("25565",str(port)).replace("weather: 0","weather: 1").replace("start_hour: 6.75", "start_hour: 8.35"))
         shutil.copyfile(source/"assets"/"Blocks.skypack", pack)
 
-        (path/"admins.yaml").write_text('admins: ["Ranger_8"]\n')
+        (path/"admins.yaml").write_text('admins: ["Ranger_8", "Scout", "Juniper"]\n')
         dest = Path(__file__).resolve().parents[1] / "build" / "probe"
         with host(path, port, "Juniper") as (a, b):
             # Two real visitors standing on opposite sides of the camera's

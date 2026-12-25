@@ -206,7 +206,7 @@ def read(path):
         else:
             kind = {"prop": 0, "tv": 1, "table": 2, "bench": 13, "deck": 14,
                     "rail": 15, "post": 16, "lumber": 17, "architecture": 19, "canoe": 20,
-                    "decor": 21, "planter": 22, "parasol": 23, "car": 24}[m["kind"]]
+                    "decor": 21, "planter": 22, "parasol": 23, "car": 24, "door": 25}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
         color = m.get("color", "67B3AD")
         check(re.fullmatch("[a-fA-F0-9]{6}", color), "expected RRGGBB")
@@ -250,7 +250,7 @@ def scan():
         ids = [row[0] for row in slots.values()]
         check(len(ids) == len(set(ids)) and all(reserved.get(k, v[0]) == v[0]
               and (k in reserved or v[0] >= 8) and v[0] < limit
-              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24) or v[1] in surfaces.values())
+              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25) or v[1] in surfaces.values())
               and len(v[2]) == 3 and all(.01 <= d <= (6 if v[1] >= 19 else 5 if v[1] == 18 and i == 1 else 1) for i, d in enumerate(v[2]))
               for k, v in slots.items()), "bad asset ID registry")
     files = sorted(folder.glob("*.skypack"))
@@ -276,7 +276,9 @@ def scan():
             candidates = (*range(127, 7, -1), *range(128, limit)) if obj.kind >= 3 else range(8, limit)
             slot = row[0] if row else reserved.get(obj.key, next((s for s in candidates if s not in used), -1))
             check(slot >= 6 and slot not in updated, "duplicate id or catalog full")
-            check(row is None or obj.kind == row[1], "use a new id for a different type")
+            # These two shipped static panels are now framed hinged doors.
+            upgrade = row and row[1] == 19 and obj.kind == 25 and obj.key in ("venice.portal", "desert.gate")
+            check(row is None or obj.kind == row[1] or upgrade, "use a new id for a different type")
             check(total + len(obj.data) <= 32*mib and (obj.kind != 1 or screens < 4), "asset budget exceeded")
             updated[slot] = obj
             used.add(slot)

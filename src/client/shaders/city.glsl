@@ -43,9 +43,16 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
             if(mod(cell.x+floor(seed*4.),7.)==0. && id==48) pane.x=.11;
         }
         float hole=strip(f.x,pane.x,aa.x)*strip(f.y,pane.y,aa.y);
+        // Keep the reflected sky, blinds and room lights on the street
+        // side. Only an interior ray sees through to the glazed sheet.
+        if(uv.z< -1. && dot(norm,ray)>0.) {
+            vec2 rim=pane-abs(f);
+            bool bars=abs(f.x)<.013 || abs(f.y+.042)<.011;
+            if(!bars && min(rim.x,rim.y)>.016 && uv.y>.34) discard;
+        }
         float bevel=strip(f.x,pane.x+.026,aa.x)*strip(f.y,pane.y+.026,aa.y);
         float ledge=strip(f.y+pane.y+.042,.032,aa.y)*strip(f.x,pane.x+.065,aa.x);
-        stone*=1.+fit*(.18*ledge-.45*(bevel-hole)-.14*strip(f.y-.458,.023,aa.y));
+        stone*=1.+fit*(.10*ledge-.45*(bevel-hole)-.11*strip(f.y-.458,.023,aa.y));
         if(id==51) stone*=.79+.37*smoothstep(.21,.5,abs(f.x));
         if(id!=46 && !curtain) stone*=.94+.06*smoothstep(.035,.10,mod(p.y/4.,1.));
         float reflection=.39*drift+.56*noise(vec2(cell.x*.147+seed*9.,cell.y*.062))+.11*r.x;
@@ -69,7 +76,8 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
                         *(.58+.42*inside)*(1.-.38*edge-.36*transom),close);
             float joint=strip(buildEdge(uv.xy/vec2(1.55,.73)),.011,.005+aa.y*4.);
             float streak=layer(uv.xy*vec2(3.9,.29));
-            stone*=1.+close*(.18*ledge-.13*strip(f.y+pane.y+.079,.025,aa.y)
+            float apron=strip(f.x,pane.x+.06,aa.x)*strip(f.y+pane.y+.086,.026,aa.y);
+            stone*=1.+close*(.047*ledge-.21*apron
                        +.13*(streak-.52)-(curtain||id==49?0.:.095*joint));
         }
         float occupancy=smoothstep(.95-.14*(1.-climate.y)-.3*(1.-climate.x),1.01,r.y)*smoothstep(.35,.71,r.z);
@@ -112,6 +120,12 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
             float groove=cos(uv.y*415.)*.053+cos(uv.x*143.)*.06;
             float optic=.53+.47*max(0.,-dot(normal,ray))+.28*smoothstep(.55,1.,abs(cos(uv.x*34.)));
             lamp*=.9+detail*(groove*.44+optic-.96);
+            if(mat.z>3.5){
+                // The lens still reflects light when its bulb is off.
+                bool lit=mat.z>5.5;
+                glow=lit ? lamp*(head ? 1.23 : .52) : vec3(0.);
+                return lamp*(lit ? .72 : .21)*(.78+.31*detail*optic);
+            }
             glow=lamp*((head?.69:.51)-.38*climate.y);
             return lamp*(.51+.33*detail*optic);
         }
@@ -210,13 +224,39 @@ vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float ligh
     return clear;
 }
 
+// Two low beams share a cutoff and a direction. Evaluate only on real
+// surfaces in front of the bumper, with no bright shaft or camera sprite.
+uniform int headCount;
+uniform vec3 headOrigin[4],headAxis[4],headSide[4];
+vec3 roadLight(vec3 point,vec3 n,vec3 base){
+    float light=0.;
+    for(int i=0;i<headCount;++i){
+        float size=length(headAxis[i]);
+        vec3 forward=headAxis[i]/size;
+        vec3 delta=(point-headOrigin[i])/size;
+        float z=dot(delta,forward);
+        if(z<=0. || z>43. || dot(delta,delta)>1.42*z*z+4.) continue;
+        float spacing=length(headSide[i]);
+        vec3 side=headSide[i]/spacing;
+        float slope=dot(delta,cross(forward,side))/(.38+z);
+        float cone=smoothstep(-.52,-.165,slope)*(1.-smoothstep(-.042,.006,slope));
+        float offset=abs(dot(delta,side))-spacing;
+        float x=abs(offset)/(.17+.27*z);
+        float width=.28*(1.-smoothstep(.5,1.7,x))+.72*(1.-smoothstep(.1,.83,x));
+        float falloff=smoothstep(.12,1.4,z)*(1.-smoothstep(29.,43.,z))/(1.+.0019*z*z);
+        light+=cone*width*falloff*(.56+.81*max(0.,-dot(n,normalize(delta))));
+    }
+    return vec3(1.,.918,.79)*base*light*(1.61-.94*climate.x);
+}
+
 uniform int carCount;
 uniform vec3 carBase[8],carLong[8],carSide[8];
 float carShadow(vec3 point) {
     float dark=0.;
     for(int i=0; i<carCount; ++i) {
         vec3 gap=point-carBase[i];
-        if (abs(gap.y)>.45 || dot(gap.xz,gap.xz)>14.) continue;
+        float size=carSide[i].z;
+        if (abs(gap.y)>.45*size || dot(gap.xz,gap.xz)>14.*size*size) continue;
         vec2 heading=carLong[i].xy;
         vec2 local=vec2(dot(gap.xz,heading)*carLong[i].z,dot(gap.xz,vec2(heading.y,-heading.x))*carSide[i].x);
         vec2 box=max(abs(local)-vec2(.73,.69),0.)*vec2(1.51,1.);

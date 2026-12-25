@@ -14,10 +14,14 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
         int slot,kind;
         Vec half;
         if(!(plan>>slot>>kind>>half) || slot<tv || slot>=materialCount ||
-            (kind<19 || kind>24) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
+            (kind<19 || kind>25) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
             half.x<=6 && half.y<=6 && half.z<=6)) throw std::runtime_error("Invalid canal model");
         auto& asset=assets[slot];
         asset.kind=kind;
+        // Old gallery plans omit the display name.
+        std::string label;
+        std::getline(plan,label);
+        if (!label.empty()) asset.name=label.substr(1);
         asset.half=half;
         std::ifstream file(folder/(std::to_string(slot)+".visual"),std::ios::binary);
         asset.ready=renderer->furniture.load(slot,std::string(std::istreambuf_iterator<char>(file),{}));

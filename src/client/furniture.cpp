@@ -1,4 +1,5 @@
 #include "furniture.hpp"
+#include "doors.hpp"
 #include "plants.hpp"
 #include <unordered_map>
 #include <objidl.h>
@@ -18,6 +19,7 @@ using std::min;
 namespace skybox {
 namespace {
 #include "city_lod.inl"
+#include "tower_shell.inl"
 using namespace gl;
 constexpr GLenum array2D = 0x8C1A, bgra = 0x80E1;
 
@@ -208,7 +210,7 @@ void Furniture::bind(const gl::Program& program, double seconds, int slot) const
     }
 }
 void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distantPlant, double rollDistance,
-                    double steering, double door) const {
+                    double steering, const std::array<double,4>* doors, double opening) const {
     int slot = b.finish / 2;
     if (!models[slot]) {
         // Preserve the saved object and its bounds when the pack is offline.
@@ -216,6 +218,10 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
         placeholder.finish = 0;
         placeholder.stretch = b.halfExtents() * (2 / b.size);
         addBlock(into, chart, placeholder);
+        return;
+    }
+    if (tower(slot) && hasDoor(b)) {
+        addTowerShell(into,chart,b,models[slot]->mesh);
         return;
     }
     const auto& model = distantPlant
@@ -238,6 +244,9 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
     };
     // Paint only the original enamel. Leave glazing, optics, trim and wheels intact.
     const unsigned factory=assets[slot].color;
+    const bool movingDoor=skybox::door(slot);
+    const auto frame=movingDoor ? doorway(b) : Doorway{};
+    if (movingDoor && opening<0.) opening=doorOpen(b) ? doorArc : 0.;
     const int enamel=factory==0x79AA74 ? 70 : factory==0x20232B ? 69 : factory==0xFFB01C ? 63 : 65;
     for (auto v : model.vertices) {
         // Use the local derivative of the piecewise stretch. A carved
@@ -257,16 +266,36 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
             v.pos=pivot+spin(Vec(v.pos)-pivot);
             v.normal=spin(v.normal);
         }
-        if (automobile(slot) && door && v.uv.x>20.f && v.uv.x<26.f && fabs(v.uv.y)<6.) {
-            Vec hinge{v.uv.x-20.,0.,v.uv.y};
-            auto swing=[&](Vec p) {return Vec{p.x*cos(door)-p.z*sin(door),p.y,p.z*cos(door)+p.x*sin(door)};};
-            v.pos=hinge+swing(Vec(v.pos)-hinge);
-            v.normal=swing(v.normal);
+        if (automobile(slot) && doors && v.uv.x>20.f && v.uv.x<44.f && fabs(v.uv.y)<6.) {
+            // Four disjoint hinge bands. Right-side panels swing in the
+            // opposite direction. The driver stays in the original band.
+            const int seat=int((double(v.uv.x)-20.)/6.);
+            const double sign=seat%2 ? -1. : 1.;
+            const double angle=sign*(*doors)[seat];
+            if (angle) {
+                const Vec hinge{sign*(v.uv.x-20.-6.*seat),0.,v.uv.y};
+                const double c=cos(angle),sn=sin(angle);
+                auto swing=[&](Vec p) {return Vec{p.x*c-p.z*sn,p.y,p.z*c+p.x*sn};};
+                v.pos=hinge+swing(Vec(v.pos)-hinge);
+                v.normal=swing(v.normal);
+            }
         }
         if (automobile(slot) && v.material.y==enamel && v.uv.x>=-20.f) v.paint=paints[b.paint];
         double sy=s.y;
-        v.pos = chart.toLocal(b.center + b.axes.world(resize(v,&sy)) * b.size);
+        auto point=resize(v,&sy)*b.size;
+        // The wind channel is a displacement in metres, not a UV.
+        if (foliage(slot)) v.uv.z*=float(b.size);
         Vec n{v.normal.x/s.x,v.normal.y/sy,v.normal.z/s.z};
+        // Door meshes reserve the cap byte for the left/right leaf.
+        // Stretch in the closed frame first so a rotated panel stays rigid.
+        if (movingDoor && opening>0. && v.uv.z>2.505f && v.uv.z<2.525f) {
+            const double side=v.uv.z<2.515f ? -1. : 1.;
+            const Vec hinge=frame.pivot(side);
+            const Frame swing=frame.swing(side,opening);
+            point=hinge+swing.world(point-hinge);
+            n=swing.world(n);
+        }
+        v.pos=chart.toLocal(b.center+b.axes.world(point));
         v.normal = chart.axes.local(b.axes.world(unit(n)));
         if (canoe(slot)) v.material.z=1.f;
         if (b.furniture())

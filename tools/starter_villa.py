@@ -20,6 +20,7 @@ descriptions = {
     "drape": "A pleated ivory curtain gathered with a tasseled blue tieback.",
     "rail": "Slender tension cables and a teak handrail keep the view open along a balcony.",
     "rug": "A low ivory rug with a woven diamond border and short fringed ends.",
+    "door": "A pair of glazed teak doors with louvered panels and brass levers.",
 }
 
 
@@ -399,19 +400,24 @@ def pieces():
         ("rug","Dune Rug","decor",rug),
     ]:
         yield key,name,kind,model()
+    import entrances
+    yield "door","Villa Double Door","door",entrances.model("villa.door")
 
 
 def layout(put):
+    put("door",-1.63,1.4,2.65)
     for floor, y in enumerate((1.4,4.78)):
         put("screen",-5.62,y,2.48,0,.923 if floor else 1.)
         if floor:
             put("screen",-7.09,y,2.48,0,.923)
-        put("sofa",-2.46,y,.226)
-        put("rug",-2.46,y,1.687)
-        put("coffee",-2.46,y+.03,1.74)
-        put("tray" if floor else "lantern",-2.47,y+.456,1.74,0,.81)
-        put("drape",-.762,y+(.056 if floor else .061),2.447,0,.924 if floor else 1.)
-        put("palm",-4.709,y,1.49,0,.842)
+        # Leave a straight walk through the ground-floor doors.
+        x=-2.46 if floor else -3.78
+        put("sofa",x,y,.226 if floor else -.45)
+        put("rug",x,y,1.687 if floor else .87)
+        put("coffee",x,y+.03,1.74 if floor else .87)
+        put("tray" if floor else "lantern",x-.01 if floor else x,y+.456,1.74 if floor else .87,0,.81)
+        put("drape",-.762 if floor else -3.21,y+(.056 if floor else .061),2.447 if floor else 2.4,0,.924 if floor else 1.)
+        put("palm",-4.709 if floor else -6.10,y,1.49 if floor else 1.62,0,.842)
     for j in range(4):
         put("rail",-6.94+2.04*j,4.78,3.351)
     put("board",-7.89,1.4,2.34,-.19)

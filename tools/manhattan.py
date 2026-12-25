@@ -1,6 +1,6 @@
 """Author the four city collections and the editable Manhattan study.
 
-Run with a fresh 0.8.0 build that includes the city shader. Output goes to
+Run with a fresh 0.9.0 build that includes the city shader. Output goes to
 build/manhattan. Only use --install on an unused preview installation.
 """
 from pathlib import Path
@@ -114,12 +114,38 @@ def catalogue(stage,out):
     rows=[str(len(models))]
     for slot,o in models.values():
         (out/f"{slot}.visual").write_bytes(o.data)
-        rows.append(" ".join(map(str,(slot,o.kind,*o.bounds))))
+        rows.append(" ".join(map(str,(slot,o.kind,*o.bounds,o.name))))
     return models, rows
+
+
+def face_open_approaches(rows, plots):
+    """Keep each footprint fixed. Only turn an entrance if its approach is blocked."""
+    for i, (x,z,w,d,facing) in plots.items():
+        # Street-facing normal in the city plan's XZ frame. Leave room to
+        # clear the moving leaves and stand on both sides of the threshold.
+        def clear(turn):
+            nx,nz = ((0,1),(1,0),(0,-1),(-1,0))[turn]
+            a,b = x+nx*w,z+nz*d
+            return not any(
+                j!=i and abs(a-cx)<cw+(1.45 if nx else 1.1)
+                and abs(b-cz)<cd+(1.45 if nz else 1.1)
+                for j,(cx,cz,cw,cd,_) in plots.items())
+        if clear(facing):
+            continue
+        new = next((q for q in (0,3,2,1) if clear(q)),None)
+        if new is None:
+            raise ValueError(f"Enclosed tower at {x}, {z}")
+        fields = rows[i].split()
+        fields[4] = str((0,pi*.5,pi,-pi*.5)[new])
+        # Every tower pack has a square base before stretch.
+        if (new-facing)%2:
+            fields[5],fields[7] = fields[7],fields[5]
+        rows[i] = " ".join(fields)
 
 
 def scene(models):
     rows=[]
+    plots={}
     rng=random.Random(1898)
 
     # (x, distance south, pavement elevation) specifies the base, not centre.
@@ -127,14 +153,19 @@ def scene(models):
         slot,o=models[name]
         scale=[a/(b*2) if a else size for a,b in zip((w,h,l),o.bounds)]
         assert all(.05<=a<=256 for a in scale),(name,scale)
+        if o.kind==19 and o.bounds[1]>=5:
+            facing=round(2*angle/pi)%4
+            half=(l*.5,w*.5) if facing%2 else (w*.5,l*.5)
+            plots[len(rows)]=(x,-d,*half,facing)
         rows.append(" ".join(map(str,(slot,x,y+scale[1]*o.bounds[1],-d,angle,*scale,paint))))
 
     # Ground, park, cross streets and a rooftop lookout at the north edge.
     # Keep the pavement joints below step height, including at intersections.
-    for mid in (467.5,1532.5):
-        put("walk",-130,mid,-8,1030,7.96,1065)
+    # Keep the joint at 1 km. Carry the foundation past the final shops.
+    put("walk",-130,463,-8,1030,7.96,1074)
+    put("walk",-130,1532.5,-8,1030,7.96,1065)
     put("green",-185,338,-.035,385,.18,692)
-    put("walk",9.32,342,-.035,3.64,.19,702)
+    put("walk",9.32,349,-.035,3.64,.19,688)
     put("walk",34.65,342,-.035,5.03,.19,702)
     put("walk",-95,699,-.035,550,.19,30)
     put("path",-1.75,344,.138,4,.05,679)
@@ -151,14 +182,16 @@ def scene(models):
     # A second rank by the turnaround faces the park and the skyline.
     for i,key in enumerate(("taxi","rover","jeep","sedan")):
         put(key,15.5+i*4.07,-32.+(i-1.5)**2*.71,.039,angle=.4-.32*i,paint=7 if key=="sedan" else 0)
-    put("loft",48,-8,-.04,25,24,36)
-    for side in (10.1,33.4):
-        put("walk",side,-24,-.039,1.9,.19,30)
-        put("lamp",side,-19,.151,angle=pi if side>25 else 0)
+    # Clear the sidewalk and the west approach to the first avenue shop.
+    put("loft",50,-9.1,-.04,25,24,33.8)
+    put("walk",0,-10,-.04,22.1,.19,30)
+    put("lamp",10.1,-20.35,.15)
+    put("walk",33.4,-24,-.039,1.9,.19,30)
+    put("lamp",33.4,-19,.151,angle=pi)
     # A row of shops and a planted turnaround frame the motor court.
-    put("walk",21.5,-52,-.039,130,.194,8)
+    put("walk",20.5,-56.8,-.039,138.4,.194,17.6)
     for i, style in enumerate(["loft","court","terrace","loft","court","hotel","court"]):
-        put(style,20.5+(i-3)*19.8,-60,-.04,18.95,(35,38,25,32,39,53,31)[i],11.)
+        put(style,20.5+(i-3)*19.8,-60,.155,18.95,(35,38,25,32,39,53,31)[i],11.,angle=pi)
     for i in range(10):
         put("linden" if i%3 else "elm",-14.8+i*7.95,-49.9,.14,size=1.57+.22*(i%3))
     for x in (10.3,32.9):
@@ -210,7 +243,11 @@ def scene(models):
                    for _,u,_,a,b in anchors): continue
             h=rng.uniform(31,69 if row<3 else 74)
             kind=rng.choice(("court","glass","glass","hotel","slab","court","loft"))
-            put(kind,mid,d,.155,w,h,depth,angle=rng.choice((0,0,0,pi*.5)))
+            # The original plot straddled two of the avenue towers at
+            # 1,181 m and 1,216 m. Use their next open courtyard instead.
+            move = d==1195 and 35<mid<55
+            put(kind,mid+30 if move else mid,d+50 if move else d,.155,w,h,depth,
+                angle=rng.choice((0,0,0,pi*.5)))
     # The row across the end of the park is much shorter, so the towers
     # behind it appear between rooflines rather than on a single flat plane.
     x=-288.
@@ -220,7 +257,9 @@ def scene(models):
         if x<5: w=min(w,8-x)
         h=rng.uniform(18,39)
         if -115<x<-89: h=64.
-        put(rng.choice(("court","terrace","terrace","hotel")),x+w*.5,733,.155,w,h,34)
+        # Leave the double lot on the avenue free for the corner towers.
+        center = x+w*.5+(135 if x==41 else 0)
+        put(rng.choice(("court","terrace","terrace","hotel")),center,733,.155,w,h,34)
         x+=w+rng.uniform(1.,6.)
 
     # A continuous vanishing point between cross streets at the far end.
@@ -301,6 +340,8 @@ def scene(models):
         if any(abs(south-q)<6 for q in (104,303,512,655)): continue
         put(rng.choice(("oak","elm","linden")),rng.uniform(-8,-5.7),south,.14,
             angle=rng.uniform(0,tau),size=rng.uniform(1.77,2.36))
+
+    face_open_approaches(rows, plots)
 
     def view(hour):
         return (0,eye,-6,(480-vanishing)/focal,eye+(horizon-640)/focal,-7,

@@ -40,7 +40,7 @@ def run(stage, sample, path):
     count = int(rows[0].split()[1])
     assert count >= 3000
     expected = {(row[0], row[11]) for row in map(str.split, rows[1:count+1])}
-    slots = {v[0]: v[1] for k, v in json.loads((data / "asset-ids.json").read_text()).items()
+    slots = {v[0]: 25 if k=="venice.portal" else v[1] for k, v in json.loads((data / "asset-ids.json").read_text()).items()
              if k.startswith("venice.")}
     assert len(slots) == 32
     spawn = position(save.with_suffix(".places").read_text().split())

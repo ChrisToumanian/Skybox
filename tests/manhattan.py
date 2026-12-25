@@ -15,11 +15,27 @@ from assets import fetch
 from integration import host
 
 
-def check_objects(save, blocks, catalog):
+def check_objects(save, client):
     rows = save.read_text().splitlines()
     header, count, _ = rows[0].split()
     count = int(count)
-    assert header == "OWB1" and len(blocks) == count >= 1000, (header, len(blocks), count)
+    assert header == "OWB1" and count >= 1000
+    # The avenue extends past the range for street props. While flying,
+    # visit its far end and compare the union of the two streamed views
+    # with every saved object, including the otherwise invisible cars.
+    blocks = list(client.blocks)
+    seen = {row[1] for row in blocks}
+    assert len(blocks) == len(seen) < count
+    distant = [row for row in map(str.split, rows[1:count+1]) if row[0] not in seen]
+    for row in distant:
+        assert math.dist(client.foot, tuple(map(float, row[1:4]))) > 805, row
+    x, y, z = map(float, distant[0][1:4])
+    lon = .5 + math.atan2(z, x) / math.tau
+    lat = math.acos(y / math.hypot(x, y, z)) / math.pi
+    client.send(f"TELEPORT {lon} {lat}")
+    client.read("ARRIVE")
+    blocks.extend(row for row in client.blocks if row[1] not in seen)
+    assert len(blocks) == count, (len(blocks), count)
     # Colours and stretch factors follow the list in the save, but on the wire
     # they are individual optional fields after each object's transform.
     trailers = {r[0]: r[1:] for r in map(str.split, rows[count+1:])}
@@ -36,7 +52,8 @@ def check_objects(save, blocks, catalog):
         assert math.dist(tuple(map(float, block[14:] or [1, 1, 1])),
                          tuple(map(float, scales[3*i:3*i+3]))) < 1e-6, block
         slot = int(block[12]) // 2
-        assert slot < 6 or int(catalog[slot][7]) > 0, block
+        assert slot < 6 or int(client.assets[slot][7]) > 0, block
+    return count
 
 
 def check_models(packs, slots, client):
@@ -133,7 +150,6 @@ def run(stage, sample, path):
     with host(path, port, "Visitor") as (observer, walker):
         assert observer.blocks == walker.blocks
         assert observer.assets == walker.assets and observer.icons == walker.icons
-        check_objects(save, observer.blocks, observer.assets)
         for client in (observer, walker):
             assert client.welcome[2:4] == ["3081991", "45000"] and '"Manhattan"' in client.world
             assert math.dist(client.foot, spawn) < .05, client.foot
@@ -171,8 +187,10 @@ def run(stage, sample, path):
         observer.read("PONG")
         remote = observer.read("VISITOR")
         assert remote[9] == "Visitor" and math.dist(tuple(map(float, remote[2:5])), walker.foot) < .01, remote
+        count = check_objects(save, observer)
+        time.sleep(.55)  # Shared cooldown for coordinate and named travel.
         distance = check_garage(observer, walker, city, garage, seq)
-    print(f"PASS: Manhattan, {len(observer.blocks)} objects, {len(city)} streamed city models, "
+    print(f"PASS: Manhattan, {count} objects across two views, {len(city)} streamed city models, "
           f"{height:.2f} m lookout, flight, walking, GO Garage, {distance:.2f} m drive and replicated dismount")
 
 

@@ -169,10 +169,11 @@ def _door(m,s):
     for y in (.574,.924):
         m.box((s*.865,y,.564),(.027,.058,.105),ONYX)
         _side(m,s*.88,.557,y,.038,.023,CHROME)
-    if s>0:
-        # Hinge in recentered metres. The closed shell is symmetric in X/Z.
-        for face,_ in m.faces[start:]:
-            m.uvs[face] = ((20.876,.63),)*len(face)
+    # The shell is centred on both axes. Leave the body-side hinge pins
+    # and cowl-mounted mirrors fixed when either door swings out.
+    seat = 0 if s>0 else 1
+    for face,_ in m.faces[start:]:
+        m.uvs[face] = ((20.+6*seat+.876,.63),)*len(face)
     for y in (.574,.924):
         m.box((s*.862,y,.689),(.032,.058,.123),ONYX)
         m.profile(s*.876,.63,[(y-.044,.023),(y+.044,.023)],CHROME,8,turned=True)

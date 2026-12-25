@@ -4,7 +4,7 @@ uniform vec3 rightDir,upDir,front,sun;
 uniform float scale,aspect;
 uniform sampler2D grain,cloudMap;
 out vec4 color;
-uniform float phase,coverage,baseRain,cityCover;
+uniform float phase,coverage,baseRain,cityCover,sandAir;
 uniform vec3 rainBanks[10];
 uniform int bankCount;
 uniform vec3 climate,weather;
@@ -149,6 +149,12 @@ void main(){
     vec3 day=mix(vec3(.983,.942,.883),vec3(.156,.564,.737),1.-exp(-3.12*y));
     day+=vec3(.42,.34,.2)*exp(-angle*4.);
     sky=mix(sky,day,climate.y);
+    // Suspended sand brightens the horizon. Preserve wet weather and
+    // storm banks, thinning only the fair-weather convection over dry sand.
+    float dry=sandAir*(1.-smoothstep(.01,.39,baseRain))*smoothstep(.08,.86,climate.y);
+    vec3 arid=mix(vec3(.801,.779,.781),vec3(.264,.45,.725),1.-exp(-2.91*y));
+    arid+=vec3(.45,.33,.20)*exp(-angle*3.3);
+    sky=mix(sky,arid,dry);
     // A higher veil crosses the gaps in the lower cloud, at a slower pace.
     vec2 drift=ray.xz/(y+.19)*vec2(.072,.32)+vec2(.12,.55)+phase*vec2(.00037,.00019);
     vec2 layer=textureLod(cloudMap,drift,.65).rg;
@@ -160,6 +166,7 @@ void main(){
     float silk=wisps*(.124+.27*smoothstep(.26,.79,ice))*(1.-.48*baseRain);
     sky=mix(sky,mix(vec3(1.,.71,.57),vec3(.875,.926,.998),climate.y),silk);
     vec4 cloud=cumulus(ray,y,warmth,sky);
+    cloud*=1.-.86*dry*(1.-smoothstep(.12,.61,weather.x));
     sky=sky*(1.-cloud.a)+cloud.rgb;
     float visible=1.-cloud.a*.91;
     // Aerosol and skylight opposite the setting sun above a dense skyline.

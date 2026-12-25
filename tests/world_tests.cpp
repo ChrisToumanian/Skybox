@@ -1,5 +1,7 @@
 #include "net.hpp"
 #include "environment.hpp"
+#include "doors.hpp"
+#include "scenery.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace skybox;
@@ -637,6 +639,19 @@ static void checkAutomobile(const Planet& p) {
     advance(23,turn);
     check(dot(car.axes.z,cross(f.y,facing))>.1,"steer in reverse");
 
+    // Tyre grip redirects the vehicle at parking speed. At highway speed
+    // the nose turns ahead of the velocity, with bounded lateral slip.
+    for (double initial : {5.,24.}) {
+        car=road[1];
+        driver=occupied(car);
+        driver.velocity=f.z*initial;
+        advance(30,turn);
+        const double slip=fabs(dot(driver.velocity,driver.axes.x));
+        if (initial<10.) check(slip<.6 && -dot(f.x,car.axes.z)>.4,"low-speed steering");
+        else check(slip>2. && slip<6. && -dot(f.x,car.axes.z)>.7 && driver.velocity.length()>20.,
+                   "speed-sensitive controlled slide");
+    }
+
     // The level deck and shallow curb must be traversable. The thin wall
     // and other cars should stop the vehicle even at maximum speed.
     Block curb{3,pavement+f.world({0.,.055,8.}),f,1.,0,0,{9.,.11,6.}};
@@ -675,6 +690,41 @@ static void checkAutomobile(const Planet& p) {
     land(driver,car,p,road);
     check(!car.overlaps(driver.foot) && !slope.overlaps(driver.foot) && driver.velocity.length2()==0.,
           "exit onto sloped road");
+
+    // Go over a constructed ramp with and without a hard bank in flight.
+    // Rebuild each chassis from the same pose data used in prediction.
+    const Block ramp=transformed({14,pavement+f.y*5.,f,1.,0,0,{18.,1.,18.}}, {},0.,.24);
+    for (int bank : {-1,0,1}) {
+        const Vec forward=ramp.axes.z*(dot(ramp.axes.z,f.y)>0 ? 1. : -1.);
+        car.center=ramp.center+ramp.axes.y*1.43;
+        car.axes=orient(ramp.axes.y,cross(ramp.axes.y,forward));
+        driver=occupied(car);
+        driver.velocity=forward*20.;
+        driver.carMotion=carMotionFor(driver.axes,car.axes);
+        road={deck,ramp};
+        int launches=0,longest=0,tipped=0;
+        for (int i=0;i<226;++i) {
+            Motion input=gas;
+            if (driver.carMotion.airTicks) input.strafe=bank;
+            advance(1,input);
+            const Frame pose=chassis(driver);
+            check((pose.y-car.axes.y).length()<.0001 && (pose.z-car.axes.z).length()<.0001 &&
+                  driver.velocity.length()<30.,"vehicle pose prediction");
+            launches+=driver.carMotion.airTicks==1;
+            longest=std::max(longest,driver.carMotion.airTicks);
+            if (driver.carMotion.airTicks==48) {
+                Block checkpoint=car;
+                parkVehicle(checkpoint,p,road);
+                check(boardable(p,checkpoint,road) && fabs(dot(checkpoint.center-pavement,f.y)-.93)<.002,
+                      "airborne checkpoint must return to the deck");
+            }
+            if (driver.carMotion.tipTicks && bank*dot(car.axes.x,f.y)>.97) ++tipped;
+        }
+        check(launches==1 && longest>50 && !driver.carMotion.tipTicks && !driver.carMotion.airTicks &&
+              dot(car.axes.y,f.y)>.999 && boardable(p,car,road),"ramp jump and upright recovery");
+        check(bank ? tipped>45 : driver.velocity.length()>20.,"banked rollover or clean landing");
+    }
+
     car.axes=f;
     car.center=meadow.foot+f.y*.93;
     road={car};
@@ -682,6 +732,57 @@ static void checkAutomobile(const Planet& p) {
     check(boardable(p,car,road),"cannot board on soil");
     advance(45,gas);
     check((car.center-road[0].center).length()>1.,"cannot drive on soil");
+    // Traverse the long ramp, narrow crest and slip face in both directions.
+    // The driver should keep momentum when the crest lies between axles.
+    const auto sand=destination(p,Region::Dunes);
+    const Vec wind=duneWind(sand.axes.y);
+    for (const Vec heading : {wind,wind*(-1.)}) {
+        car.axes=orient(sand.axes.y,cross(sand.axes.y,heading));
+        car.center=sand.foot+sand.axes.y*asset.half.y;
+        road={car};
+        driver=occupied(car);
+        check(boardable(p,car,road),"cannot board on sand");
+        int longest=0;
+        for (int i=0;i<480;++i) {
+            advance(1,gas);
+            longest=std::max(longest,driver.carMotion.airTicks);
+        }
+        check(longest>16,"sand crest failed to launch the vehicle");
+        check(dot(car.center-sand.foot,heading)>130. && driver.velocity.length()>22.,
+              "vehicle stalled on a sand crest");
+    }
+
+    // Use actual generated stones. Require a soft crossing at low speed
+    // and a stronger upward impulse on a large boulder at road speed.
+    bool small=false,large=false;
+    scenery::scatterCells(p,meadow.axes.y,scenery::boulderGrid,125.,scenery::boulderLayer,
+        [&](Vec n,double,double,double,scenery::Random) {
+            if (small && large) return;
+            const Vec spot=surface(p,n);
+            const double height=walkRadius(p,n)-spot.length();
+            const bool big=height>.62;
+            if (big ? large : (small || height<.20 || height>.32)) return;
+            const Vec direction=northFrame(n).z;
+            for (int sign : {-1,1})
+                if (fabs(surface(p,unit(spot+direction*(4.*sign))).length()-spot.length())>.5) return;
+            const Vec start=unit(spot+direction*6.);
+            const Vec heading=orient(start,northFrame(n).x).forward(0.);
+            car.center=start*(walkRadius(p,start)+asset.half.y);
+            car.axes=orient(start,cross(start,heading));
+            road={car};
+            driver=occupied(car);
+            driver.velocity=heading*(big ? 18. : 5.);
+            int air=0;
+            for (int j=0;j<(big ? 52 : 165);++j) {
+                advance(1,big ? gas : Motion{});
+                air=std::max(air,driver.carMotion.airTicks);
+            }
+            check(dot(car.center-road.front().center,heading)>9. && driver.velocity.length()>2.,
+                  "natural stone blocked car");
+            check(big ? air>12 : air==0,"stone response should depend on height and speed");
+            (big ? large : small)=true;
+        });
+    check(small && large,"no suitable natural boulders found for vehicle tests");
     Vec sea{};
     for (int i=0;i<100;++i) {
         sea={cos(i*.73),0.,sin(i*.73)};
@@ -702,6 +803,79 @@ static void checkAutomobile(const Planet& p) {
     assets[slot]=prior;
     std::cout << "Car steering, momentum, braking, terrain, vehicle contacts and exit passed.\n";
 }
+static void checkDoorways(const Planet& p) {
+    const auto meadow=destination(p,Region::Meadow);
+    const Frame f=orient(meadow.axes.y,meadow.axes.forward(.57));
+    const Vec base=meadow.foot+f.y*75.;
+    constexpr int slot=materialCount-1;
+    const Asset backup=assets[slot];
+    for (int type:{0,1,2}) for (double scale:{1.,1.5}) {
+        auto& asset=assets[slot];
+        asset.name=type==0?"Grand Avenue Hotel":type==1?"Chalet Door":"Water Door";
+        asset.kind=type==0?19:25;
+        asset.half=type==0?Vec{3.,5.5,3.}:type==1?Vec{.63,1.24,.16}:Vec{.9,1.58,.16};
+        Blocks scene{{1,base-f.y*.5,f,1.,0,0,{50,1,50}},
+                     {2,base+f.y*(asset.half.y*scale),f,1.,2*slot,0,{scale,scale,scale}}};
+        auto& building=scene[1];
+        auto d=doorway(building);
+        auto person=[&](double x,double z) {
+            const Vec foot=base+f.world({x,.01,z+d.z});
+            return Body{orient(unit(foot),f.x),foot};
+        };
+        Body walker=person(0.,1.85);
+        auto hit=aim(walker,0.,0.,p,scene,1.,4.);
+        check(hit.target==2 && doorHit(building,hit.point),"closed door centre not clickable");
+        check(!doorBlocked(building,walker.foot) && !doorBlocked(building,person(0.,.065).foot) &&
+              doorBlocked(building,person(-.5*d.width,.14).foot),
+              "instant open must only test the final leaf position");
+        Motion walk;
+        walk.forward=1;
+        for (int i=0;i<40;++i) move(walker,walk,p,scene);
+        check(dot(walker.foot-base,f.z)>d.z,"walked through closed door");
+        ++building.finish;
+        check(doorBlocked(building,person(0.,d.hinge()-d.z).foot),"closing on a player");
+        auto panel=aim(person(-.5*d.width,1.85),0.,0.,p,scene,1.,4.);
+        check(panel.target==2 && doorHit(building,panel.point),"swung panel not clickable");
+        walker=person(0.,1.85);
+        check(cameraRoom(p,scene,walker.eye(),f.z*(-1.),3.)>2.95,"invisible barrier in doorway");
+        for (int i=0;i<55;++i) move(walker,walk,p,scene);
+        check(dot(walker.foot-base,f.z)<d.z-1.,"open entrance blocked");
+        if (type!=0) continue;
+        check(fabs(dot(walker.foot-base,f.y)-.05)<.001,"tower floor height");
+        check(canFit({3,base+f.y*.55,f},scene,p) &&
+              !canFit({3,base+f.y*.55+f.x*d.half.x,f},scene,p),"tower has no buildable interior");
+        auto floorHit=aim(walker,0.,-.96,p,scene,.38,7.);
+        check(floorHit.canPlace && floorHit.target==2,"tower interior floor not pickable");
+        for (int i=0;i<135;++i) move(walker,walk,p,scene);
+        check(dot(walker.foot-base,f.z)>-d.z,"walked through rear wall");
+    }
+    assets[slot]=backup;
+}
+
+static void checkDunes(const Planet& p) {
+    const Body site=destination(p,Region::Dunes);
+    const auto sand=sample(p,site.axes.y);
+    check(sand.dune>.9 && sand.heat>.5 && sand.moisture<.38,"dunes landmark outside dry basin");
+    const Vec wind=duneWind(site.axes.y);
+    check(fabs(dot(wind,site.axes.y))<1.e-10,"wind is not tangent to planet");
+    int flat=0,steep=0;
+    double rise=0., run=0.;
+    for (int i=-175;i<=175;++i) {
+        const Vec spot=site.foot+wind*i;
+        if (sample(p,unit(spot)).dune<.98) continue;
+        double slope=sample(p,unit(spot+wind*.5)).height-sample(p,unit(spot-wind*.5)).height;
+        if (fabs(slope)<.04) ++flat;
+        if (slope<-.42) { ++steep; run-=slope; }
+        rise=std::max(rise,slope);
+    }
+    check(flat>12 && steep>10 && run/steep>.48 && run/steep<.76 && rise<.44,"sand ramp and slip face");
+    Planet old=p;
+    old.continents=false;
+    check(sample(old,site.axes.y).dune==0.,"dune field changed a legacy coastal planet");
+    old.ocean=false;
+    check(sample(old,site.axes.y).dune==0.,"dune field changed a legacy dry planet");
+}
+
 static void checkCanoe(const Planet& p) {
     Vec up{};
     for (int i=0;i<100;++i) {
@@ -748,6 +922,8 @@ int wmain() {
     try {
         Planet p{};
         checkCanoe(p);
+        checkDoorways(p);
+        checkDunes(p);
         checkAutomobile(p);
         checkEnvironment(p);
         checkExpedition(p);
@@ -768,7 +944,7 @@ int wmain() {
         std::cout << "Water coverage: " << 100. * sea / total << "%\n";
         check(rivers>4,"swimmable river channels");
         check(sea > total * .55 && sea < total * .65, "ocean fraction");
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < int(std::size(locations)); ++i) {
             Body site = destination(p, Region(i));
             auto s = sample(p, site.axes.y);
             std::cout << locations[i] << " h " << s.height << " heat " << s.heat << " humidity "

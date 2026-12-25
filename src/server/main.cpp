@@ -3,6 +3,10 @@
 #include "environment.hpp"
 #include "console.hpp"
 #include "journal.hpp"
+#include "stream.hpp"
+#include "seating.hpp"
+#include "doors.hpp"
+#include "inset.hpp"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -103,14 +107,9 @@ struct Peer {
     // A client requests only the visuals missing from its content cache.
     std::array<size_t, materialCount> offsets{};
     std::array<bool, materialCount> requested{};
-    void sendBlock(const Block& b) {
-        if (b.stretched())
-            net.sendLine("BLOCK", b, b.paint, b.stretch);
-        else if (b.paint)
-            net.sendLine("BLOCK", b, b.paint);
-        else
-            net.sendLine("BLOCK", b);
-    }
+    RegionStream stream;
+    int previewSlot = -1;
+    uint64_t mapRevision = 0;
     Body body;
     std::string name, label;
     bool refused = false;
@@ -123,13 +122,22 @@ struct Peer {
     bool wearCapable = false, wardrobeCapable = false;
     bool flashCapable = false, flash = false;
     bool swimCapable = false;
+    bool dunesSent = false;
     int posture = 0;
     uint32_t seatId = 0;
     uint32_t vehicleId = 0;
-    bool vehicleMoved = false;
+    int vehicleSeat = 0;
+    bool vehicleMoved = false, inCar=false;
+    Block groundedCar{}; // The last boardable pose before takeoff.
+    bool inFlight() const {
+        return inCar && (body.carMotion.airTicks || body.carMotion.tipTicks);
+    }
     Clock::time_point lastVehicleUpdate{};
-    void stand() { posture=0; seatId=vehicleId=0; }
-    bool watchesSpawn = false, admin = false, flying = false;
+    int headlights=-1;
+    Clock::time_point lastHorn{}, lastLights{};
+    std::unordered_map<uint32_t,int> seenLights;
+    void stand() { inCar=false; body.carMotion={}; posture=0; seatId=vehicleId=0; vehicleSeat=0; headlights=-1; }
+    bool watchesSpawn = false, watchesTeleport = false, admin = false, flying = false;
     double credit = 15;
     bool ready = false, checkFloor = true, pushed = false;
     double idle = 0;
@@ -140,6 +148,42 @@ struct WorldState {
     Planet planet;
     Forecasts fronts;
     Blocks blocks;
+    RegionIndex regions;
+    uint64_t revision = 1;
+    uint64_t mapped = 0;
+    std::string overview;
+    // Only when the map is opened, report one grey pixel per built-up
+    // area. No remote object IDs, shapes, materials or transforms.
+    const std::string& survey() {
+        if (mapped==revision) return overview;
+        using Tile = std::array<int,3>;
+        std::map<Tile,std::pair<unsigned,Vec>> counts;
+        for (const auto& b : blocks) if (!b.prop()) {
+            const Vec c=b.center/64.;
+            auto& tile=counts[{int(floor(c.x)),int(floor(c.y)),int(floor(c.z))}];
+            ++tile.first;
+            tile.second=tile.second+b.center;
+        }
+        std::unordered_set<unsigned> cells;
+        for (const auto& row : counts) {
+            if (row.second.first<4) continue;
+            const Vec n=unit(row.second.second);
+            const double x=.5+atan2(n.z,n.x)/(24*solarRad);
+            const double y=acos(std::clamp(n.y,-1.,1.))/(12*solarRad);
+            cells.insert((unsigned(x*16384)&16383) + 16384*std::min(8191u,unsigned(y*8192)));
+        }
+        overview="SURVEY\n";
+        size_t batch=0;
+        for (unsigned cell : cells) {
+            if (!batch) overview+="TOWN";
+            overview+=" "+std::to_string(cell);
+            if (++batch==96) { overview+='\n'; batch=0; }
+        }
+        if (batch) overview+='\n';
+        overview+="SURVEY_END\n";
+        mapped=revision;
+        return overview;
+    }
     Save save;
     Journal journal;
     uint32_t nextObject = 1;
@@ -148,9 +192,14 @@ struct WorldState {
     void load(const AssetHost& cfg) {
         save.read(blocks, nextObject);
         journal.load(planet);
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < int(std::size(locations)); ++i) {
+            // Preserve older maps and any existing user bookmark named Dunes.
+            if (Region(i) == Region::Dunes && (!planet.ocean || !planet.continents || journal.landmarks.count(locations[i])))
+                continue;
             atlas[locations[i]] = destination(planet, Region(i));
+        }
         starterPier(cfg);
+        regions.rebuild(blocks);
     }
     bool blocked(Vec at) const {
         for (auto& o : blocks)
@@ -253,24 +302,100 @@ class Server {
         }
         arrive(p, site, name);
     }
+    void publicTravel(Peer& p, std::string name) {
+        // This route only resolves admin-defined destinations. The separate
+        // map-coordinate command still requires the teleport privilege.
+        if (name.empty())
+            return p.net.sendLine("NOTE","Enter a valid destination name.");
+        Body site;
+        if (_stricmp(name.c_str(),"Spawn")==0) {
+            if (!world.journal.spawnPoint)
+                return p.net.sendLine("NOTE","Spawn has not been set.");
+            site=*world.journal.spawnPoint;
+            name="Spawn";
+        } else {
+            auto i=world.journal.teleports.find(name);
+            if (i==world.journal.teleports.end())
+                return p.net.sendLine("NOTE","Unknown destination.");
+            site=i->second;
+            name=i->first;
+        }
+        if (Clock::now() - p.lastTravel < std::chrono::milliseconds(500))
+            return p.net.sendLine("NOTE","Please wait a moment before traveling again.");
+        if (world.blocked(site.foot))
+            return p.net.sendLine("NOTE","The arrival point is occupied.");
+        p.lastTravel = Clock::now();
+        arrive(p,site,name);
+    }
     bool vehiclesDirty = false;
+    bool recoverVehicle(Block& car,const Block& grounded,const Blocks& poses) const {
+        if (parkVehicle(car,world.planet,poses)) return true;
+        if (!grounded.id || grounded.id!=car.id || grounded.finish!=car.finish) return false;
+        Block backup=grounded;
+        // Another driver may have parked at the lip since takeoff.
+        if (!boardable(world.planet,backup,poses) && !parkVehicle(backup,world.planet,poses))
+            return false;
+        car=backup;
+        return true;
+    }
+    bool recoverVehicle(Block& car,const Peer& peer,const Blocks& poses) const {
+        return recoverVehicle(car,peer.groundedCar,poses);
+    }
+    // Extremely rare: another vehicle is covering the only valid landing
+    // on an isolated platform when the driver disconnects. Keep the backup
+    // until the platform clears, even after removing the driver's Peer.
+    std::unordered_map<uint32_t,Block> pendingParking;
+    // A crash or server restart must not leave a car suspended above
+    // a crest. Project only unsettled cars in the copy being serialized.
+    bool writePlacements(const Blocks& poses,uint32_t next) {
+        Blocks parked;
+        for (const auto& [id,backup] : pendingParking) {
+            if (parked.empty()) parked=poses;
+            auto* car=hull(parked,id);
+            if (car && !boardable(world.planet,*car,parked) && !recoverVehicle(*car,backup,parked))
+                return false;
+        }
+        for (const auto& driver : players) {
+            if (!driver.inFlight() || driver.vehicleSeat) continue;
+            if (parked.empty()) parked=poses;
+            if (auto* car=hull(parked,driver.vehicleId))
+                if (!recoverVehicle(*car,driver,parked)) return false;
+        }
+        return world.save.write(parked.empty() ? poses : parked,next);
+    }
     bool saveVehicles() {
-        if (vehiclesDirty && !world.save.write(world.blocks,world.nextObject)) {
+        for (auto it=pendingParking.begin();it!=pendingParking.end();) {
+            auto* car=hull(world.blocks,it->first);
+            if (car && !boardable(world.planet,*car,world.blocks)) {
+                if (!recoverVehicle(*car,it->second,world.blocks)) {++it; continue;}
+                world.regions.update(*car);
+                for (auto& rider:players) if (rider.vehicleId==car->id) {
+                    rider.body={orient(unit(car->center),cross(car->axes.z,unit(car->center))),car->center};
+                    rider.body.carMotion=carMotionFor(rider.body.axes,car->axes);
+                    rider.pushed=true;
+                }
+                for (auto& other:players) if (other.ready)
+                    other.stream.change(other.net,other.body.foot,*car,true);
+                vehiclesDirty=true;
+            }
+            it=pendingParking.erase(it);
+        }
+        if (vehiclesDirty && !writePlacements(world.blocks,world.nextObject)) {
             console.log("Vehicle checkpoint failed. Will retry.");
             return false;
         }
         vehiclesDirty=false;
         return true;
     }
-    bool occupiedVehicle(uint32_t id) const {
+    bool occupiedVehicle(uint32_t id,int seat=-1) const {
         return id && std::any_of(players.begin(),players.end(),
-            [&](const Peer& peer){return peer.vehicleId==id;});
+            [&](const Peer& peer){return peer.vehicleId==id && (seat<0 || seat==peer.vehicleSeat);});
     }
     bool supportsDrivers(const Blocks& changed) {
         // A bridge can be edited while occupied, provided the wheels can
         // still settle. Never strand a driver over a deleted stretch of road.
         for (const auto& peer : players) {
-            if (!peer.vehicleId) continue;
+            if (!peer.vehicleId || peer.inFlight()) continue;
             auto* car = hull(world.blocks, peer.vehicleId);
             if (car && automobile(car->finish/2) && !boardable(world.planet, *car, changed))
                 return false;
@@ -278,23 +403,51 @@ class Server {
         return true;
     }
     void sendVehicle(Peer& p, bool final = false) {
-        if (!p.vehicleId || (!p.vehicleMoved && !final)) return;
+        if (!p.vehicleId || p.vehicleSeat || (!p.vehicleMoved && !final)) return;
         if (auto* mount=hull(world.blocks,p.vehicleId)) {
             // The driver uses POSE during motion, but also needs the last
             // exact transform before dismounting or teleporting elsewhere.
-            if (final) p.sendBlock(*mount);
+            if (final && p.inFlight()) {
+                if (!recoverVehicle(*mount,p,world.blocks)) {
+                    pendingParking[mount->id]=p.groundedCar;
+                    vehiclesDirty=true;
+                    return;
+                }
+                p.body={orient(unit(mount->center),cross(mount->axes.z,unit(mount->center))),mount->center};
+                p.body.carMotion=carMotionFor(p.body.axes,mount->axes);
+                p.vehicleMoved=vehiclesDirty=true;
+            }
+            world.regions.update(*mount);
+            if (final) {
+                p.stream.change(p.net,p.body.foot,*mount);
+                for (auto& rider:players)
+                    if (rider.vehicleId==p.vehicleId && rider.vehicleSeat) {
+                        rider.body=p.body;
+                        rider.body.velocity={};
+                        rider.pushed=true;
+                    }
+            }
             if (p.vehicleMoved)
                 for (auto& other:players)
-                    if (other.ready && &other!=&p) other.sendBlock(*mount);
+                    if (other.ready && &other!=&p)
+                        other.stream.change(other.net,other.body.foot,*mount,true);
         }
         p.vehicleMoved=false;
         p.lastVehicleUpdate=Clock::now();
     }
     Body dismountedPosition(const Peer& p) {
         Body result=p.body;
-        if (p.vehicleId)
-            if (auto* mount=hull(world.blocks,p.vehicleId))
-                land(result,*mount,world.planet,world.blocks);
+        if (!p.vehicleId) return result;
+        if (auto* mount=hull(world.blocks,p.vehicleId)) {
+            Block atRest=*mount;
+            if (p.inFlight() && !recoverVehicle(atRest,p,world.blocks)) {
+                const Vec up=unit(atRest.center);
+                result={orient(up,result.axes.x),up*std::max(world.planet.radius,walkRadius(world.planet,up))};
+                return result;
+            }
+            land(result,atRest,world.planet,world.blocks,p.vehicleSeat);
+            result.carMotion={};
+        }
         return result;
     }
     void leaveVehicle(Peer& p) {
@@ -316,6 +469,9 @@ class Server {
         p.yaw = p.pitch = p.stride = 0;
         world.journal.remember(p.name, p.body);
         world.journal.flush();
+        p.seenLights.clear();
+        p.net.sendLine("REGION");
+        p.stream.refresh(world.regions,p.net,site.foot,true);
         p.net.sendLine("ARRIVE", site.foot, site.axes.x, name);
     }
     std::unordered_set<std::string> admins;
@@ -343,7 +499,7 @@ class Server {
             if (icon==thumbnails[slot]) continue;
             thumbnails[slot]=std::move(icon);
             for (auto& peer : players)
-                if (peer.ready) sendIcon(peer,slot);
+                if (peer.ready && peer.previewSlot>slot) sendIcon(peer,slot);
         }
         auto tris = std::move(lastTriangles);
         lastTriangles = cfg.triangles;
@@ -363,7 +519,7 @@ class Server {
             int slot;
             Asset a;
             if (!(fields >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-                slot < tv || slot >= materialCount || a.kind<0 || a.kind>24)
+                slot < tv || slot >= materialCount || a.kind<0 || a.kind>25)
                 throw std::runtime_error("Invalid object catalog");
             if (catalog[slot] == row)
                 continue;
@@ -372,6 +528,7 @@ class Server {
             if (payloads[slot].size() != a.bytes)
                 throw std::runtime_error("Missing object data");
             a.ready = a.bytes > 0;
+            a.city = RegionIndex::cityModel(a.kind,payloads[slot]);
             if (vehicle(slot))
                 for (auto& peer:players)
                     if (peer.vehicleId) {
@@ -387,16 +544,22 @@ class Server {
                     p.net.sendLine("ASSET", row);
             }
         }
+        // Pack changes can alter bounds, classification or visibility range.
+        ++world.revision;
+        world.regions.rebuild(world.blocks);
+        for (auto& p : players) if (p.ready)
+            p.stream.refresh(world.regions,p.net,p.body.foot);
     }
     void sendVisuals(Peer& p) {
         // Bound the queue for slow connections. Control messages and positions
         // can be interleaved between these length-prefixed binary fragments.
         // Fill a single bounded batch, so each tiny foliage recipe doesn't
         // consume an entire server tick. Leave queued control traffic first.
-        constexpr size_t budget=64*1024, header=48;
+        constexpr size_t budget=32*1024+64, header=48;
         if (!p.ready || p.net.out.size()>=budget) return;
-        for (int slot=tv; slot<materialCount && p.net.out.size()+header<budget; ++slot) {
-            if (!p.requested[slot]) continue;
+        for (int i=0; i<2*(materialCount-tv) && p.net.out.size()+header<budget; ++i) {
+            const int slot=tv+i%(materialCount-tv);
+            if (!p.requested[slot] || p.stream.local[slot]!=(i<materialCount-tv)) continue;
             size_t& pos=p.offsets[slot];
             const auto& bytes=payloads[slot];
             while (pos<bytes.size() && p.net.out.size()+header<budget) {
@@ -407,9 +570,27 @@ class Server {
                 pos+=length;
             }
         }
+        // Inventory artwork is optional. Avoid queuing a catalogue-sized
+        // burst ahead of player movement and local geometry on a slow link.
+        if (p.previewSlot<0 || p.previewSlot>=materialCount) return;
+        while (p.previewSlot<materialCount) {
+            int slot=p.previewSlot;
+            if (!thumbnails[slot].empty()) {
+                if (p.net.out.size()+header+thumbnails[slot].size()>budget) break;
+                sendIcon(p,slot);
+            }
+            ++p.previewSlot;
+        }
+        if (p.previewSlot==materialCount) p.net.sendLine("PREVIEWS_OK");
     }
     bool canFly(const Peer& p) const { return p.admin || cfg.allowFlight; }
     bool canTeleport(const Peer& p) const { return p.admin || cfg.allowTeleport; }
+    void announceDunes(Peer& p) {
+        if (!p.dunesSent && canTeleport(p) && world.atlas.count("Dunes")) {
+            p.net.sendLine("MARK", "Dunes");
+            p.dunesSent = true;
+        }
+    }
     void permissions(Peer& p) {
         p.net.sendLine("FLIGHT", p.admin, p.flying, canFly(p), canTeleport(p));
     }
@@ -434,6 +615,7 @@ class Server {
                 peer.checkFloor = true;
             }
             permissions(peer);
+            announceDunes(peer);
         }
     }
     void presence(const Peer& p, bool joined) {
@@ -452,9 +634,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH");
-        for (int slot=0; slot<materialCount; ++slot)
-            if (!thumbnails[slot].empty()) sendIcon(p,slot);
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -485,13 +665,37 @@ class Server {
         if (wall.valid && (wall.point-eye).length()+.035<distance) return;
         if (!wildPlant(world.planet,{p.body.axes,p.body.foot},eye,point,{},0.,cleared,id).id) return;
         cleared.insert(id);
-        if (!world.save.write(world.blocks,world.nextObject)) {
+        if (!writePlacements(world.blocks,world.nextObject)) {
             cleared.erase(id);
             p.net.sendLine("ERROR","World save failed");
             return;
         }
         for (auto& other : players)
             if (other.ready) other.net.sendLine("UPROOT",id,point);
+    }
+    // Only the struck panel or its frame can toggle. Recast the same ray
+    // the client used, so a request through a wall or on a distant floor
+    // of a skyscraper can't operate its entrance.
+    void operateDoor(Peer& p, uint32_t id, double yaw, double pitch, bool wantOpen) {
+        if (p.vehicleId || p.posture || !p.stream.contains(id) ||
+            p.last-p.action<std::chrono::milliseconds(180)) return;
+        p.action=p.last;
+        auto it=std::find_if(world.blocks.begin(),world.blocks.end(),[id](const Block& b){return b.id==id;});
+        if (it==world.blocks.end() || !hasDoor(*it) || !assets[it->finish/2].ready || doorOpen(*it)==wantOpen) return;
+        auto hit=aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,3.5);
+        if (hit.target!=id || !doorHit(*it,hit.point)) return;
+        for (const auto& player:players)
+            if (player.ready && !player.sync && doorBlocked(*it,player.body.foot)) return;
+        it->finish^=1;
+        if (!writePlacements(world.blocks,world.nextObject)) {
+            it->finish^=1;
+            p.net.sendLine("ERROR","World save failed");
+            return;
+        }
+        ++world.revision;
+        world.regions.update(*it);
+        for (auto& peer:players)
+            if (peer.ready) peer.stream.change(peer.net,peer.body.foot,*it);
     }
     void act(Peer& p, int key, double yaw, double pitch, int material, unsigned paint, bool join, uint32_t powerTarget = 0) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
@@ -521,12 +725,24 @@ class Server {
         Blocks updated = world.blocks;
         uint32_t next = world.nextObject;
         Block change{};
-        if (cmd == "place" && h.canPlace && world.blocks.size() < 16384 && next < UINT32_MAX) {
+        Blocks surround;
+        if (cmd == "place" && h.inset) {
+            auto wall=std::find_if(updated.begin(),updated.end(),[&](const auto& piece){return piece.id==h.target;});
+            if (wall==updated.end() || !wallOpening(*wall,h,&surround) ||
+                updated.size()+surround.size()>16384 || next>=UINT32_MAX-surround.size()) return;
+            updated.erase(wall);
+            for (size_t i=0;i<surround.size();++i) {
+                surround[i].id=i==0 ? h.target : next++;
+                updated.push_back(surround[i]);
+            }
+        }
+        if (cmd == "place" && h.canPlace && updated.size() < 16384 && next < UINT32_MAX) {
             change = h.preview;
             change.finish = material * 2;
             change.paint = paint;
             change.id = next++;
             updated.push_back(change);
+            if (h.inset && !supportsDrivers(updated)) return;
         } else if (h.target && (cmd == "remove" || cmd == "finish")) {
             auto it =
                 std::find_if(updated.begin(), updated.end(), [&](auto& b) { return b.id == h.target; });
@@ -536,6 +752,7 @@ class Server {
                 updated.erase(it);
                 if (building(material) && !supportsDrivers(updated)) return;
             } else {
+                if (hasDoor(*it)) return;
                 if (it->finish / 2 == 2) {
                     it->finish = 4;
                     it->paint = woodPaint((woodIndex(it->paint) + 1) % woodCount);
@@ -546,24 +763,37 @@ class Server {
         } else
             return;
         // Commit to disk before advertising any mutation.
-        if (!world.save.write(updated, next)) {
+        if (!writePlacements(updated, next)) {
             console.log("Save failed. No blocks changed.");
             p.net.sendLine("ERROR", "World save failed");
             return;
         }
         world.blocks.swap(updated);
         world.nextObject = next;
+        ++world.revision;
+        if (h.inset) {
+            if (surround.empty()) world.regions.erase(h.target);
+            for (const auto& part:surround) world.regions.update(part);
+        }
+        if (cmd=="remove") world.regions.erase(h.target);
+        else world.regions.update(change);
         for (auto& other : players)
             if (other.ready) {
                 if (cmd == "remove") {
                     other.checkFloor = true;
-                    other.net.sendLine("DELETE", h.target);
-                } else
-                    other.sendBlock(change);
+                    other.stream.remove(other.net,h.target);
+                } else {
+                    if (h.inset) {
+                        if (surround.empty()) other.stream.remove(other.net,h.target);
+                        for (const auto& part:surround) other.stream.change(other.net,other.body.foot,part);
+                        other.checkFloor=true;
+                    }
+                    other.stream.change(other.net,other.body.foot,change);
+                }
             }
     }
     bool edit(Peer& p, uint32_t id, Vec origin, Vec east, Vec up, Vec delta, double angle, double tilt,
-              double yaw, double pitch, unsigned paint, int glow, Vec before, Vec after) {
+              double yaw, double pitch, unsigned paint, int glow, Vec before, Vec after, double oldSize, double newSize) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return false;
         p.action = Clock::now();
@@ -579,6 +809,10 @@ class Server {
         if (before.x>0.) {
             if ((it->stretch-before).length2()>1.e-10 || it->prop()) return false;
             change.stretch=after;
+        }
+        if (oldSize>0.) {
+            if (!it->prop() || fabs(it->size-oldSize)>1.e-7) return false;
+            change.size=newSize;
         }
         if (paint >= basicPaints && it->finish / 2 != 2)
             return false;
@@ -603,13 +837,15 @@ class Server {
         Blocks updated = world.blocks;
         updated[it - world.blocks.begin()] = change;
         if (building(change.finish/2) && !supportsDrivers(updated)) return false;
-        if (!world.save.write(updated, world.nextObject))
+        if (!writePlacements(updated, world.nextObject))
             return false;
         world.blocks.swap(updated);
+        ++world.revision;
+        world.regions.update(change);
         for (auto& other : players)
             if (other.ready) {
                 other.checkFloor = true;
-                other.sendBlock(change);
+                other.stream.change(other.net,other.body.foot,change);
             }
         return true;
     }
@@ -636,10 +872,11 @@ class Server {
     }
     void snapshot(Peer& p) {
         if (!world.fronts.empty()) sendEnvironment(p);
+        p.dunesSent = false;
+        announceDunes(p);
         for (const auto& entry : world.journal.landmarks)
             p.net.sendLine("MARK", entry.first);
-        for (const auto& b : world.blocks)
-            p.sendBlock(b);
+        p.stream.refresh(world.regions,p.net,p.body.foot,true);
         // 48 decimal uint64s plus the prefix fit a 1024-byte protocol line.
         // Batch the initial snapshot only. Live edits arrive one at a time.
         unsigned batch = 0;
@@ -685,6 +922,7 @@ class Server {
             if (!saved)
                 return fail("Check world.yaml for changes or write errors.");
             world = std::move(candidate);
+            pendingParking.clear();
             cfg.planet.seed = next;
             ++transition;
             if (!transition)
@@ -694,6 +932,9 @@ class Server {
                     continue;
                 peer.sync = transition;
                 peer.watchesSpawn = false;
+                peer.watchesTeleport = false;
+                peer.mapRevision = 0;
+                peer.seenLights.clear();
                 peer.body = arrivals.at(peer.id);
                 peer.stand();
                 peer.vehicleMoved=false;
@@ -713,22 +954,44 @@ class Server {
         }
     }
     void administer(Peer& p, std::istringstream& input, const std::string& command) {
+        const bool pin = command=="SETTP";
+        const char* failure = pin ? "NOTE" : "WORLD_ERROR";
         if (Clock::now() - p.management < std::chrono::milliseconds(250)) {
-            p.net.sendLine("WORLD_ERROR", "Wait a moment before applying more changes.");
+            p.net.sendLine(failure, "Wait a moment before applying more changes.");
             return;
         }
         p.management = Clock::now();
         if (p.admin)
             refreshAdmins();
         if (!p.admin) {
-            p.net.sendLine("WORLD_ERROR", "Administrator access required.");
+            p.net.sendLine(failure, "Administrator access required.");
             return;
         }
         std::string extra;
-        if (command == "SETSPAWN") {
+        if (command == "SETSPAWN" || pin) {
             Body site=dismountedPosition(p);
             site.axes=orient(site.axes.y,site.axes.world({cos(p.yaw),0,sin(p.yaw)}));
             site.velocity={};
+            if (pin) {
+                std::string name;
+                std::getline(input,name);
+                name=travelName(name);
+                if (name.empty())
+                    return p.net.sendLine("NOTE","Enter a valid destination name.");
+                if (_stricmp(name.c_str(),"Spawn")==0)
+                    return p.net.sendLine("NOTE","Use /setspawn to change Spawn.");
+                auto& pins=world.journal.teleports;
+                if (pins.size()>=maxTravelPins && !pins.count(name))
+                    return p.net.sendLine("NOTE","The world has reached its teleport limit.");
+                if (world.blocked(site.foot))
+                    return p.net.sendLine("NOTE","Choose an unobstructed destination.");
+                if (!world.journal.setTeleport(name,site))
+                    return p.net.sendLine("NOTE","Could not save the destination.");
+                for (auto& peer : players)
+                    if (peer.ready && peer.watchesTeleport)
+                        peer.net.sendLine("TPPIN",site.foot,name);
+                return p.net.sendLine("NOTE","Saved teleport",name);
+            }
             if (input >> extra || world.blocked(site.foot))
                 return p.net.sendLine("WORLD_ERROR","Choose an unobstructed spawn.");
             if (!world.journal.setSpawn(site))
@@ -774,6 +1037,56 @@ class Server {
         console.log(p.label + " set time to " + std::to_string(int(hour)) +
                     (int(hour*60)%60 < 10 ? ":0" : ":") + std::to_string(int(hour*60)%60) +
                     (paused ? " (frozen)" : " (running)") + ", local weather " + std::to_string(weatherChoice(planet,world.fronts,p.body.foot,elapsed)) + ".");
+    }
+    void vehicleTick(Peer& p,Block* mount,const Motion& m) {
+        if (!mount) { leaveVehicle(p); return; }
+        if (p.vehicleSeat) return;
+        const auto prior=*mount;
+        const Body driver=p.body;
+        drive(p.body,*mount,m,world.planet,world.blocks);
+        if (p.inFlight() && !driver.carMotion.airTicks && !driver.carMotion.tipTicks &&
+            boardable(world.planet,prior,world.blocks))
+            p.groundedCar=prior;
+        if (p.inCar && p.body.carMotion.airTicks==CarMotion::unsettled &&
+            recoverVehicle(*mount,p,world.blocks)) {
+            p.body={orient(unit(mount->center),cross(mount->axes.z,unit(mount->center))),mount->center};
+            p.body.carMotion=carMotionFor(p.body.axes,mount->axes);
+        }
+        // A pedestrian can stop a car without being damaged or
+        // shoved through a wall. Allow an existing overlap to clear.
+        if (world.planet.avatars && automobile(mount->finish/2)) {
+            for (auto& other : players) {
+                if (!other.ready || other.sync || other.flying || other.vehicleId ||
+                    !mount->overlaps(other.body.foot)) continue;
+                if (driver.carMotion.airTicks || driver.carMotion.tipTicks) {
+                    // Never rewind gravity or hold the car forever above
+                    // a walker. Once it settles, use the same wall-aware
+                    // clearance as a passenger stepping out beside it.
+                    if (!p.inFlight()) {
+                        const int side=dot(other.body.foot-mount->center,mount->axes.x)<0. ? 1 : 0;
+                        land(other.body,*mount,world.planet,world.blocks,side);
+                        other.pushed=other.checkFloor=true;
+                    }
+                    continue;
+                }
+                if (prior.overlaps(other.body.foot)) continue;
+                *mount=prior;
+                p.body=driver;
+                p.body.velocity={};
+                break;
+            }
+        }
+        if ((prior.center-mount->center).length2()>1.e-14 ||
+            (prior.axes.x-mount->axes.x).length2()>1.e-14 ||
+            (prior.axes.y-mount->axes.y).length2()>1.e-14)
+            p.vehicleMoved=vehiclesDirty=true;
+        for (auto& rider:players)
+            if (rider.vehicleId==p.vehicleId && rider.vehicleSeat) {
+                rider.body=p.body;
+                rider.groundedCar=p.groundedCar;
+                rider.pushed=true;
+            }
+        p.yaw=p.pitch=0.;
     }
     bool message(Peer& p, const std::string& line, bool& moved) {
         std::istringstream s(line);
@@ -836,18 +1149,26 @@ class Server {
                     other.net.sendLine("CHAT", p.label, text);
             return true;
         }
-        if (kind == "ENV" || kind == "REGENERATE" || kind == "SETSPAWN") {
+        if (kind == "ENV" || kind == "REGENERATE" || kind == "SETSPAWN" || kind == "SETTP") {
             administer(p, s, kind);
             if (p.sync) moved = false;
+            return true;
+        }
+        if (kind == "TP") {
+            std::string name;
+            std::getline(s,name);
+            publicTravel(p,travelName(name));
+            return true;
+        }
+        // Legacy landmarks and map coordinates share the same privilege.
+        // Public TP only resolves destinations selected by an administrator.
+        if ((kind == "TELEPORT" || kind == "GO" || kind == "SAVE") && !canTeleport(p)) {
+            p.net.sendLine("NOTE", "Teleportation is disabled.");
             return true;
         }
         if (kind == "TELEPORT") {
             double x, y;
             std::string extra;
-            if (!canTeleport(p)) {
-                p.net.sendLine("NOTE", "Teleportation is disabled.");
-                return true;
-            }
             if (!(s >> x >> y) || s >> extra || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
                 p.net.sendLine("NOTE", "Invalid map position.");
                 return true;
@@ -891,6 +1212,14 @@ class Server {
             p.watchesSpawn = true;
             return true;
         }
+        if (kind == "WATCHTP") {
+            if (!p.watchesTeleport) {
+                for (const auto& [name,site] : world.journal.teleports)
+                    p.net.sendLine("TPPIN",site.foot,name);
+                p.watchesTeleport = true;
+            }
+            return true;
+        }
         if (kind == "WEAR") {
             int outfit, colors = 0;
             if (!(s >> outfit) || outfit < 0 || outfit > outfitMask) return false;
@@ -912,26 +1241,56 @@ class Server {
         if (kind == "BOARD") {
             uint32_t id;
             double yaw,pitch;
-            if (!(s>>id>>yaw>>pitch) || !id || !(fabs(yaw)<=3.142 && fabs(pitch)<=1.571)
-                || !(s>>std::ws).eof()) return false;
+            int seat=0;
+            if (!(s>>id>>yaw>>pitch) || !id || !(fabs(yaw)<=3.142 && fabs(pitch)<=1.571)) return false;
+            if (!(s>>std::ws).eof() && (!(s>>seat) || !(s>>std::ws).eof())) return false;
             if (p.vehicleId || p.flying || p.last-p.action<std::chrono::milliseconds(60)) return true;
             p.action=p.last;
             auto* mount=hull(world.blocks,id);
-            if (!mount || occupiedVehicle(id) || !assets[mount->finish/2].ready ||
-                !mount->withinReach(p.body.eye(),3.) ||
-                aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,3.).target!=id ||
+            if (!mount || seat<0 || seat>=vehicleSeats(mount->finish/2) || occupiedVehicle(id,seat) || !assets[mount->finish/2].ready ||
+                !mount->withinReach(p.body.eye(),vehicleReach) ||
+                aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,vehicleReach).target!=id ||
                 !boardable(world.planet,*mount,world.blocks)) return true;
             Vec up=unit(mount->center);
-            p.body={orient(up,mount->axes.x*(-1.)),mount->center};
+            p.body={orient(up,cross(mount->axes.z,up)),mount->center};
+            p.inCar=automobile(mount->finish/2);
+            if (p.inCar) p.groundedCar=*mount;
+            if (p.inCar) p.body.carMotion=carMotionFor(p.body.axes,mount->axes);
             p.posture=1;
             p.vehicleId=p.seatId=id;
+            p.vehicleSeat=seat;
+            if (seat) for (auto& other:players)
+                if (other.vehicleId==id && !other.vehicleSeat) {
+                    p.body=other.body;
+                    p.groundedCar=other.groundedCar;
+                }
             p.flash=false;
             p.yaw=p.pitch=p.stride=0.;
             p.checkFloor=false;
             moved=true;
             return true;
         }
+        if (kind=="LIGHTS" || kind=="HORN") {
+            auto* car=hull(world.blocks,p.vehicleId);
+            if (p.vehicleSeat || !car || !automobile(car->finish/2)) return true;
+            if (kind=="LIGHTS") {
+                int on;
+                if (!(s>>on) || (on!=0 && on!=1)) return false;
+                if (p.last-p.lastLights>=std::chrono::milliseconds(120)) {
+                    p.headlights=on;
+                    p.lastLights=p.last;
+                }
+            } else if (p.last-p.lastHorn>=std::chrono::milliseconds(650)) {
+                p.lastHorn=p.last;
+                for (auto& other:players)
+                    if (other.ready && other.stream.contains(car->id) &&
+                        (other.body.foot-car->center).length2()<90.*90.)
+                        other.net.sendLine("HORN",car->center);
+            }
+            return true;
+        }
         if (kind == "ASHORE") {
+            if (p.inFlight()) return true;
             if (auto* mount=hull(world.blocks,p.vehicleId);
                 mount && automobile(mount->finish/2) &&
                 (dismountedPosition(p).foot-p.body.foot).length2()<1.e-8)
@@ -965,6 +1324,17 @@ class Server {
             p.flashCapable = true;
             p.flash = !p.vehicleId && state == "1";
             if (p.flash && !p.vehicleId) p.stand();
+            return true;
+        }
+        if (kind=="SURVEY") {
+            if (p.mapRevision!=world.revision) {
+                p.net.out+=world.survey();
+                p.mapRevision=world.revision;
+            }
+            return true;
+        }
+        if (kind=="PREVIEWS") {
+            if (p.previewSlot<0) p.previewSlot=0;
             return true;
         }
         if (kind == "FETCH") {
@@ -1019,26 +1389,7 @@ class Server {
                 p.credit -= 1;
                 if (p.vehicleId) {
                     auto* mount=hull(world.blocks,p.vehicleId);
-                    if (!mount) { leaveVehicle(p); return true; }
-                    const auto prior=*mount;
-                    const Body driver=p.body;
-                    drive(p.body,*mount,m,world.planet,world.blocks);
-                    // A pedestrian can stop a car without being damaged or
-                    // shoved through a wall. Allow an existing overlap to clear.
-                    if (world.planet.avatars && automobile(mount->finish/2)) {
-                        for (const auto& other : players) {
-                            if (!other.ready || other.sync || other.flying || other.vehicleId ||
-                                !mount->overlaps(other.body.foot) || prior.overlaps(other.body.foot)) continue;
-                            *mount=prior;
-                            p.body=driver;
-                            p.body.velocity={};
-                            break;
-                        }
-                    }
-                    if ((prior.center-mount->center).length2()>1.e-14 ||
-                        (prior.axes.x-mount->axes.x).length2()>1.e-14)
-                        p.vehicleMoved=vehiclesDirty=true;
-                    p.yaw=p.pitch=0.;
+                    vehicleTick(p,mount,m);
                     return true;
                 }
                 Vec before = p.body.foot;
@@ -1090,12 +1441,17 @@ class Server {
             int glow = -1;
             s >> std::ws;
             Vec before{},after{};
+            double oldSize=0.,newSize=0.;
             if (!s.eof()) {
-                if (!(s >> glow) || glow < -1 || glow > 1) return false;
-                if (glow==-1 && (!(s >> before >> after) || !validStretch(before) || !validStretch(after)))
+                if (!(s >> glow) || glow < -2 || glow > 1) return false;
+                if (glow==-2) {
+                    if (!(s>>oldSize>>newSize>>glow) || glow < -1 || glow>1 ||
+                        !(oldSize>=.25 && oldSize<=4. && newSize>=.25 && newSize<=4.)) return false;
+                } else if (glow==-1 && (!(s >> before >> after) || !validStretch(before) || !validStretch(after)))
                     return false;
+                if (!(s>>std::ws).eof()) return false;
             }
-            if (!edit(p, id, origin, east, up, delta, angle, tilt, yaw, pitch, paint, glow,before,after))
+            if (!edit(p, id, origin, east, up, delta, angle, tilt, yaw, pitch, paint, glow,before,after,oldSize,newSize))
                 p.net.sendLine("NOTE", "Could not update that object.");
             return true;
         }
@@ -1104,6 +1460,15 @@ class Server {
             Vec point;
             if (!(s>>id>>point) || !(s>>std::ws).eof()) return false;
             clearPlant(p,id,point);
+            return true;
+        }
+        if (kind == "DOOR") {
+            uint32_t id;
+            double yaw,pitch;
+            int open;
+            if (!(s>>id>>yaw>>pitch>>open) || !id || !(fabs(yaw)<=3.142 && fabs(pitch)<=1.571)
+                || (open!=0 && open!=1) || !(s>>std::ws).eof()) return false;
+            operateDoor(p,id,yaw,pitch,open!=0);
             return true;
         }
         if (kind == "POWER") {
@@ -1169,7 +1534,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.8.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.9.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1214,12 +1579,32 @@ public:
                     // Report a connection once the handshake succeeds.
                 }
             }
-            if (now - seen > std::chrono::milliseconds(112) && world.planet.avatars) {
+            if (now - seen > std::chrono::milliseconds(112)) {
                 seen = now;
+                // Send only explicit light changes on cars the observer has
+                // loaded. New arrivals also see an already moving driver's lights.
+                for (auto& observer : players) if (observer.ready) {
+                    for (auto& driver : players)
+                        if (driver.vehicleId && driver.headlights>=0 && observer.stream.contains(driver.vehicleId)) {
+                            auto [it,fresh]=observer.seenLights.try_emplace(driver.vehicleId,driver.headlights);
+                            if (fresh || it->second!=driver.headlights) {
+                                it->second=driver.headlights;
+                                observer.net.sendLine("LIGHTS",driver.vehicleId,driver.headlights);
+                            }
+                        }
+                    for (auto it=observer.seenLights.begin();it!=observer.seenLights.end();) {
+                        if (!observer.stream.contains(it->first)) it=observer.seenLights.erase(it);
+                        else if (std::none_of(players.begin(),players.end(),
+                                 [&](const Peer& d){return d.vehicleId==it->first && d.headlights>=0;})) {
+                            observer.net.sendLine("LIGHTS",it->first,-1);
+                            it=observer.seenLights.erase(it);
+                        } else ++it;
+                    }
+                }
                 for (auto& p : players)
                     if (p.seatId && !p.vehicleId && !nearbySeat(p.body.foot,world.blocks,p.seatId).id) p.stand();
                 for (auto& player : players)
-                    if (player.ready) {
+                    if (world.planet.avatars && player.ready) {
                         for (auto& other : players)
                             if (other.ready && other.id != player.id &&
                                 (other.body.foot - player.body.foot).length2() < 180. * 180.) {
@@ -1232,6 +1617,7 @@ public:
                                     gear += other.flash ? " 1 " : " 0 ";
                                     gear += std::to_string(other.posture);
                                     if (other.seatId) gear += " " + std::to_string(other.seatId);
+                                    if (other.vehicleSeat) gear += " " + std::to_string(other.vehicleSeat);
                                     // Only standing poses need a swim flag. A flying player
                                     // or someone launching out of the water can be submerged.
                                     if (player.swimCapable && !other.posture)
@@ -1283,9 +1669,28 @@ public:
                             break;
                     }
                 }
+                // Finish a jump or rollover even when the driver opens a
+                // menu or misses a packet. Charge the same movement budget.
+                if (ok && p.ready && !p.sync && !moved && !p.vehicleSeat) {
+                    // After a brief input gap a rolling car coasts to a stop.
+                    // Keep the same budget as client movement for catch-up.
+                    while (p.inCar && (p.inFlight() || p.body.velocity.length2()>0.) &&
+                           p.idle>=(p.inFlight() ? 7. : 11.) && p.credit>=1.) {
+                        --p.idle;
+                        --p.credit;
+                        vehicleTick(p,hull(world.blocks,p.vehicleId),{});
+                        moved=true;
+                    }
+                }
                 if (p.vehicleMoved && now-p.lastVehicleUpdate>=std::chrono::milliseconds(65)) sendVehicle(p);
                 if (ok && (moved || p.pushed)) {
-                    if (p.vehicleId)
+                    if (p.inCar) {
+                        const auto& motion=p.body.carMotion;
+                        p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,
+                            p.vehicleId,p.vehicleSeat,motion.airTicks,motion.tipTicks,motion.pitch,motion.roll);
+                    } else if (p.vehicleSeat)
+                        p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,p.vehicleId,p.vehicleSeat);
+                    else if (p.vehicleId)
                         p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,p.vehicleId);
                     else
                         p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity,
@@ -1293,9 +1698,9 @@ public:
                     p.pushed = false;
                 }
                 if (ok) {
+                    if (p.ready) p.stream.pump(world.regions,p.net,p.body.foot);
                     sendVisuals(p);
-                    // A full join may carry 16,384 transformed objects, 65,536
-                    // removals and a catalogue of up to 192 icons.
+                    // The initial catalogue and cleared-plant IDs still share this queue.
                     ok = p.net.pump(snapshotLimit) && !(p.refused && p.net.out.empty());
                 }
                 if (!ok && p.ready) {

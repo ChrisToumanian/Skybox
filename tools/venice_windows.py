@@ -107,14 +107,13 @@ def curve(radius, rise, base, pointed=False, cusps=False):
     return [(x * radius, base + y * rise) for x, y in points + [(-x, y) for x, y in points[-2::-1]]]
 
 
-def arch(gothic=False, door=False):
+def arch(gothic=False):
     m = Mesh()
-    width, rise, spring = ((1.90, .88, 2.25) if door else
-                           (1.24, .83, 1.87) if gothic else (1.36, .64, 1.95))
+    width, rise, spring = (1.24, .83, 1.87) if gothic else (1.36, .64, 1.95)
     m.cap = rise if gothic else rise + .06
     r = width * .5 - .06
-    opening = r - (.20 if door else .123)
-    bottom = .045 if door else .148
+    opening = r - .123
+    bottom = .148
 
     def edge(depth, cusps=False):
         return curve(r-depth, rise-depth, spring, gothic, cusps)
@@ -124,7 +123,7 @@ def arch(gothic=False, door=False):
     band(m, edge(0), edge(.036), .064, .098, 1, "o")
     band(m, edge(trim-.025, gothic), edge(trim, gothic), .064, .092, 23, "oi")
     band(m, edge(trim, gothic), edge(trim+.032, gothic), -.12, -.038, 27, "bi")
-    pane(m, edge(trim+.032, gothic), spring if door else bottom)
+    pane(m, edge(trim+.032, gothic), bottom)
     # The carved stone projects at two radii. Vary the warmth and the
     # depth of neighbouring voussoirs slightly to catch the raking sun.
     rim, shoulder = edge(.004), edge(.032)
@@ -137,7 +136,7 @@ def arch(gothic=False, door=False):
                (*inset[i+1], .066), (*shoulder[i+1], .12), tint)
 
     if not gothic:
-        top = 3.16 if door else 2.65
+        top = 2.65
         band(m, [(-.119, top-.036), (.119, top-.036)],
              [(-.062, top - .269), (.062, top - .269)], -.084, .133, 23)
         band(m, [(-.095, top-.042), (.095, top-.042)],
@@ -151,10 +150,7 @@ def arch(gothic=False, door=False):
             m.box((.274*sign, spring+.388, .079), (.104,.104,.062), 23, roll=.785)
             boss(m, .274*sign, spring+.388, .11, .061, .04, 1)
 
-    if door:
-        m.box((0, bottom*.5, .018), (width, bottom, .34), 25,bevel=.011)
-    else:
-        sill(m, width, bottom, -.157, .207)
+    sill(m, width, bottom, -.157, .207)
     leg = spring - bottom
     for sign in (-1, 1):
         x = sign*(r-trim*.5)
@@ -177,31 +173,11 @@ def arch(gothic=False, door=False):
 
     m.box((0, spring-.026, -.069), (opening*2, .052, .077), 27)
     m.box((0, spring-.047, -.026), (opening*2, .019, .022), 6)
-    if door:
-        from venice_cafe import sweep
-        # Brass escutcheons and paired recessed panels below a radial fanlight.
-        for sign in (-1, 1):
-            x = sign*opening*.5
-            m.box((x, bottom+leg/2, -.072), (opening-.003, leg, .076), 9)
-            for y, h in ((.51, .68), (1.55, 1.12)):
-                relief(m, x, y, -.035, opening-.132, h, .023, 11, 27)
-                relief(m, x, y, -.012, opening-.163, h-.035, .027, 27, 6)
-                relief(m, x, y, .015, opening-.239, h-.109, .026, 9, 10, .026)
-                boss(m, x, y, .041, .09, .036, 6)
-            # Recessed brass plates and bowed pulls, with the pivots
-            # embedded in the timber rather than hovering over the panels.
-            relief(m, sign*.079, 1.12, -.034, .08, .269, .024, 6, 11)
-            sweep(m,[(sign*.079, 1.12+y, z) for y,z in
-                     ((-.09,-.02),(-.088,.041),(-.066,.061),(0,.071),
-                      (.066,.061),(.088,.041),(.09,-.02))], .016,11,7)
-            m.box((x, bottom+.056, -.018), (opening-.045, .084, .041), 6)
-            relief(m, x, 2.103, -.034, opening-.12, .128, .021, 27, 10)
-    else:
-        m.box((0, bottom+leg/2, -.068), (.045, leg, .06), 27,through='y')
-        m.box((0, bottom+leg/2, -.035), (.017, leg, .012), 6,through='y')
-        for f in (.35, .70):
-            m.box((0, bottom+leg*f, -.073), (2*opening, .021, .037), 9,through='x')
-        m.box((0, bottom+.025, -.065), (2*opening, .05, .066), 9)
+    m.box((0, bottom+leg/2, -.068), (.045, leg, .06), 27,through='y')
+    m.box((0, bottom+leg/2, -.035), (.017, leg, .012), 6,through='y')
+    for f in (.35, .70):
+        m.box((0, bottom+leg*f, -.073), (2*opening, .021, .037), 9,through='x')
+    m.box((0, bottom+.025, -.065), (2*opening, .05, .066), 9)
 
     if not gothic:
         for i in (4, 7, 10, 13, 16):
@@ -414,5 +390,6 @@ def pieces():
     yield "shutter", "Lagoon Shutter", shutter()
     yield "balcony", "Istrian Balcony", balcony()
     yield "flowers", "Canal Geraniums", flowers()
-    yield "portal", "Water Door", arch(door=True)
+    from entrances import model
+    yield "portal", "Water Door", model("venice.portal")
     yield "pane", "Clear Glass Pane", clear_pane()

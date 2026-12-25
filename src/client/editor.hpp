@@ -33,18 +33,19 @@ struct EditTool {
     bool valid = false, visible = false;
     Vec savedOffset{};
     Vec savedStretch{1, 1, 1}, startStretch{}, startDirection{};
-    double savedRotation = 0., savedTilt = 0.;
+    double savedRotation = 0., savedTilt = 0., savedSize = 1., startSize = 1.;
     int dimension = -1;
     std::string input;
 
-    bool stretchable() const { return building(source.finish / 2); }
+    bool uniform() const { return source.prop(); }
+    int sizeHandles() const { return uniform() ? 1 : 3; }
     static double component(Vec v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
     double originalSpan(int axis) const {
         return 2. * component(source.halfExtents(), axis) / component(source.stretch, axis);
     }
-    std::string centimetres(int axis) const {
+    static std::string hundredths(double value) {
         // Preserve the exact cross-section of inch-size boards (e.g. 10.16 cm).
-        auto n = int(std::round(20000. * component(preview.halfExtents(), axis)));
+        auto n = int(std::round(value * 100.));
         std::string result = std::to_string(n / 100);
         if (n % 100) {
             result += '.';
@@ -53,11 +54,27 @@ struct EditTool {
         }
         return result;
     }
-    void resize(int axis, double metres) {
+    std::string centimetres(int axis) const {
+        return hundredths(200. * component(preview.halfExtents(), axis));
+    }
+    std::string percent() const { return hundredths(preview.size * 100.); }
+    void resize(int axis, double value) {
+        if (uniform()) {
+            // Anchor the local base for tilted props. Canoes instead sit
+            // one scaled freeboard above the planet's water surface.
+            const double oldSize = preview.size, oldHeight = preview.halfExtents().y;
+            preview.size = std::clamp(value, .25, 4.);
+            const Vec shift = canoe(source.finish / 2)
+                ? unit(preview.center) * (canoeFreeboard * (preview.size - oldSize))
+                : preview.axes.y * (preview.halfExtents().y - oldHeight);
+            offset = offset + source.axes.local(shift);
+            preview.center = source.center + source.axes.world(offset);
+            return;
+        }
         const double span = originalSpan(axis);
         Vec& s = preview.stretch;
         double& factor = axis == 0 ? s.x : axis == 1 ? s.y : s.z;
-        const double next = std::clamp(metres / span, minStretch, maxStretch);
+        const double next = std::clamp(value / span, minStretch, maxStretch);
         // Anchor the lower face and the starting end of a piece of stock.
         if (axis == 1 || (axis == 2 && lumber(source.finish / 2))) {
             Vec axisDir = axis == 1 ? preview.axes.y : preview.axes.z;
@@ -115,7 +132,10 @@ struct EditTool {
         pixels = height / (2 * viewScale * z);
         center = {width * .5 + dot(ray, right) * pixels, height * .5 - dot(ray, up) * pixels, 0};
         directions = projectAxes(source.axes, ray, z);
-        stretchDirections = projectAxes(preview.axes, ray, z);
+        if (uniform())
+            stretchDirections[0] = unit({1., -1., 0.});
+        else
+            stretchDirections = projectAxes(preview.axes, ray, z);
         // Project each rotation plane into the view, keeping an edge-on
         // ring wide enough to grab. Use that same ellipse for dragging.
         auto ring = [&](Vec axis, double radius) {
@@ -134,8 +154,6 @@ struct EditTool {
             return -1;
         Vec delta = Vec{x, y, 0} - center;
         bool stretch = mode == stretchMode;
-        if (stretch && !stretchable())
-            return -1;
         if (!stretch && mode != 1) {
             double turn = rings[0].distance(delta), pitch = rings[1].distance(delta);
             if (std::min(turn, pitch) < 9)
@@ -147,7 +165,7 @@ struct EditTool {
             return 4;
         double best = stretch ? 15. : 13.;
         int nearest = -1;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < (stretch ? sizeHandles() : 3); i++) {
             auto dir = stretch ? stretchDirections[i] : directions[i];
             double along = std::clamp(dot(delta, dir), stretch ? 27. : 19., 125.);
             double distance = (delta - dir * along).length();
@@ -166,6 +184,7 @@ struct EditTool {
         startTilt = tilt;
         startPixels = pixels;
         startStretch = preview.stretch;
+        startSize = preview.size;
         if (handle >= firstStretch)
             startDirection = stretchDirections[handle - firstStretch];
     }
@@ -174,6 +193,12 @@ struct EditTool {
             return;
         Vec mouse{x / scale, y / scale, 0}, delta = mouse - startMouse;
         if (handle >= firstStretch) {
+            // Doubling and halving take the same screen distance for small
+            // decor and full-size vehicles, regardless of camera distance.
+            if (uniform()) {
+                resize(0, startSize * std::exp2(dot(delta, startDirection) / 125.));
+                return;
+            }
             // Freeze the drag plane at press time. As a block grows upward,
             // its center moves, but its lower face must stay put.
             int axis = handle - firstStretch;
@@ -196,13 +221,9 @@ struct EditTool {
                 offset = startOffset + axis * (dot(delta, directions[handle]) / startPixels);
             }
         }
-        auto color = preview.paint;
-        int finish = preview.finish;
-        Vec stretch = preview.stretch;
-        preview = transformed(source, offset, rotation, tilt);
-        preview.paint = color;
-        preview.finish = finish;
-        preview.stretch = stretch;
+        auto pose = transformed(source, offset, rotation, tilt);
+        preview.center = pose.center;
+        preview.axes = pose.axes;
     }
 };
 } // namespace skybox

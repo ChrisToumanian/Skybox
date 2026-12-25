@@ -18,4 +18,5 @@ weather: 0
 avatars: true
 # Admins always have both permissions. These switches cover other players.
 allow_flight: false
+# This controls arbitrary map coordinates. Everyone can use Spawn and named markers.
 allow_teleport: false

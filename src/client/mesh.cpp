@@ -14,7 +14,7 @@ void Mesh::triangle(Vec a, Vec b, Vec c, Vec mat) {
 namespace {
 struct Point {
     Vec pos;
-    double wash, rock, height, heat, moisture;
+    double wash, rock, height, heat, moisture, dune;
 };
 
 // Drain a whole continuous patch before emitting its triangles. At each
@@ -71,7 +71,7 @@ void erode(const Point* grid, int stride, int size, float step, Inside inside, R
 Point ground(const Planet& p, const Chart& chart, double x, double z) {
     Vec n = unit(chart.toWorld({x, 0, z}));
     Sample s = sample(p, n);
-    return {chart.toLocal(n * (p.radius + s.height)), s.wash, s.rock, s.height, s.heat, s.moisture};
+    return {chart.toLocal(n * (p.radius + s.height)), s.wash, s.rock, s.height, s.heat, s.moisture, s.dune};
 }
 
 constexpr int N = 64;
@@ -188,6 +188,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             };
             Vec pt = n * p.radius;
             auto s = sample(p, n);
+            if (s.dune >= .5) return; // open sand, also clear in the collision model
             Vec at = chart.toLocal(n * (p.radius + s.height));
             // Wind packs snow into the spaces between the larger rocks.
             // Only tiny decoration is hidden. Boulder contacts remain intact.
@@ -418,7 +419,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                 Vec along = point(i + 1, j + 1).pos - point(i - 1, j - 1).pos;
                 Vec across = point(i + 1, j - 1).pos - point(i - 1, j + 1).pos;
                 Vec n = unit(cross(z * 2 + along - across, x * 2 + along + across));
-                mesh.vertices.push_back({v.pos, n, {0, v.wash, v.rock}, {v.height, v.heat, v.moisture}});
+                mesh.vertices.push_back({v.pos, n, {.25*v.dune, v.wash, v.rock}, {v.height, v.heat, v.moisture}});
                 if (weathered) {
                     auto& c = runoff[(j+extent)*size+i+extent];
                     double border = std::min(extent-std::max(abs(i),abs(j)),

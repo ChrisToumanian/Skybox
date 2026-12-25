@@ -1,4 +1,7 @@
 #include "world.hpp"
+#include "seating.hpp"
+#include "doors.hpp"
+#include "inset.hpp"
 #include "scenery.hpp"
 #include "geography.hpp"
 #include <random>
@@ -44,6 +47,46 @@ static double noiseSlope(Vec p, uint32_t seed, Vec* gradient) {
 double noise(Vec p, uint32_t seed) {
     return noiseSlope(p,seed,nullptr);
 }
+
+namespace {
+double duneField(Vec n, Vec p, const Planet& planet) {
+    auto layer=[&](double size,uint32_t salt){return noise(p/size,planet.seed+salt*19531);};
+    // A whole number of crests around the equator closes the longitude
+    // seam. Compress wavelength and height together away from the equator.
+    constexpr double circle=6.283185307179586;
+    const double waves=std::max(1.,round(circle*planet.radius/137.));
+    const double length=circle*planet.radius/waves;
+    const double period=length*sqrt(std::max(0.,1.-n.y*n.y));
+    // Neighbouring lobes advance at different speeds. The flanks of
+    // thinner lobes run downwind and curl around their deeper centres.
+    const double along=p.y+8.*layer(128,203);
+    const double curl=sin(along/22.+1.36*layer(218,205));
+    const double bend=15.*sin(along/79.+1.11*layer(349,203))+
+                      8.*curl+1.95*sin(along/11.4+.7*curl)+7.*layer(194,204);
+    const double turn=atan2(n.z,n.x)*(waves/circle)+(.19*p.y+bend)/length;
+    auto ridge=[](double phase,double wavelength,double relief) {
+        phase-=floor(phase);
+        // Long convex windward ramp. Keep the slip face close to the
+        // angle of repose and round the foot into the interdune trough.
+        const double t=std::max(0.,phase/.665);
+        const double ramp=relief*t*t*(1.55-.55*t);
+        const double fall=relief-.558*wavelength*(phase-.665);
+        const double lee=fall>=1.2 ? fall : fall<=-1.2 ? 0. : (fall+1.2)*(fall+1.2)/4.8;
+        const double crest=std::max(0.,.54-fabs(lee-ramp));
+        return std::min(ramp,lee)-crest*crest/2.16;
+    };
+    const double relief=period*(.085+.037*curl+.011*sin(along/11.4+.7*curl)+.016*layer(177,206));
+    const double high=ridge(turn,period,relief);
+    // Offset, shorter trains merge into the upwind shoulders. Soft union
+    // at the saddles avoids a crease in the floor between migrating ridges.
+    const double wing=sin(along/14.7+layer(92,207)*1.7);
+    const double low=ridge(2.*turn-.53+.067*wing-.078*curl,period*.5,
+                           period*(.028+.021*wing+.009*layer(74,211)));
+    const double saddle=std::max(0.,1.65-fabs(high-low));
+    return 34.+6.*layer(776,208)+3.3*layer(145,209)+.51*layer(32,210)
+           +std::max(high,low)+saddle*saddle/6.6;
+}
+} // namespace
 
 // All octaves sample the sphere in metres. There are no longitude seams or
 // duplicated poles, and changing radius doesn't scale a metre of sand.
@@ -227,7 +270,17 @@ Sample sample(const Planet& planet, Vec n) {
         double scale=smooth(22.,45.,height)*inland;
         height+=scale*(range-land);
     }
-    return {height, wash * inland, rock * inland * (1 - grass), heat, humidity, river};
+    // Wind-blown basins form in warm, dry continental interiors. Preserve
+    // the older ocean/shore generator, river channels and marine shelves.
+    double dune=0.;
+    if (planet.continents && coast>.19 && heat>.415 && humidity<.45 && height>9.) {
+        const double span=std::min(1480.,planet.radius*.14);
+        const double erg=-f(p,span,222)-.28*f(p,span*.37,201);
+        dune=smooth(.03,.335,erg)*smooth(.415,.575,heat)*(1.-smooth(.289,.45,humidity))
+             *smooth(.19,.31,coast)*smooth(9.,27.,height);
+        if (dune>0.) height=mix(height,duneField(n,p,planet),dune);
+    }
+    return {height, wash*inland*(1.-dune), rock*inland*(1.-grass)*(1.-dune), heat, humidity, river, dune};
 }
 double walkRadius(const Planet& p, Vec up, double terrain) {
     double support = terrain;
@@ -238,7 +291,9 @@ double walkRadius(const Planet& p, Vec up, double terrain) {
                                   return;
                               Frame frame = northFrame(n);
                               Vec ray = frame.local(up);
-                              double base = p.radius + sample(p, n).height;
+                              const auto ground=sample(p,n);
+                              if (ground.dune>=.5) return;
+                              double base = p.radius + ground.height;
                               Vec foot = ray * (base / ray.y);
                               // Intersect the radial foot ray with the actual crown and bevel triangles.
                               scenery::stone({}, width, rng, 0, [&](Vec a, Vec b, Vec c, Vec) {
@@ -263,6 +318,49 @@ double walkRadius(const Planet& p, Vec up) {
 namespace {
 constexpr double bodyHeight = 1.8, stepHeight = .41;
 constexpr double gravity = 20., jumpSpeed = 6.9, terminalSpeed = 26.;
+
+// Doorways are compound solids. Generated boxes never enter a world save,
+// the stream or the spatial index. Each query retains its parent object ID.
+Block doorLeaf(const Block& b, const Doorway& d, double side) {
+    const Frame local=d.swing(side,doorOpen(b) ? doorArc : 0.);
+    const Vec center=d.pivot(side)+local.world({-side*d.leafWidth()*.5,d.bottom()+d.height*.5,0});
+    const Frame axes{b.axes.world(local.x),b.axes.y,b.axes.world(local.z)};
+    return {b.id,b.center+b.axes.world(center),axes,1.,0,0,{d.leafWidth(),d.height,.3*d.wall}};
+}
+template<class Predicate>
+bool eachSolid(const Block& b, const Predicate& test) {
+    if (!hasDoor(b)) return test(b);
+    const auto d=doorway(b);
+    const auto h=d.half;
+    auto box=[&](Vec lo, Vec hi) {
+        return test(Block{b.id,b.center+b.axes.world((lo+hi)*.5),b.axes,1.,0,0,hi-lo});
+    };
+    const double front=d.z-d.wall, edge=d.width*.5;
+    if (tower(b.finish/2)) {
+        if (box({-h.x,-h.y,-h.z},{h.x,d.bottom(),h.z}) ||
+            box({-h.x,towerCeiling(b),-h.z},h) ||
+            box({-h.x,-h.y,-h.z},{h.x,h.y,-h.z+d.wall}) ||
+            box({-h.x,-h.y,-h.z},{-h.x+d.wall,h.y,h.z}) ||
+            box({h.x-d.wall,-h.y,-h.z},h)) return true;
+    } else if (box({-h.x,-h.y,front},{h.x,d.bottom(),h.z})) return true;
+    if (box({-h.x,-h.y,front},{-edge,h.y,h.z}) ||
+        box({edge,-h.y,front},h) ||
+        box({-edge,d.bottom()+d.height,front},{edge,h.y,h.z})) return true;
+    // Use a continuous closed surface so the centre seam remains clickable
+    // even after rounding on a distant part of a large planet.
+    if (!doorOpen(b))
+        return box({-edge,d.bottom(),d.hinge()-.15*d.wall},
+                   {edge,d.bottom()+d.height,d.hinge()+.15*d.wall});
+    return test(doorLeaf(b,d,-1.)) || (!d.single && test(doorLeaf(b,d,1.)));
+}
+
+// The extended panel can project well beyond the original thin frame.
+double solidRadius2(const Block& b) {
+    if (!doorOpen(b)) return b.halfExtents().length2();
+    const auto d=doorway(b);
+    const double z=d.z+d.leafWidth();
+    return d.half.x*d.half.x+d.half.y*d.half.y+z*z;
+}
 
 // A box swept by a disk in the object's XZ plane. Trim only round props,
 // leaving walls, decks and rectangular furniture flush along every edge.
@@ -350,31 +448,35 @@ struct Floor {
 // the correct side of the player, even when a fast fall crosses a thin tile.
 Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, double step) {
     Floor result{terrain, terrain, 1.e12};
-    for (const auto& o : blocks) {
-        if (foliage(o.finish / 2)) continue;
-        Vec delta = up * height - o.center;
-        if (delta.length2() > 100. && delta.length2() > 2.*o.collisionHalf().length2()+12.)
-            continue;
+    auto probe=[&](const Block& o) {
+        const Vec delta=up*height-o.center;
         double align = dot(o.axes.y, up);
         if (align < .99995) {
             Contact c;
-            if (!tiltedContact(o, delta, up, bodyWidth, step, c)) continue;
+            if (!tiltedContact(o, delta, up, bodyWidth, step, c)) return false;
             if (c.high <= step + .00001)
                 result.bottom = std::max(result.bottom, height + c.high);
             else if (c.low >= bodyHeight - .00001)
                 result.ceiling = std::min(result.ceiling, height + c.low - bodyHeight - .0001);
-            continue;
+            return false;
         }
         Vec local = o.axes.local(delta);
         auto shape = footprint(o);
         if (!shape.contains(local, bodyWidth))
-            continue;
+            return false;
         double top = height + (shape.core.y - local.y) / align;
         double underside = height + (-shape.core.y - local.y) / align;
         if (top <= height + step + .00001)
             result.bottom = std::max(result.bottom, top);
         else if (underside >= height + bodyHeight - .00001)
             result.ceiling = std::min(result.ceiling, underside - bodyHeight - .0001);
+        return false;
+    };
+    for (const auto& o : blocks) {
+        if (foliage(o.finish/2)) continue;
+        const double d2=(up*height-o.center).length2();
+        if (d2>100. && d2>2.*solidRadius2(o)+12.) continue;
+        eachSolid(o,probe);
     }
     return result;
 }
@@ -387,11 +489,8 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
         Vec up = unit(target);
         Vec correction;
         double deepest = 0;
-        for (const auto& o : blocks) {
-            if (foliage(o.finish / 2)) continue;
+        auto blocked=[&](const Block& o) {
             Vec delta = target - o.center;
-            if (delta.length2() > 100. && delta.length2() > 2.*o.collisionHalf().length2()+12.)
-                continue;
             if (dot(o.axes.y, up) < .99995) {
                 Contact c;
                 if (tiltedContact(o, delta, up, bodyWidth, step, c) && c.high > step + .00001 &&
@@ -399,25 +498,32 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
                     deepest = c.depth;
                     correction = c.push;
                 }
-                continue;
+                return false;
             }
             Vec a = o.axes.local(delta);
             auto shape = footprint(o);
             double half = shape.core.y;
             if (a.y >= half - step - .00001 || a.y + bodyHeight <= -half)
-                continue;
+                return false;
             Vec offset = shape.separation(a);
             double radius = bodyWidth + shape.radius;
             double d2 = offset.length2();
             if (d2 >= radius * radius)
-                continue;
-            if (d2 < 1.e-16)
                 return false;
+            if (d2 < 1.e-16)
+                return true;
             double distance = sqrt(d2);
             if (radius - distance > deepest) {
                 deepest = radius - distance;
                 correction = o.axes.world(offset) * ((deepest + .00001) / distance);
             }
+            return false;
+        };
+        for (const auto& o : blocks) {
+            if (foliage(o.finish/2)) continue;
+            const double d2=(target-o.center).length2();
+            if (d2>100. && d2>2.*solidRadius2(o)+12.) continue;
+            if (eachSolid(o,blocked)) return false;
         }
         if (deepest == 0)
             return true;
@@ -426,10 +532,32 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
     return false;
 }
 } // namespace
+bool doorHit(const Block& b, Vec worldPoint) {
+    if (!hasDoor(b)) return false;
+    const auto d=doorway(b);
+    const auto p=b.axes.local(worldPoint-b.center);
+    if (p.y<d.bottom()-.06 || p.y>d.bottom()+d.height+.12) return false;
+    // Either jamb remains operable when the leaves are seen edge-on.
+    if (fabs(p.x)<=d.width*.5+.14 && p.z>=d.z-d.wall-.02 && p.z<=d.z+.02) return true;
+    if (!doorOpen(b)) return false;
+    return doorLeaf(b,d,-1.).withinReach(worldPoint,.065) ||
+           (!d.single && doorLeaf(b,d,1.).withinReach(worldPoint,.065));
+}
+bool doorBlocked(const Block& b, Vec feet) {
+    if (!hasDoor(b)) return false;
+    const auto d=doorway(b);
+    // Instant switch. Only a body at the *destination* of a panel
+    // obstructs it. Somebody directly in front can always open it.
+    Block next=b;
+    next.finish^=1;
+    return doorLeaf(next,d,-1.).overlaps(feet) ||
+           (!d.single && doorLeaf(next,d,1.).overlaps(feet));
+}
 bool Block::overlaps(Vec feet, double width) const {
     if (foliage(finish / 2)) return false;
     Vec delta = feet - center;
-    if (delta.length2() > 100. && delta.length2() > 2.*collisionHalf().length2()+12.) return false;
+    if (delta.length2() > 100. && delta.length2() > 2.*solidRadius2(*this)+12.) return false;
+    if (hasDoor(*this)) return eachSolid(*this,[&](const Block& part){return part.overlaps(feet,width);});
     Vec up = unit(feet);
     if (dot(axes.y, up) < .99995) {
         Contact c;
@@ -754,10 +882,13 @@ Body destination(const Planet& p, Region region, uint32_t variant) {
     std::mt19937 rng(hash32(p.seed + variant + uint32_t(region) * 311u));
     auto random = [&]() { return rng() * (1. / 4294967296.); };
     bool beach = region == Region::Coast || region == Region::Island;
+    const bool dunes=region==Region::Dunes && p.continents;
+    const int attempts=dunes ? 24000 : beach ? (variant ? 2600 : 18000) : 2400;
+    int strong=0;
     double top = -1e9;
     Body best{};
-    for (int i = 0; i < (beach ? (variant ? 2600 : 18000) : 2400); ++i) {
-        double y = random() * 2 - 1, a = random() * 6.2831853, r = sqrt(1 - y * y);
+    for (int i = 0; i < attempts && strong<16; ++i) {
+        double y = (random() * 2 - 1)*(dunes ? .49 : 1.), a = random() * 6.2831853, r = sqrt(1 - y * y);
         Vec n = {r * sin(a), y, r * cos(a)};
         auto s = sample(p, n);
         if (s.height < .7)
@@ -768,7 +899,20 @@ Body destination(const Planet& p, Region region, uint32_t variant) {
             return sample(p, unit(foot + frame.x * x + frame.z * z)).height;
         };
         double score = 0;
-        if (beach) {
+        if (dunes) {
+            if (s.dune<=0. && top>0.) continue;
+            if (s.dune>.98) ++strong;
+            // Look diagonally upwind across a flat trough. Prefer sites
+            // with a second ridge in view and room to start driving.
+            const Vec wind=duneWind(n);
+            Vec front=unit(cross(n,wind)*1.14-wind);
+            frame=orient(n,cross(front,n));
+            const double slope=hypot(at(1,0)-s.height,at(0,1)-s.height);
+            const auto near=sample(p,unit(foot+front*58.));
+            const auto far=sample(p,unit(foot+front*192.));
+            score=s.dune*80.+12.*near.dune+9.*far.dune-66.*slope
+                +std::clamp(near.height-s.height,-12.,12.)*.44;
+        } else if (beach) {
             if (s.height > 12)
                 continue;
             Vec slope = frame.x * (at(6, 0) - at(-6, 0)) + frame.z * (at(0, 6) - at(0, -6));
@@ -841,14 +985,14 @@ Block transformed(Block source, Vec offset, double angle, double tilt) {
 // The rider's foot tracks the hull origin and its negative local Z points
 // forward, so a normal authoritative body pose carries the entire boat state.
 bool afloat(const Planet& p, const Block& boat, const Blocks& blocks) {
-    if (!p.ocean || std::abs(boat.center.length()-p.radius-canoeFreeboard) > .15 ||
+    if (!p.ocean || std::abs(boat.center.length()-p.radius-canoeFreeboard*boat.size) > .15 ||
         dot(boat.axes.y,unit(boat.center)) < .995) return false;
     double end = boat.halfExtents().z;
     for (double z : {-end,0.,end})
-        if (walkRadius(p,unit(boat.center+boat.axes.z*z)) > p.radius-.16) return false;
+        if (walkRadius(p,unit(boat.center+boat.axes.z*z)) > p.radius-.16*boat.size) return false;
     if (!canFit(boat,blocks,p)) return false;
     for (const auto& other : blocks)
-        if (other.id != boat.id && other.overlaps(boat.center-boat.axes.y*.43)) return false;
+        if (other.id != boat.id && other.overlaps(boat.center-boat.axes.y*(.43*boat.size))) return false;
     return true;
 }
 
@@ -866,7 +1010,7 @@ void paddle(Body& rider, Block& boat, const Motion& m, const Planet& p, const Bl
     auto attempt=[&](Vec travel, Vec heading) {
         Vec up=unit(rider.foot+travel*tick);
         Block next=boat;
-        next.center=up*(p.radius+canoeFreeboard);
+        next.center=up*(p.radius+canoeFreeboard*boat.size);
         next.axes=orient(up,cross(up,heading));
         if (!afloat(p,next,blocks)) return false;
         boat=next;
@@ -887,21 +1031,34 @@ namespace {
 struct Road {
     const Planet& planet;
     std::vector<const Block*> nearby;
+    std::vector<Block> walls;
 
-    Road(const Planet& p, const Block& car, const Blocks& blocks) : planet(p) {
-        const double radius = car.halfExtents().length() + 1.5;
+    Road(const Planet& p, const Block& car, const Blocks& blocks, double extra=0.) : planet(p) {
+        const double radius = car.halfExtents().length() + 1.5+extra;
         for (const auto& o : blocks) {
             if ((car.id && o.id == car.id) || foliage(o.finish/2)) continue;
-            if ((car.center-o.center).length2() > 2.*(radius*radius+o.collisionHalf().length2())) continue;
-            if (o.withinReach(car.center, radius)) nearby.push_back(&o);
+            if ((car.center-o.center).length2() > 2.*(radius*radius+solidRadius2(o))) continue;
+            if (hasDoor(o)) {
+                eachSolid(o,[&](const Block& piece) {
+                    if (piece.withinReach(car.center,radius)) walls.push_back(piece);
+                    return false;
+                });
+            } else if (o.withinReach(car.center, radius)) nearby.push_back(&o);
         }
+        for (const auto& wall:walls) nearby.push_back(&wall);
     }
 
     // Cast down from just above a tyre. Only sufficiently horizontal,
     // load-bearing surfaces may lift it. Test at the actual wheel position
     // so one axle can cross a joint while the other stays on the old road.
-    double support(Vec point, Vec up, double limit) const {
-        double level=walkRadius(planet,unit(point))-point.length();
+    double support(Vec point, Vec up, double limit, bool* sand=nullptr, double* stone=nullptr) const {
+        const Vec dirNormal=unit(point);
+        const auto ground=sample(planet,dirNormal);
+        const double soil=planet.radius+ground.height;
+        const double surface=walkRadius(planet,dirNormal,soil);
+        double level=surface-point.length();
+        if (stone) *stone=surface-soil;
+        if (sand && ground.dune<.5) *sand=false;
         for (const auto* slab : nearby) {
             if (!building(slab->finish/2)) continue;
             Vec dir=slab->axes.local(up);
@@ -911,39 +1068,71 @@ struct Road {
             if (t<=level || t>limit || fabs(q.x+dir.x*t)>h.x+.012 || fabs(q.z+dir.z*t)>h.z+.012)
                 continue;
             level=t;
+            if (sand) *sand=false;
+            if (stone) *stone=0.;
         }
         if (planet.ocean && point.length()+level<planet.radius-.045) return -1.e6;
         return level;
     }
 
-    bool settle(Block& car, Vec heading) const {
+    struct Ride {
+        double lift=0., rock=0., imbalance=0., center=0.;
+        bool supported=false, steep=false;
+    };
+    // A moving chassis also needs the wheel plane below it during a jump.
+    // A parking query must already be within suspension reach of that plane.
+    bool settle(Block& car, Vec heading, Ride* ride=nullptr) const {
         Vec h=car.halfExtents(), up=unit(car.center);
         Vec origin=car.center-up*h.y;
         if (h.x<.05 || h.z<.10) return false;
         Vec side=unit(cross(up,heading)), front=cross(side,up);
         double x=h.x*.77, z=h.z*.64;
-        double under=support(origin,up,.41);
-        if (under<-.59 || under>.41) return false;
-        double limit=under+.24+.68*hypot(x,z);
-        auto tyre=[&](double i, double j){return support(origin+side*i+front*j,up,limit);};
-        double a=tyre(-x,-z), b=tyre(x,-z), c=tyre(-x,z), d=tyre(x,z);
+        bool sand=true;
+        double middle=0.;
+        double under=support(origin,up,.41*car.size,&sand,&middle);
+        if (under<-1.e5) return false;
+        const double limit=std::max(0.,under)+.24*car.size+.68*hypot(x,z);
+        double left=0.,right=0.;
+        auto tyre=[&](double i, double j){
+            double stone=0.;
+            double floor=support(origin+side*i+front*j,up,limit,&sand,&stone);
+            auto& peak=i>0. ? right : left;
+            peak=std::max(peak,stone);
+            // A point on a fractured stone can be much higher than the
+            // rest of the contact patch. The tyre and spring take some
+            // of that compression before it reaches the rigid chassis.
+            return floor-.55*stone;
+        };
+        const double a=tyre(-x,-z), b=tyre(x,-z), c=tyre(-x,z), d=tyre(x,z);
+        if (std::min({a,b,c,d})<-1.e5) return false;
         double level=(a+b+c+d)*.25;
         double roll=(b+d-a-c)/ (4*x), grade=(c+d-a-b)/(4*z);
         // Reject deep holes, diagonal steps beyond the suspension travel,
         // and gradients too steep to hold the road.
-        if (fabs(level-under)>.34 || fabs(a+d-b-c)>1.14 || roll*roll+grade*grade>.44) return false;
+        // A sand crest can sit above both axles. Allow for the longer
+        // wheelbase of a large car while retaining the drop-off and deck
+        // limits. The steepest driveable sand is just under 40 degrees.
+        double rise=.34*car.size;
+        if (sand && under>level) rise=std::max(rise,.55*std::max(x,z));
+        const bool steep=roll*roll+grade*grade>(sand ? .70 : .44);
+        const bool supported=under>=-.59*car.size && under-middle<=.41*car.size &&
+            level-under<=rise && under-middle-level<=rise &&
+            fabs(a+d-b-c)<=1.14*car.size && !steep;
+        if (!ride && !supported) return false;
         Vec normal=unit(up-side*roll-front*grade);
         car.axes=orient(normal,cross(normal,front+up*grade));
-        car.center=origin+up*(std::max(level,under-.08)+h.y/dot(normal,up));
+        const double lift=std::max(level,under-.08*car.size)+h.y*(1./dot(normal,up)-1.);
+        if (ride) *ride={lift,std::max({middle,left,right}),right-left,under,supported,steep};
+        car.center=car.center+up*lift;
         return true;
     }
 
     // Box/box separating axes detect even narrow posts and oblique walls.
     // Leave room under the chassis for paving lips and suspension movement.
     // Return the shallowest horizontal contact normal to slide along a scrape.
-    Vec contact(const Block& car) const {
+    Vec contact(const Block& car, bool airborne=false) const {
         Vec h=car.halfExtents();
-        double lift=std::min(.137,h.y*.22);
+        double lift=std::min(.137*car.size,h.y*.22);
         h.y-=lift;
         Vec center=car.center+car.axes.y*lift, up=unit(center);
         const Frame& f=car.axes;
@@ -959,7 +1148,7 @@ struct Road {
                 double span=fabs(axis.x)*h.x+fabs(axis.y)*h.y+fabs(axis.z)*h.z;
                 double penetration=span+shape.support(g.local(n))-fabs(distance);
                 if (penetration<=.0001) return true;
-                Vec plane=n-up*dot(n,up);
+                Vec plane=airborne ? n : n-up*dot(n,up);
                 double length=plane.length();
                 if (length>1.e-6 && penetration<best*length) {
                     best=penetration/length;
@@ -982,13 +1171,14 @@ struct Road {
 };
 
 bool parked(const Planet& p, Block& car, const Blocks& blocks) {
-    if (dot(car.axes.y,unit(car.center))<.79) return false;
+    if (dot(car.axes.y,unit(car.center))<.765) return false;
     Road road(p,car,blocks);
     return road.settle(car,car.axes.z) && road.contact(car).length2()<.5;
 }
 
-void leaveCar(Body& driver, const Block& car, const Planet& p, const Blocks& blocks) {
+void leaveCar(Body& driver, const Block& car, const Planet& p, const Blocks& blocks, int seat) {
     driver.velocity={};
+    driver.carMotion={};
     Vec h=car.halfExtents(), up=unit(car.center);
     Road road(p,car,blocks);
     auto place=[&](Vec foot){
@@ -1012,10 +1202,12 @@ void leaveCar(Body& driver, const Block& car, const Planet& p, const Blocks& blo
             if (o->overlaps(foot-outward*.32)) return false;
         return place(foot);
     };
-    // Try both doors before considering the ends or the roof. A wall
-    // immediately alongside the driver must never become a shortcut.
-    for (double z : {0., h.z*.53, -h.z*.53})
-        for (double s : {1., -1.})
+    // Start beside this seat. Try the other door if a wall blocks the
+    // preferred side, then the ends or roof as a last resort.
+    const Vec cushion=seatOffset(car,seat);
+    const double side=cushion.x<0. ? -1. : 1.;
+    for (double z : {cushion.z, h.z*.53, -h.z*.53})
+        for (double s : {side, -side})
             if (exitAt({s*h.x,-h.y,z},car.axes.x*s)) return;
     for (double s : {-1.,1.})
         if (exitAt({0,-h.y,s*h.z},car.axes.z*s)) return;
@@ -1033,14 +1225,199 @@ bool boardable(const Planet& p, const Block& object, const Blocks& blocks) {
     return automobile(car.finish/2) && parked(p,car,blocks);
 }
 
+// The camera and steering frame remain tangent to the planet. A separate
+// chassis frame lets the wheels, riders and headlights follow pitch and roll.
+Frame chassis(const Body& driver) {
+    const auto& motion=driver.carMotion;
+    const Vec z=driver.axes.forward(0.,motion.pitch);
+    const Vec side=driver.axes.x*(-1.);
+    const Vec x=side*cos(motion.roll)+cross(z,side)*sin(motion.roll);
+    return {x,cross(z,x),z};
+}
+CarMotion carMotionFor(const Frame& tangent, const Frame& car) {
+    const Vec side=tangent.x*(-1.);
+    return {0,0,asin(std::clamp(dot(car.z,tangent.y),-1.,1.)),
+            atan2(dot(car.x,cross(car.z,side)),dot(car.x,side))};
+}
+
+// Used on forced exits such as a disconnect in the middle of a jump.
+// Prefer the surface directly below. At a ledge, find the closest patch
+// wide enough for all four tyres without moving through a wall.
+bool parkVehicle(Block& car, const Planet& p, const Blocks& blocks) {
+    if (!automobile(car.finish/2)) return false;
+    const Vec up=unit(car.center);
+    const Frame horizontal=orient(up,cross(up,car.axes.z));
+    const double height=car.halfExtents().y;
+    // A narrow bridge may be many metres below an airborne car.
+    Road below(p,car,blocks,std::max(0.,car.center.length()-walkRadius(p,up))+8.*car.size);
+    for (int ring=0;ring<=8;++ring) {
+        const int count=ring ? 12 : 1;
+        for (int i=0;i<count;++i) {
+            const Vec point=car.center+horizontal.forward(6.28318530718*i/count)*(ring*.82*car.size);
+            const Vec n=unit(point);
+            Block next=car;
+            next.center=point;
+            next.axes=orient(n,horizontal.x);
+            const double drop=below.support(point-n*height,n,.52*car.size);
+            if (drop<-1.e5) continue;
+            next.center=point+n*drop;
+            if (parked(p,next,blocks)) {
+                car=next;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+namespace {
+void emergencyStop(Body& driver, Block& car, const Planet& p, const Blocks& blocks) {
+    driver.velocity={};
+    if (!parkVehicle(car,p,blocks)) {
+        // Keep the unsettled state until the server can restore a known
+        // safe position. Never claim to be grounded in empty space.
+        driver.carMotion.tipTicks=0;
+        driver.carMotion.airTicks=CarMotion::unsettled;
+        return;
+    }
+    driver={orient(unit(car.center),cross(car.axes.z,unit(car.center))),car.center};
+    driver.carMotion=carMotionFor(driver.axes,car.axes);
+}
+// Limit the downward component on long falls, preserving lateral momentum.
+// All velocities fit the same bound as a swimming or falling player.
+Vec vehicleSpeed(Vec flat, Vec up, double vertical) {
+    const double span=sqrt(std::max(0.,29.6*29.6-flat.length2()));
+    return flat+up*std::clamp(vertical,-span,span);
+}
+
+void rollCar(Body& driver, Block& car, const Planet& p, const Blocks& blocks) {
+    const auto motion=driver.carMotion;
+    const int t=abs(motion.tipTicks);
+    const double side=motion.tipTicks>0 ? 1. : -1.;
+    const Vec up=unit(car.center), front=driver.axes.forward(0.);
+    // A short skid while rolling onto the side, followed by a damped
+    // rock and a gentle automatic righting over the last half second.
+    Vec slide=(driver.velocity-up*dot(up,driver.velocity))*exp(-5.*tick);
+    if (t>48) slide={};
+    Road road(p,car,blocks);
+    auto attempt=[&](Vec shift) {
+        Block base=car;
+        base.center=car.center+shift*tick;
+        Road::Ride ride;
+        if (!road.settle(base,front,&ride) || ride.steep || fabs(ride.lift)>1.5*car.size)
+            return false;
+        Body next{orient(unit(base.center),driver.axes.x),base.center,shift};
+        next.carMotion=carMotionFor(next.axes,base.axes);
+        if (t<120) {
+            const double target=side*1.53+.12*side*sin((t-24)*.27)*exp(-.07*std::max(0,t-24));
+            const double roll=mix(motion.roll,target,1./std::max(1,25-t));
+            next.carMotion.roll=mix(roll,next.carMotion.roll,smooth(85.,120.,t));
+            next.carMotion.tipTicks=motion.tipTicks+int(side);
+            const Vec normal=base.axes.y;
+            const double lift=base.halfExtents().y;
+            base.axes=chassis(next);
+            base.center=base.center+next.axes.y*((base.support(normal)-lift)/dot(next.axes.y,normal));
+            next.foot=base.center;
+        }
+        if (road.contact(base).length2()>.5) return false;
+        car=base;
+        driver=next;
+        return true;
+    };
+    if (attempt(slide) || attempt({})) return;
+    // No room beside a wall to finish the roll.
+    emergencyStop(driver,car,p,blocks);
+}
+
+void flyCar(Body& driver, Block& car, const Motion& m, const Planet& p, const Blocks& blocks) {
+    const Vec up=unit(car.center), front=driver.axes.forward(0.);
+    auto state=driver.carMotion;
+    const double vertical=dot(driver.velocity,up);
+    Vec travel=driver.velocity-up*vertical;
+    const double lift=vertical-15.5*tick;
+    state.airTicks=std::min(CarMotion::unsettled,state.airTicks+1);
+    // A modest pitch-down torque as the front wheels unload. Steering
+    // shifts weight in the air but cannot redirect the flight path.
+    state.pitch=std::clamp(state.pitch-.42*tick*std::clamp(dot(travel,front)/6.,-1.,1.),-.74,.74);
+    state.roll=std::clamp(state.roll+(m.strafe*1.25-.35*state.roll)*tick,-1.36,1.36);
+    Road road(p,car,blocks);
+    auto advance=[&](Vec flat) {
+        Body next=driver;
+        next.velocity=vehicleSpeed(flat,up,lift);
+        next.foot=car.center+next.velocity*tick;
+        next.axes=orient(unit(next.foot),driver.axes.x);
+        next.carMotion=state;
+        Block flying=car;
+        flying.center=next.foot;
+        flying.axes=chassis(next);
+        Block landed=flying;
+        Road::Ride ride;
+        if (!road.settle(landed,front,&ride)) return false;
+        const double impact=-dot(next.velocity,landed.axes.y);
+        // When the axles straddle a ledge there is no usable wheel plane.
+        // Follow the ballistic arc until both axles clear the lip.
+        const double penetration=ride.steep ? ride.center : ride.lift;
+        const Vec collision=road.contact(flying,true);
+        const bool touching=penetration>=0. || (dot(collision,up)>.65 && penetration>-.92*car.size);
+        if (touching && impact>=0.) {
+            if (ride.steep || penetration>1.2*car.size || road.contact(landed).length2()>.5)
+                return false;
+            CarMotion level=carMotionFor(next.axes,landed.axes);
+            const double lean=state.roll-level.roll;
+            const double slip=dot(flat,next.axes.x);
+            const bool hard=impact>5.8 && fabs(lean)>.82;
+            const bool broadside=impact>10. && (fabs(level.roll)>.43 || fabs(slip)>7.);
+            next.foot=landed.center;
+            next.velocity=flat;
+            if (hard || broadside) {
+                const double direction=fabs(lean)>.2 ? lean : slip;
+                next.carMotion.tipTicks=direction>0 ? 1 : -1;
+                next.carMotion.airTicks=0;
+                next.velocity=flat*.44;
+                driver=next;
+                car=landed;
+                rollCar(driver,car,p,blocks);
+            } else {
+                // Lose only a small fraction of horizontal speed on a hard
+                // impact. Kill normal speed so the suspension won't rebound.
+                next.carMotion=level;
+                next.velocity=flat*(1.-.16*smooth(6.,17.,impact));
+                driver=next;
+                car=landed;
+            }
+            return true;
+        }
+        if (collision.length2()>.5) return false;
+        if (penetration>0.) {
+            // During takeoff the rear axle can still ride the last few
+            // centimetres of an inclined deck or the shoulder of a rock.
+            if (penetration>(ride.rock>0. ? .65 : .08)*car.size) return false;
+            flying.center=flying.center+up*penetration;
+            next.foot=flying.center;
+        }
+        driver=next;
+        car=flying;
+        return true;
+    };
+    if (advance(travel) || advance({})) return;
+    // A roof can stop an ascending car. If wedged on the descent, settle
+    // on the closest unobstructed footprint instead of tunnelling through.
+    if (lift>0.) {driver.velocity={}; return;}
+    emergencyStop(driver,car,p,blocks);
+}
+} // namespace
+
 void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blocks& blocks) {
     if (canoe(car.finish/2)) return paddle(driver,car,m,p,blocks);
     if (!automobile(car.finish/2)) return;
-    // All integrated state is in the replicated pose. The chassis pitch and
-    // roll are reconstructed at the wheel contacts on every predicted step.
+    if (driver.carMotion.airTicks==CarMotion::unsettled) return;
+    if (driver.carMotion.tipTicks) return rollCar(driver,car,p,blocks);
+    if (driver.carMotion.airTicks) return flyCar(driver,car,m,p,blocks);
     const Frame f=driver.axes;
     Vec forward=f.forward(0.);
-    double v=dot(driver.velocity,forward);
+    const double vertical=dot(driver.velocity,f.y);
+    const Vec horizontal=driver.velocity-f.y*vertical;
+    double v=dot(horizontal,forward);
     bool braking=m.forward*v<0;
     if (!m.forward || braking || m.sprint) {
         double drag=m.sprint ? 12.3 : braking ? 15. : .94+.0038*v*v;
@@ -1053,14 +1430,19 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     // Bicycle steering follows the direction of travel. Reduce lock as
     // speed rises, preserving a tight turning circle while parking.
     double axle=std::max(1.65,car.halfExtents().z*1.28);
-    double yaw=m.strafe*tick*v*.648/(axle+.455*fabs(v))*(m.sprint ? 1.48 : 1.);
+    const double fast=smooth(5.,24.,fabs(v));
+    double yaw=m.strafe*tick*v*.83/(axle+(.30+.07*fast)*fabs(v))*(m.sprint ? 1.34 : 1.);
     Vec heading=f.forward(yaw);
-    Vec velocity=driver.velocity+forward*(v-dot(driver.velocity,forward));
+    Vec velocity=horizontal+forward*(v-dot(horizontal,forward));
     Vec slip=velocity-heading*dot(heading,velocity);
     // Locked rear wheels can swing out at speed, but regain grip when
     // stopping so the car doesn't creep sideways after a handbrake turn.
-    double grip=m.sprint ? 14.-11.4*std::clamp(fabs(v)/5.,0.,1.) : 14.;
+    double grip=m.sprint ? 14.-11.2*std::clamp(fabs(v)/5.,0.,1.) : mix(14.,6.7,fast);
+    const double speed=velocity.length();
     velocity=velocity-slip*(1.-exp(-grip*tick));
+    // Rolling tyres redirect much of the side slip into the new heading.
+    if (!m.sprint && speed>2. && velocity.length2()>1.)
+        velocity=unit(velocity)*std::min(24.,mix(velocity.length(),speed,.69));
     if (velocity.length2()<.0004) {
         driver.velocity={};
         return;
@@ -1070,12 +1452,46 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     auto attempt=[&](Vec travel, Vec facing) {
         Block next=car;
         next.center=driver.foot+travel*tick;
-        if (!road.settle(next,facing)) return false;
+        Road::Ride ride;
+        if (!road.settle(next,facing,&ride)) return false;
+        const double rate=-dot(travel,next.axes.y)/dot(f.y,next.axes.y);
+        const double speedNow=travel.length();
+        const double bump=smooth(.11,.84,ride.rock/car.size)*smooth(4.,13.,speedNow);
+        const bool kick=bump>.035 && ride.lift>0. && !ride.steep;
+        // At a convex crest the ground falls away faster than gravity can
+        // pull the wheels down. Carry the approach velocity over the lip.
+        const double lip=ride.steep ? ride.center : ride.lift;
+        const bool launch=speedNow>7. && vertical>1.35 && vertical-rate>.53 &&
+                          vertical*tick>lip+.005;
+        if ((kick || launch) && lip<.82*car.size) {
+            Body airborne{orient(unit(next.center),cross(facing,f.y)),next.center};
+            airborne.carMotion=carMotionFor(airborne.axes,car.axes);
+            airborne.carMotion.airTicks=1;
+            const double impulse=kick ? std::min(9.,(.10+.33*bump)*speedNow) : 0.;
+            double rise=std::max(vertical,impulse);
+            if (kick) {
+                auto& state=airborne.carMotion;
+                state.pitch=std::clamp(state.pitch+std::copysign(.029*impulse,v),-.74,.74);
+                state.roll=std::clamp(state.roll+.82*ride.imbalance/car.size,-1.25,1.25);
+                travel=travel*(1.-.076*bump);
+            }
+            next.center=driver.foot+travel*tick+f.y*std::max(rise*tick,lip);
+            next.axes=chassis(airborne);
+            if (road.contact(next,true).length2()<.5) {
+                airborne.foot=next.center;
+                airborne.velocity=vehicleSpeed(travel,f.y,rise);
+                car=next;
+                driver=airborne;
+                return true;
+            }
+        }
+        if (!ride.supported) return false;
         normal=road.contact(next);
         if (normal.length2()>.5) return false;
         car=next;
         Vec up=unit(car.center);
-        driver={orient(up,cross(facing,up)),car.center,travel-up*dot(travel,up)};
+        driver={orient(up,cross(facing,up)),car.center,vehicleSpeed(travel-up*dot(travel,up),up,rate)};
+        driver.carMotion=carMotionFor(driver.axes,car.axes);
         return true;
     };
     if (attempt(velocity,heading)) return;
@@ -1086,14 +1502,14 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     driver.velocity={};
 }
 
-void land(Body& rider, const Block& boat, const Planet& p, const Blocks& blocks) {
-    if (automobile(boat.finish/2)) return leaveCar(rider,boat,p,blocks);
+void land(Body& rider, const Block& boat, const Planet& p, const Blocks& blocks, int seat) {
+    if (automobile(boat.finish/2)) return leaveCar(rider,boat,p,blocks,seat);
     rider.velocity={};
     const double width=boat.halfExtents().x+.46;
-    const Vec start=boat.center;
+    const Vec start=boat.center+boat.axes.z*seatOffset(boat,seat).z;
     double best=p.radius-.01;
     for (double dx : {width,-width}) {
-        Vec up=unit(boat.center+boat.axes.x*dx);
+        Vec up=unit(start+boat.axes.x*dx);
         double level=std::max(p.radius,walkRadius(p,up));
         // Prefer a low dock to dropping the traveler between a pier and hull.
         for (const auto& b : blocks) {
@@ -1241,6 +1657,24 @@ bool joinStructure(Hit& hit, const Block& base, const Blocks& blocks) {
 }
 } // namespace
 
+// Each component keeps its own separating axes (including a swung leaf).
+// Never test a user-built desk against the entire volume of a tower.
+static bool partsIntersect(const Block& a, const Block& b, bool trim) {
+    const Vec delta=a.center-b.center;
+    auto separates=[&](Vec n) {
+        const double x=a.support(n), y=b.support(n);
+        const double embed=trim ? std::min(.18,.9*std::min(x,y)) : .002;
+        return fabs(dot(delta,n))+embed>=x+y;
+    };
+    if (separates(a.axes.x) || separates(a.axes.y) || separates(a.axes.z) ||
+        separates(b.axes.x) || separates(b.axes.y) || separates(b.axes.z)) return false;
+    for (Vec u : {a.axes.x,a.axes.y,a.axes.z})
+        for (Vec v : {b.axes.x,b.axes.y,b.axes.z}) {
+            Vec n=cross(u,v);
+            if (n.length2()>1.e-12 && separates(unit(n))) return false;
+        }
+    return true;
+}
 bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
     int slot = next.finish / 2;
     Vec up = unit(next.center);
@@ -1254,35 +1688,21 @@ bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
     }
     if (next.center.length() < walkRadius(p, up) - burial)
         return false;
-    // Tilted boxes also separate along edge cross-products. Keep the same
-    // two millimetre tolerance for contacts along every unit axis.
+    const double bound=solidRadius2(next);
     for (const auto& o : blocks) {
         if (foliage(o.finish/2)) continue;
         Vec d = next.center - o.center;
-        if (o.id == next.id || d.length2() > 2.*(o.halfExtents().length2() + next.halfExtents().length2()))
+        if (o.id == next.id || d.length2() > 2.*(solidRadius2(o)+bound))
             continue;
-        auto separates = [&](Vec n) {
-            // Seat mouldings and window frames in shallow wall reveals.
-            // A butt joint still uses the original tolerance for other kits.
-            const bool trim = architecture(slot) || architecture(o.finish/2);
-            double embed = trim ? std::min(.18,.9*std::min(o.support(n),next.support(n))) : .002;
-            return fabs(dot(d,n))+embed >= o.support(n)+next.support(n);
-        };
-        bool separate = separates(next.axes.x) || separates(next.axes.y) || separates(next.axes.z) ||
-                        separates(o.axes.x) || separates(o.axes.y) || separates(o.axes.z);
-        if (!separate)
-            for (Vec a : {next.axes.x,next.axes.y,next.axes.z})
-                for (Vec b : {o.axes.x,o.axes.y,o.axes.z}) {
-                    Vec n = cross(a,b);
-                    if (n.length2()>1.e-12 && separates(unit(n))) separate = true;
-                }
-        if (!separate)
-            return false;
+        const bool trim=architecture(slot) || architecture(o.finish/2) || door(slot) || door(o.finish/2);
+        if (eachSolid(next,[&](const Block& a) {
+            return eachSolid(o,[&](const Block& b){return partsIntersect(a,b,trim);});
+        })) return false;
     }
     return true;
 }
 // Intersect in the block's own tangent frame, retaining the actual hit face.
-static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, double margin = 0, bool collision = false) {
+static double raySolid(const Block& block, Vec origin, Vec dir, Vec& normal, double margin, bool collision) {
     Vec o = block.axes.local(origin - block.center), d = block.axes.local(dir);
     Vec half = collision ? block.collisionHalf() : block.halfExtents();
     double nearT = 0, farT = 1e9;
@@ -1304,6 +1724,21 @@ static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, doubl
         !slab(o.z, d.z, block.axes.z, half.z))
         return 1e9;
     return nearT;
+}
+static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, double margin = 0, bool collision = false) {
+    if (!hasDoor(block)) return raySolid(block,origin,dir,normal,margin,collision);
+    // Most camera rays miss the building entirely. Reject them before
+    // testing the separate walls, door frame, floor, roof and movable leaves.
+    Vec face;
+    const double extra=doorOpen(block) ? doorway(block).leafWidth() : 0.;
+    if (raySolid(block,origin,dir,face,margin+extra,collision)>=1.e9) return 1.e9;
+    double first=1.e9;
+    eachSolid(block,[&](const Block& piece) {
+        const double t=raySolid(piece,origin,dir,face,margin,collision);
+        if (t<first) {first=t; normal=face;}
+        return first==0.;
+    });
+    return first;
 }
 // Sweep an expanded box for near-plane clearance and sample the same relief
 // (including climbable boulders) that supports the player.
@@ -1339,7 +1774,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     double end = reach;
     const Block* found = nullptr;
     for (auto& obj : blocks) {
-        if ((obj.center - o).length2() > 2.*(reach*reach+obj.halfExtents().length2()))
+        if ((obj.center - o).length2() > 2.*(reach*reach+solidRadius2(obj)))
             continue;
         Vec normal;
         double t = rayBox(obj, o, dir, normal);
@@ -1379,7 +1814,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
                 auto& boat=h.preview;
                 boat.finish=material*2;
                 boat.size=size;
-                boat.center=h.normal*(p.radius+canoeFreeboard);
+                boat.center=h.normal*(p.radius+canoeFreeboard*boat.size);
                 boat.axes=orient(h.normal,cross(h.normal,b.axes.forward(yaw)));
                 h.canPlace=!boat.overlaps(b.foot) && afloat(p,boat,blocks);
                 return h;
@@ -1400,7 +1835,16 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         if (east.length2() < 1.e-8) east = cross(b.axes.forward(yaw), up);
         return orient(up, east);
     };
-    if (next.prop()) {
+    if (join && !terrain && (door(material) || glazing(material)) && std::abs(dot(h.normal,unit(h.point)))<.35) {
+        h.target=found->id;
+        if (!wallOpening(*found,h)) return h;
+        Block fitted=next;
+        fitted.id=found->id;
+        h.canPlace=fitted.withinReach(o,reach) && !fitted.overlaps(b.foot) && canFit(fitted,blocks,p);
+        h.inset=true;
+        return h;
+    }
+    if (next.prop() || door(material) || tower(material) || glazing(material)) {
         // Props have an independent base at the actual ray intersection.
         // Flush on a deck, slightly buried on soil so the rim doesn't float.
         Vec up = unit(h.point);
@@ -1414,7 +1858,12 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         double depth = next.support(h.normal);
         if (terrain)
             depth -= size * (foliage(material) ? .012 : next.furniture() ? .022 : material == 3 ? .07 : .05);
-        else if (dot(h.normal, up) <= .65) {
+        else if ((door(material) || glazing(material)) && fabs(dot(h.normal,up))<.35) {
+            // Keep the frame flush to the wall, with the finished side
+            // facing the person placing it, including on the reverse face.
+            next.axes=orient(up,cross(up,h.normal));
+            depth=next.support(h.normal);
+        } else if (dot(h.normal, up) <= .65) {
             // Side placement offsets the center horizontally. Turn toward
             // the player from that center and solve for a flush contact.
             double low = 0, high = next.halfExtents().length();

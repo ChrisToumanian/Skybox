@@ -1,5 +1,7 @@
 #include "renderer.hpp"
 #include "car_entry.hpp"
+#include "seating.hpp"
+#include "doors.hpp"
 #include "visuals.hpp"
 #include "sound.hpp"
 #include <windowsx.h>
@@ -11,7 +13,9 @@
 #include <sstream>
 #include <thread>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace skybox {
 using Clock = std::chrono::steady_clock;
@@ -165,12 +169,46 @@ class Game {
     std::unique_ptr<Renderer> renderer;
     Planet planet;
     Blocks blocks;
+    // The simulation needs a contiguous vector. Index it by stable server ID
+    // so a packet full of additions or evictions costs one lookup per object.
+    using ObjectRows = std::unordered_map<uint32_t, size_t>;
+    ObjectRows blockRows;
+    struct Landing {
+        Blocks pieces;
+        ObjectRows rows;
+    };
+    std::optional<Landing> arrivingRegion;
+    bool regionReady = false, objectsDirty = false;
+    void clearRegion() {
+        blocks.clear();
+        blockRows.clear();
+        arrivingRegion.reset();
+        regionReady = objectsDirty = false;
+    }
     View view;
     Vec previousFoot;
     UiState ui;
     Visuals visuals;
     size_t iconBytes = 0;
     int iconSlot = 0;
+    bool previewsRequested=false, previewsReady=false, fullCatalogProbe=false;
+    std::vector<std::pair<int,int>> survey;
+    void requestPreviews() {
+        if (!previewsRequested) net->sendLine("PREVIEWS");
+        previewsRequested=true;
+    }
+    void requestInventory() {
+        if (!ui.inWorld) return;
+        if (ui.catalog() || ui.toolsOpen || fullCatalogProbe) requestPreviews();
+        for (int item : ui.shortcuts) if (item>0 && item<=materialCount) {
+            requestPreviews();
+            visuals.need(*net,renderer->furniture,item-1);
+        }
+        if (fullCatalogProbe || ui.catalog())
+            for (int slot=tv;slot<materialCount;++slot)
+                if (fullCatalogProbe || UiState::materialTab(slot)==ui.category)
+                    visuals.need(*net,renderer->furniture,slot);
+    }
     std::string sessionName;
     std::unique_ptr<Channel> net;
     std::future<std::unique_ptr<Channel>> connecting;
@@ -199,6 +237,7 @@ class Game {
     }
     struct Remote {
         Visitor shown, target;
+        CarEntry entry;
         Vec velocity{}; // Estimated between network snapshots for swim poses.
         double received = 0;
     };
@@ -209,7 +248,9 @@ class Game {
     double pickYaw = 0, pickPitch = 0;
     bool turning = false, scrolling = false;
     UINT cameraButton = 0;
-    bool handHover = false;
+    HCURSOR handHover = nullptr;
+    int pressedSeat = 0;
+    bool braking = false;
     uint32_t pressedObject = 0;
     LPARAM objectDown = 0;
     int turnX = 0, turnY = 0;
@@ -327,7 +368,7 @@ class Game {
         double target = zoomSteps ? std::min(24., 2.8*std::pow(1.22,zoomSteps-1)) : 0.;
         if (view.self.driving) {
             const double speed=view.body.velocity.length();
-            target=std::min(24.,std::max(5.7,target+1.47)+.075*speed);
+            target=std::min(24.,std::max(5.7*std::max(1.,view.self.vehicleScale),target+1.47)+.075*speed);
             if (!cameraButton && !middleWalk.dragged && speed>1.) {
                 view.yaw=std::remainder(view.yaw,6.28318530718)*exp(-3.8*dt);
                 orbit=0.;
@@ -479,7 +520,7 @@ class Game {
         lastStance = supportNormal = {};
         transition = 0;
         updatingTools = false;
-        blocks.clear();
+        clearRegion();
         pending.clear();
         sequence = 0;
         view = {};
@@ -495,6 +536,8 @@ class Game {
         renderer->furniture.clear();
         assets = {};
         visuals = {};
+        previewsRequested=previewsReady=false;
+        survey.clear();
         spawnCommand=false;
         iconBytes=0;
         for (int i=0;i<materialCount;++i) renderer->ui.loadIcon(i,{});
@@ -637,6 +680,21 @@ class Game {
                     spawnCommand=false;
                 } else if (!ui.environment()) message(d.status,3);
             }
+        } else if (key == "TPPIN" && ui.travelCapable) {
+            Vec point;
+            std::string label;
+            if (!(data >> point) || !(fabs(point.length()-planet.radius)<500) ||
+                !std::getline(data >> std::ws,label)) return false;
+            label=travelName(label);
+            if (label.empty() || !_stricmp(label.c_str(),"Spawn")) return false;
+            auto& pins = ui.travelPins;
+            auto it=std::find_if(pins.begin(),pins.end(),[&](const auto& pin) {
+                return !_stricmp(pin.name.c_str(),label.c_str());
+            });
+            if (it!=pins.end()) *it={label,point};
+            else if (pins.size()<maxTravelPins) pins.push_back({label,point});
+            else return false;
+            renderer->ui.cached.clear();
         } else if (key == "SPAWN" && ui.spawnCapable) {
             Vec homePoint;
             if (!(data >> homePoint) || !(fabs(homePoint.length()-planet.radius)<500)) return false;
@@ -677,11 +735,16 @@ class Game {
             sequence = 0;
             pending.clear();
             nearby.clear();
-            blocks.clear();
+            clearRegion();
             view = {};
             landmarks.clear();
+            ui.travelPins.clear();
+            ui.settlements.clear();
+            survey.clear();
             carEntry={};
             boatId = 0;
+            ui.inVehicle=ui.passenger=ui.drivingCar=false;
+            view.vehicleLights.clear();
             restGoal = 0;
             resetStorm();
             view.body = {orient(unit(foot), east), foot};
@@ -747,18 +810,36 @@ class Game {
                 return false;
             ui.spawnCapable = bool(data >> capability) && capability == "SPAWN";
             ui.canShareLight = bool(data >> capability) && capability == "FLASH";
+            ui.travelCapable = bool(data >> capability) && capability == "TP";
+            ui.travelPins.clear();
             if (!ui.canFurnish)
                 for (auto& item : ui.hands)
                     if (item > 6)
                         item = -1;
+        } else if (key=="SURVEY") {
+            survey.clear();
+        } else if (key=="TOWN") {
+            unsigned code;
+            while (data>>code) {
+                if (code>=(1u<<27) || survey.size()>=4096) return false;
+                survey.emplace_back(code%16384,code/16384);
+            }
+            if (!data.eof()) return false;
+        } else if (key=="SURVEY_END") {
+            ui.settlements.swap(survey);
+            renderer->ui.cached.clear();
+        } else if (key=="PREVIEWS_OK") {
+            previewsReady=true;
         } else if (key == "ICON") {
             if (!(data >> iconSlot >> iconBytes) || iconSlot<0 || iconSlot>=materialCount || iconBytes>16384)
                 return false;
             if (!iconBytes) renderer->ui.loadIcon(iconSlot,{});
         } else if (key == "ASSET") {
             int slot;
-            if (!visuals.announce(*net, renderer->furniture, data, slot))
-                return false;
+            if (!visuals.announce(renderer->furniture, data, slot)) return false;
+            if (ui.inWorld && (ui.material==slot || std::any_of(blocks.begin(),blocks.end(),
+                    [slot](const Block& b){return b.finish/2==slot;})))
+                visuals.need(*net,renderer->furniture,slot);
             assetChanged(slot);
         } else if (key == "CHUNK") {
             return visuals.begin(data);
@@ -817,6 +898,16 @@ class Game {
             double estimate = now() - t - (now() - pingTime) * .5;
             if (fabs(estimate - epoch) > .1)
                 epoch = estimate;
+        } else if (key == "LIGHTS") {
+            uint32_t id;
+            int mode;
+            if (!(data>>id>>mode) || !id || mode < -1 || mode > 1) return false;
+            if (mode<0) view.vehicleLights.erase(id);
+            else if (blockRows.count(id)) view.vehicleLights[id]=mode!=0;
+        } else if (key == "HORN") {
+            Vec at;
+            if (!(data>>at) || !((at-view.body.foot).length2()<110.*110.)) return true;
+            sound.horn(at);
         } else if (key == "VISITOR") {
             Visitor other;
             if (!(data >> other.id >> other.foot >> other.forward >> other.stride >> other.name) ||
@@ -832,7 +923,9 @@ class Game {
             // A snapshot can already be in flight when we opt in.
             if (ui.canShareLight && data >> other.lightOn >> other.posture &&
                 (other.posture<0 || other.posture>3)) return false;
-            if (other.posture==1) data >> other.seatId;
+            if (other.posture==1 && (data >> other.seatId) && !(data>>std::ws).eof()) {
+                if (!(data>>other.vehicleSeat) || other.vehicleSeat<0 || other.vehicleSeat>3) return false;
+            }
             if (!other.posture && planet.ocean) {
                 bool swimming;
                 // Older servers provide position only. With the new server,
@@ -842,28 +935,46 @@ class Game {
             }
             if (nearby.size() < 64 || nearby.count(other.id)) {
                 auto& player = nearby[other.id];
-                if ((other.foot - player.shown.foot).length2() > 9.)
+                auto* mount=other.seatId ? hull(blocks,other.seatId) : nullptr;
+                if (other.seatId!=player.target.seatId) {
+                    player.entry={};
+                    if (mount && player.received>0 && (mount->center-player.target.foot).length2()<64.)
+                        player.entry.begin(*mount,player.target.foot,true,view.seconds,other.vehicleSeat);
+                }
+                if ((other.foot - player.shown.foot).length2() > (mount ? 100. : 9.))
                     player.shown = other;
                 player.shown.name = other.name;
                 player.shown.outfit = other.outfit;
                 player.shown.wardrobe = other.wardrobe;
                 const double received = now(), interval = received - player.received;
                 Vec displacement = other.foot - player.target.foot;
-                if (displacement.length2() > 9. || interval > .4)
+                if (displacement.length2() > (mount ? 100. : 9.) || interval > .4)
                     player.velocity = {};
                 else if (interval > .04)
                     player.velocity = displacement / interval;
                 player.target = other;
                 player.received = received;
             }
-        } else if (key == "ARRIVE") {
-            resetStorm();
+        } else if (key == "REGION" && ui.inWorld && !arrivingRegion) {
+            // A large landing may span several reads. Keep the old floor,
+            // scenery and camera together until the new position arrives.
+            arrivingRegion.emplace();
+            regionReady = false;
+        } else if (key == "ARRIVE" && arrivingRegion) {
             Vec foot, east;
             std::string name;
-            if (!(data >> foot >> east >> name) || !validName(name) ||
+            if (!(data >> foot >> east) || !std::getline(data >> std::ws,name) ||
+                (name=travelName(name)).empty() ||
                 !(fabs(foot.length() - planet.radius) < 500 && fabs(east.length() - 1) < .001 &&
                   fabs(dot(unit(foot), east)) < .001))
                 return false;
+            resetStorm();
+            if (ui.page == Page::Edit) endPreview();
+            pressedObject = continueId = 0;
+            blocks.swap(arrivingRegion->pieces);
+            blockRows.swap(arrivingRegion->rows);
+            arrivingRegion.reset();
+            objectsDirty = false;
             view.body = {orient(unit(foot), east), foot};
             previousFoot = foot;
             elapsed = 0;
@@ -876,6 +987,8 @@ class Game {
             view.self = {};
             carEntry={};
             boatId = 0;
+            ui.inVehicle=ui.passenger=ui.drivingCar=false;
+            view.vehicleLights.clear();
             restGoal = 0;
             lastStance = supportNormal = {};
             view.pitch = zoomSteps ? -.32 : -.125;
@@ -884,7 +997,9 @@ class Game {
             renderer->reset(planet, view.body, blocks);
             checkFloor = true;
             message(name, 3);
-        } else if (key == "BLOCK") {
+        } else if (key == "STREAMED" && ui.inWorld && !arrivingRegion) {
+            regionReady = true;
+        } else if (key == "BLOCK" || (key == "LOAD" && ui.inWorld && !arrivingRegion)) {
             Block b;
             if (!(data >> b))
                 return false;
@@ -894,16 +1009,27 @@ class Game {
                 data >> std::ws;
                 if (!data.eof() && (!(data >> b.stretch) || !validStretch(b.stretch))) return false;
             }
-            auto it = std::find_if(blocks.begin(), blocks.end(), [&](auto& o) { return o.id == b.id; });
-            if (it != blocks.end()) {
+            visuals.need(*net,renderer->furniture,b.finish/2);
+            auto& pieces = arrivingRegion ? arrivingRegion->pieces : blocks;
+            auto& rows = arrivingRegion ? arrivingRegion->rows : blockRows;
+            const auto [row, added] = rows.try_emplace(b.id, pieces.size());
+            const bool liveEdit = key == "BLOCK" && ui.inWorld && !arrivingRegion;
+            if (added) {
+                if (pieces.size() >= 16384) return false;
+                pieces.push_back(b);
+                if (liveEdit)
+                    sound.edit(true, (b.center - view.body.eye()).length());
+            } else {
+                if (arrivingRegion || !ui.inWorld) return false;
+                auto& previous = pieces[row->second];
                 if (ui.page == Page::Edit && b.id == ui.edit.source.id)
                     endPreview();
-                if (b.furniture() && b.finish != it->finish && ui.buildMode())
+                if (liveEdit && b.furniture() && b.finish != previous.finish && ui.buildMode())
                     message(materialName(b.finish / 2) +
                                 (display(b.finish / 2) ? (b.finish % 2 ? "   Off" : "   On")
                                                        : (b.finish % 2 ? "   Glow off" : "   Glow on")),
                             1.6);
-                *it = b;
+                previous = b;
                 if (continueId == b.id) {
                     continueId = 0;
                     if (ui.page == Page::Build && !ui.tool) {
@@ -923,14 +1049,9 @@ class Game {
                     }
                 }
                 checkFloor = true;
-            } else if (blocks.size() < 16384) {
-                if (ui.inWorld)
-                    sound.edit(true, (b.center - view.body.eye()).length());
-                blocks.push_back(b);
-            } else
-                return false;
-            if (ui.page != Page::Connecting && !canoe(b.finish/2) && !renderer->inMotion(b.id))
-                renderer->changed(blocks);
+            }
+            if (ui.inWorld && !arrivingRegion && !canoe(b.finish/2) && !renderer->inMotion(b.id))
+                objectsDirty = true;
         } else if (key == "CLEARED" && ui.page == Page::Connecting) {
             uint64_t id;
             unsigned count = 0;
@@ -944,22 +1065,30 @@ class Game {
             double d=(point-view.body.eye()).length();
             if (!renderer->removePlant(id,true)) return false;
             if (d<22.) sound.edit(false,d);
-        } else if (key == "DELETE") {
-            checkFloor = true;
+        } else if ((key == "DELETE" || key == "DROP") && ui.inWorld && !arrivingRegion) {
             uint32_t id;
-            if (!(data >> id))
+            if (!(data >> id) || !id)
                 return false;
+            const auto row = blockRows.find(id);
+            if (row == blockRows.end()) return true;
             if (ui.page == Page::Edit && id == ui.edit.source.id)
                 endPreview();
-            if (continueId == id)
-                continueId = 0;
-            for (auto& o : blocks)
-                if (o.id == id)
-                    sound.edit(false, (o.center - view.body.eye()).length());
-            blocks.erase(
-                std::remove_if(blocks.begin(), blocks.end(), [&](auto& b) { return b.id == id; }),
-                blocks.end());
-            renderer->changed(blocks);
+            if (continueId == id) continueId = 0;
+            if (pressedObject == id) pressedObject = 0;
+            if (key=="DROP" && view.hit.target == id) clearPreview();
+            view.vehicleLights.erase(id);
+            auto& piece = blocks[row->second];
+            if (key == "DELETE") {
+                sound.edit(false, (piece.center - view.body.eye()).length());
+                checkFloor = true;
+            }
+            if (row->second != blocks.size()-1) {
+                piece = blocks.back();
+                blockRows.at(piece.id) = row->second;
+            }
+            blocks.pop_back();
+            blockRows.erase(row);
+            objectsDirty = true;
         } else if (key == "READY" && ui.page == Page::Connecting) {
             previousFoot = view.body.foot;
             elapsed = 0;
@@ -973,17 +1102,13 @@ class Game {
             }
             ui.setHome(view.body.foot,false);
             if (ui.spawnCapable) net->sendLine("WATCHSPAWN");
+            if (ui.travelCapable) net->sendLine("WATCHTP");
             if (ui.canShareLight)
                 net->sendLine("FLASH", int(ui.flash));
             shareOutfit();
             updateCamera(1.);
             play();
-            if (saveProfile())
-                message(keyName(ui.physical('E')) + "   Backpack      " + keyName(ui.physical(VK_TAB)) +
-                            "   Build      " + keyName(ui.physical('M')) + "   Map      F1   Controls",
-                        5);
-            else
-                message("Could not save the player profile.", 6);
+            if (!saveProfile()) message("Could not save the player profile.",6);
         } else if (key == "POSE") {
             Vec foot, east;
             uint32_t ack;
@@ -1006,10 +1131,19 @@ class Game {
             uint32_t riding=0;
             data >> std::ws;
             if (!data.eof() && (!(data >> riding) || !riding)) return false;
-            if (boatId!=riding) {
+            int seat=0;
+            if (riding && !(data>>std::ws).eof() && (!(data>>seat) || seat<0 || seat>3)) return false;
+            if (riding && !(data>>std::ws).eof()) {
+                auto& motion=view.body.carMotion;
+                if (!(data>>motion.airTicks>>motion.tipTicks>>motion.pitch>>motion.roll) ||
+                    motion.airTicks<0 || motion.airTicks>600 || motion.tipTicks< -120 || motion.tipTicks>120 ||
+                    !(fabs(motion.pitch)<=1.21 && fabs(motion.roll)<=1.81)) return false;
+            }
+            if (boatId!=riding || seat!=view.self.vehicleSeat) {
                 carEntry={};
                 if (auto* car=hull(blocks,riding ? riding : boatId); car && !ui.flying)
-                    carEntry.begin(*car,riding ? previousPosition : foot,riding!=0,view.seconds);
+                    carEntry.begin(*car,riding ? previousPosition : foot,riding!=0,view.seconds,
+                                   riding ? seat : view.self.vehicleSeat);
                 boatId=riding;
                 previousFoot=foot;
                 finishMiddleWalk();
@@ -1017,12 +1151,22 @@ class Game {
                 jumpPressed=false;
                 restGoal=riding ? 1 : 0;
                 view.self.seatId=riding;
+                view.self.vehicleSeat=seat;
+                ui.inVehicle=riding!=0;
+                ui.passenger=seat!=0;
                 auto* mount=riding ? hull(blocks,riding) : nullptr;
                 view.self.driving=mount && automobile(mount->finish/2);
+                ui.drivingCar=view.self.driving && !seat;
+                view.self.vehicleScale=mount ? mount->size : 0.;
+                if (riding) {
+                    ui.playerOpen=ui.backpackOpen=ui.toolsOpen=false;
+                    if (ui.scene()) play();
+                    zoomSteps=std::max(1,zoomSteps);
+                }
+                ui.hover=hitButton(win.w,win.h,ui.mx,ui.my,ui);
                 if (view.self.driving) {
                     view.self.restAmount=1.;
                     view.self.posture=1;
-                    zoomSteps=std::max(1,zoomSteps);
                 }
                 if (riding) {
                     view.yaw=orbit=0.;
@@ -1040,7 +1184,7 @@ class Game {
                 auto* boat=hull(blocks,riding);
                 if (!boat) return false;
                 boat->center=foot;
-                boat->axes=orient(view.self.driving ? boat->axes.y : view.body.axes.y,east*(-1.));
+                boat->axes=view.self.driving ? chassis(view.body) : orient(view.body.axes.y,east*(-1.));
             }
             for (auto& input : pending)
                 predict(input);
@@ -1110,6 +1254,13 @@ class Game {
                 return;
             }
         }
+        requestInventory();
+        // Reconcile static batches once per network frame. The renderer
+        // keeps unchanged meshes and schedules visible work first.
+        if (objectsDirty) {
+            renderer->changed(blocks);
+            objectsDirty = false;
+        }
         if (now() - pingTime > 3) {
             net->sendLine("PING");
             pingTime = now();
@@ -1146,14 +1297,21 @@ class Game {
         });
         thunderQueue.erase(end,thunderQueue.end());
     }
+    static void seatRider(Visitor& rider,const Block& boat) {
+        rider.vehicleScale=boat.size;
+        rider.sitOn({boat.id,boat.axes.world(seatOffset(boat,rider.vehicleSeat)),boat.axes.z,boat.axes.y});
+    }
     void predict(const Motion& m) {
         if (boatId) {
+            if (ui.passenger) return;
             if (auto* boat=hull(blocks,boatId)) drive(view.body,*boat,m,planet,blocks);
             return;
         }
         std::vector<Body> copies;
         if (planet.avatars && !m.flying && !view.body.swimming(planet) && (m.forward || m.strafe)) {
             for (const auto& pair : nearby) {
+                const auto seat=pair.second.target.seatId;
+                if (seat && hull(blocks,seat)) continue;
                 Vec foot = pair.second.target.foot;
                 if ((foot-view.body.foot).length2()<5. && now()-pair.second.received<.7)
                     copies.push_back({northFrame(unit(foot)), foot});
@@ -1176,8 +1334,11 @@ class Game {
         bool audible = ui.page == Page::Play || ui.buildMode();
         bool submerged = planet.ocean && view.body.eye().length() < planet.radius;
         sound.ambience(dt, audible, submerged);
-        sound.motor(dt, audible && view.self.driving, view.body, forwardInput(),
-                    keys[ui.physical(VK_SPACE)] || keys[ui.physical(VK_SHIFT)]);
+        // A held S stops the car. Reverse requires releasing it and pressing
+        // again from rest, including after a correction from the host.
+        if (!ui.drivingCar || !keys[ui.physical('S')]) braking=false;
+        else if (keys[ui.physical('W')] || dot(view.body.velocity,view.body.axes.forward(0.))>.01) braking=true;
+        sound.motor(dt,audible && view.self.driving,view.body,ui.passenger ? 0 : forwardInput(),braking);
         sound.television(dt, audible, submerged, view.body.eye(),
                          view.body.axes.world({cos(view.yaw),0,sin(view.yaw)}), blocks);
         view.visitors.clear();
@@ -1191,25 +1352,30 @@ class Game {
                 sample.clock=view.seconds;
                 sample.useLight(dest.lightOn,dt);
                 sample.seatId=dest.seatId;
+                sample.vehicleSeat=dest.vehicleSeat;
                 sample.restToward(dest.posture,dt);
                 if (sample.posture==1 && dest.posture==1)
                     sample.sitOn(dest.seatId ? nearbySeat(dest.foot,blocks,dest.seatId) : BenchSeat{});
                 else if (!sample.posture) sample.sitOn({});
                 double weight = 1. - exp(-dt * 18.);
-                Vec travel = dest.foot - sample.foot;
+                // Moving hulls replicate more often than visitor poses. Keep
+                // the seated group on a common, smoothly followed centre.
+                auto* mount=dest.seatId ? hull(blocks,dest.seatId) : nullptr;
+                const Vec goal=mount ? mount->center : dest.foot;
+                Vec travel = goal - sample.foot;
                 const bool afloat = dest.swim > .5;
                 // Use snapshot-to-snapshot speed. Differentiating the
                 // eased position would make the stroke pulse on each packet.
                 Vec velocity = remote.velocity;
                 double motion = afloat ? smooth(.46,2.68,velocity.length()) : smooth(.005,.085,travel.length());
                 sample.movement = mix(sample.movement, motion, weight);
-                sample.foot = sample.foot + (dest.foot - sample.foot) * weight;
+                sample.foot = sample.foot + travel * weight;
                 sample.forward = unit(sample.forward + (dest.forward - sample.forward) * weight);
                 sample.stride += remainder(dest.stride - sample.stride, 6.283185307) * weight;
                 sample.sprint = mix(sample.sprint, afloat ? smooth(3.2,5.1,velocity.length()) : 0., weight);
                 updateSwimPose(sample, velocity, afloat, dt);
                 if (planet.avatars && showPlayers) {
-                    if ((sample.foot - view.body.foot).length2() > .32)
+                    if ((boatId && sample.seatId==boatId) || (sample.foot - view.body.foot).length2() > .32)
                         view.visitors.push_back(sample);
                 }
                 ++i;
@@ -1237,8 +1403,8 @@ class Game {
         }
         carEntry={};
         bool swimming = view.body.swimming(planet);
-        const int walkInput = forwardInput();
-        const int sideInput = keys[ui.physical('D')] - keys[ui.physical('A')];
+        const int walkInput = ui.passenger ? 0 : forwardInput();
+        const int sideInput = ui.passenger ? 0 : keys[ui.physical('D')] - keys[ui.physical('A')];
         // Approaching the seat usually leaves the camera pointing into the
         // bench. Walk out on the seated side and let follow mode catch up.
         if (!boatId && restGoal==1 && view.self.bench && view.self.restAmount>.65 && walkInput>0 &&
@@ -1277,11 +1443,12 @@ class Game {
         while (elapsed >= tick) {
             elapsed -= tick;
             previousFoot = view.body.foot;
+            if (ui.passenger) continue; // driven entirely by the host's hull updates
             Motion m;
             m.forward = walkInput;
             m.strafe = strafeInput;
-            m.sprint = view.self.driving ? keys[ui.physical(VK_SPACE)] || keys[ui.physical(VK_SHIFT)]
-                                         : sprintInput();
+            m.sprint = view.self.driving ? braking : sprintInput();
+            if (braking) m.forward=0;
             m.flying = ui.flying;
             // Turn on the fixed movement tick so prediction and the server
             // both follow the same arc at any render rate. A held left drag
@@ -1302,7 +1469,8 @@ class Game {
             m.pitch = view.pitch;
             // An in-place turn still sends its facing to the server.
             if (angle == 0. && !m.forward && !m.strafe && !m.vertical && !view.body.swimming(planet) && !checkFloor &&
-                !view.body.jumpBuffer && view.body.velocity.length2() == 0)
+                !view.body.jumpBuffer && !view.body.carMotion.airTicks && !view.body.carMotion.tipTicks &&
+                view.body.velocity.length2() == 0)
                 continue;
             checkFloor = false;
             m.seq = ++sequence;
@@ -1324,23 +1492,24 @@ class Game {
             pending.push_back(m);
             net->sendLine("MOVE", m.seq, m.yaw, m.forward, m.strafe, m.sprint, m.vertical, m.pitch, int(m.waterJump));
         }
-        if (boatId) view.self.sitOn(nearbySeat(view.body.foot,blocks,boatId));
+        if (boatId) {
+            if (auto* boat=hull(blocks,boatId)) seatRider(view.self,*boat);
+            auto lights=view.vehicleLights.find(boatId);
+            ui.headlights=lights!=view.vehicleLights.end() ? lights->second :
+                automaticHeadlights(dot(sunlight(hourAt(planet,view.seconds)),unit(view.body.foot)));
+        }
         bool onFoot = !boatId && !ui.flying && !swimming && view.body.velocity.length2() < .001;
         bool moving = walkInput || strafeInput;
         bool afloat = !boatId && !ui.flying && view.body.swimming(planet);
         double effort = afloat ? smooth(.46,2.68,view.body.velocity.length()) : (onFoot && moving ? 1. : 0.);
         walking = mix(walking, effort, 1-std::exp(-15*dt));
         updateCamera(dt);
-        if (!ui.flying && !swimming && view.body.swimming(planet))
-            message(keyName(ui.physical(VK_SPACE)) + "   Rise      " + keyName(ui.physical(VK_CONTROL)) +
-                        "   Dive",
-                    3);
         if (!canPoint() || !ui.tool) {
             clearPreview();
             return;
         }
         double yaw, pitch;
-        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,nullptr,canoe(ui.material))) {
+        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,canoe(ui.material))) {
             view.fade = std::max(0., view.fade - dt * 4.7);
             if (!view.fade) view.hit = {};
             return;
@@ -1374,7 +1543,7 @@ class Game {
             if (e.handle < 0)
                 e.project(win.w, win.h, camera(), view.yaw, view.pitch);
             if (renderer->editing.id != e.preview.id || renderer->editing.paint != e.preview.paint ||
-                renderer->editing.finish != e.preview.finish ||
+                renderer->editing.finish != e.preview.finish || renderer->editing.size != e.preview.size ||
                 (renderer->editing.stretch - e.preview.stretch).length2() > 1.e-14 ||
                 (renderer->editing.center - e.preview.center).length2() > 1.e-14 ||
                 (renderer->editing.axes.x - e.preview.axes.x).length2() > 1.e-14 ||
@@ -1396,27 +1565,43 @@ class Game {
         std::vector<std::pair<Block*,Block>> poses;
         auto alignHull=[&](Visitor& rider,Vec bow) {
             if (auto* boat=hull(blocks,rider.seatId)) {
-                poses.emplace_back(boat,*boat);
-                boat->center=rider.foot;
                 rider.driving=automobile(boat->finish/2);
-                Vec up=rider.driving ? boat->axes.y : unit(rider.foot);
-                boat->axes=orient(up,cross(up,bow));
+                if (std::none_of(poses.begin(),poses.end(),[&](const auto& pose){return pose.first==boat;})) {
+                    poses.emplace_back(boat,*boat);
+                    boat->center=rider.foot;
+                    // The car already has full pitch and roll from chassis()
+                    // or the remote hull. Uprighting it here loses bank and
+                    // flips the driver's seat at the top of a rollover.
+                    if (!rider.driving) {
+                        Vec up=unit(rider.foot);
+                        boat->axes=orient(up,cross(up,bow));
+                    }
+                }
+                rider.foot=boat->center;
+                seatRider(rider,*boat);
                 if (rider.driving) {
                     rider.enclosed=!openCar(boat->finish/2);
                     rider.posture=1;
                     rider.restAmount=1.;
                     rider.movement=rider.air=rider.drawLight=0.;
                     rider.outfit&=~64;
-                    rider.sitOn(nearbySeat(rider.foot,blocks,boat->id));
                 }
             }
         };
         if (boatId) alignHull(shown.self,shown.body.axes.forward(0.));
-        for (auto& other:shown.visitors)
-            if (other.seatId && other.seatId!=boatId && other.bench)
-                alignHull(other,other.seatFront);
+        for (bool passengers : {false,true})
+            for (auto& other:shown.visitors)
+                if (other.seatId && (other.vehicleSeat>0)==passengers && other.bench)
+                    alignHull(other,other.seatFront);
         if (carEntry.active(shown.seconds))
-            if (auto* car=hull(blocks,carEntry.id)) carEntry.show(*car,shown,shown.seconds);
+            if (auto* car=hull(blocks,carEntry.id)) carEntry.show(*car,shown,shown.seconds,shown.self);
+        for (auto& other:shown.visitors) {
+            auto it=nearby.find(other.id);
+            if (it==nearby.end()) continue;
+            const auto& entry=it->second.entry;
+            if (entry.active(shown.seconds))
+                if (auto* car=hull(blocks,entry.id)) entry.show(*car,shown,shown.seconds,other);
+        }
         renderer->draw(shown, blocks, win.w, win.h, ui);
         for (auto& pose:poses) *pose.first=pose.second;
     }
@@ -1443,96 +1628,119 @@ class Game {
         return unit(f + r * ((2 * ui.mx - win.w) * viewScale / win.h) +
                     u * ((win.h - 2 * ui.my) * viewScale / win.h));
     }
-    bool pointerAim(double& yaw, double& pitch, double limit, uint32_t* playTarget=nullptr,
-                    bool water=false) const {
+    bool pointerAim(double& yaw, double& pitch, double limit, bool water=false) const {
         const auto& axes = view.body.axes;
         Vec ray = axes.local(cursorRay());
         Hit contact = aim(camera(), atan2(ray.x, -ray.z), asin(std::clamp(ray.y, -1., 1.)),
                           planet, blocks, cell, zoom + limit,water ? ui.material : 0);
         if (!contact.valid) return false;
-        if (playTarget) {
-            if (!contact.target) return false;
-            *playTarget=contact.target;
-        }
         Vec delta = contact.point - view.body.eye();
         if (delta.length2() > limit*limit || delta.length2() < 1.e-8) return false;
         ray = axes.local(unit(delta));
         yaw = atan2(ray.x, -ray.z);
         pitch = asin(std::clamp(ray.y, -1., 1.));
         auto hit = aim(view.body, yaw, pitch, planet, blocks, cell, limit,water ? ui.material : 0);
-        // Play interactions use the whole object. An orbiting camera and
-        // the player's eye may see different sides of the same object.
-        return hit.valid && hit.target == contact.target &&
-               (playTarget || (hit.point-contact.point).length2() < .0025);
+        return hit.valid && hit.target == contact.target && (hit.point-contact.point).length2() < .0025;
     }
-    // A nearby door takes precedence over the accessory. Test from the
-    // driver's eye so parked cars behind walls can't steal an F press.
-    bool useCar() {
-        if (!net || ui.page!=Page::Play || ui.menu() || ui.flying) return false;
-        if (carEntry.active(view.seconds)) return true;
-        if (view.self.driving) { net->sendLine("ASHORE"); return true; }
-        if (boatId || restGoal || view.self.posture) return false;
-        const Vec eye=view.body.eye();
-        double nearest=9., yaw=0., pitch=0.;
-        uint32_t id=0;
-        for (const auto& b : blocks) {
-            if (!automobile(b.finish/2) || !assets[b.finish/2].ready) continue;
-            double d=(b.closestPoint(eye)-eye).length2();
-            if (d>=nearest || renderer->inMotion(b.id)) continue;
-            for (Vec point : {b.center,b.closestPoint(eye)}) {
-                Vec ray=view.body.axes.local(unit(point-eye));
-                double a=atan2(ray.x,-ray.z), h=asin(std::clamp(ray.y,-1.,1.));
-                if (aim(view.body,a,h,planet,blocks,cell,3.).target!=b.id) continue;
-                if (!boardable(planet,b,blocks)) break;
-                id=b.id; nearest=d; yaw=a; pitch=h;
-                break;
-            }
+    // Use the hit on the door, or project through the open top onto
+    // the cushion plane. The vehicle's frame works at any yaw and size.
+    int pickedSeat(const Block& b,Vec point,Vec ray) const {
+        const int slot=b.finish/2;
+        Vec p=b.axes.local(point-b.center), dir=b.axes.local(ray);
+        const auto h=b.halfExtents();
+        const bool side=std::abs(p.x)>.98*h.x;
+        if (dir.y<-.12 && (!side || canoe(slot) || (openCar(slot) && p.y>0.))) {
+            Vec floor=p+dir*((seatOffset(b,0).y-p.y)/dir.y);
+            if (std::abs(floor.x)<h.x && std::abs(floor.z)<h.z) p=floor;
         }
-        if (id) net->sendLine("BOARD",id,yaw,pitch);
-        return id!=0;
+        if (automobile(slot) && (std::abs(p.z)>.72*h.z || std::abs(p.x)<.055*b.size))
+            return 0; // hood, trunk and centreline are a shortcut to drive
+        double nearest=1e10;
+        int chosen=0;
+        for (int i=0;i<vehicleSeats(slot);++i) {
+            Vec d=seatOffset(b,i)-p;
+            double dist=d.x*d.x+d.z*d.z;
+            if (dist<nearest) { nearest=dist; chosen=i; }
+        }
+        return chosen;
     }
-    uint32_t objectAtPointer(uint32_t pressed = 0) {
-        if (ui.page!=Page::Play || !zoomSteps || ui.menu() || ui.chatting || ui.help ||
+    uint32_t objectAtPointer(uint32_t pressed=0,int* seatOut=nullptr,HCURSOR* cursor=nullptr) {
+        if (ui.page!=Page::Play || boatId || ui.menu() || ui.chatting || ui.help ||
             cameraButton || middleWalk.held || ui.drag>=0 || restGoal || view.self.posture ||
-            ui.flying || (view.body.velocity.length2()>.001 && !view.body.swimming(planet)) ||
-            ui.mx<0 || ui.my<0 || ui.mx>=win.w || ui.my>=win.h ||
+            ui.flying || carEntry.active(view.seconds) ||
             (!testing && GetForegroundWindow()!=win.hwnd)) return 0;
-        if (hitButton(win.w,win.h,ui.mx,ui.my,ui)!=None) return 0;
+        if (!ui.firstPerson && (ui.mx<0 || ui.my<0 || ui.mx>=win.w || ui.my>=win.h ||
+            hitButton(win.w,win.h,ui.mx,ui.my,ui)!=None)) return 0;
         auto interactive = [&](const Block& b) {
-            int type = b.finish / 2;
+            const int type=b.finish/2;
+            if (hasDoor(b)) return assets[type].ready && b.withinReach(view.body.eye(),3.5+doorway(b).leafWidth());
             return assets[type].ready && (vehicle(type) ||
-                   (!view.body.swimming(planet) && (bench(type) || display(type))));
+                   (!view.body.swimming(planet) && (bench(type) || display(type)))) &&
+                   b.withinReach(view.body.eye(),vehicle(type) ? vehicleReach : 3.);
         };
-        if (std::none_of(blocks.begin(), blocks.end(), [&](const Block& b) {
-                return interactive(b) && b.withinReach(view.body.eye(), 3.);
-            })) return 0;
-        uint32_t id = 0;
-        double yaw, pitch;
-        if (!pointerAim(yaw,pitch,3.,&id)) return 0;
-        auto it = std::find_if(blocks.begin(),blocks.end(),[&](const Block& b){ return b.id == id; });
-        if (it == blocks.end() || !interactive(*it)) return 0;
-        if (vehicle(it->finish/2)) {
-            if (canoe(it->finish/2) && (!planet.ocean || fabs(it->center.length()-planet.radius-canoeFreeboard)>.15)) return 0;
+        if (std::none_of(blocks.begin(),blocks.end(),interactive)) return 0;
+        const auto& axes=view.body.axes;
+        const Vec ray=ui.firstPerson ? axes.forward(view.yaw,view.pitch) : cursorRay();
+        Vec local=axes.local(ray);
+        const Hit contact=aim(camera(),atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),
+                              planet,blocks,cell,zoom+vehicleReach+12.);
+        uint32_t id=contact.target;
+        if (!id) return 0;
+        auto it=std::find_if(blocks.begin(),blocks.end(),[&](const Block& b){return b.id==id;});
+        if (it==blocks.end() || !interactive(*it)) return 0;
+        // Recheck from the player's eyes just as the server does. A third
+        // person camera can see a car around a corner the player can't.
+        const int slot=it->finish/2;
+        const bool entrance=hasDoor(*it);
+        if (entrance && (!doorHit(*it,contact.point) || doorBlocked(*it,view.body.foot))) return 0;
+        const double limit=entrance ? 3.5 : vehicle(slot) ? vehicleReach : 3.;
+        double yaw=0.,pitch=0.;
+        auto visible=[&](Vec point) {
+            Vec delta=point-view.body.eye();
+            if (delta.length2()<1e-8) return false;
+            Vec d=axes.local(unit(delta));
+            yaw=atan2(d.x,-d.z);
+            pitch=asin(std::clamp(d.y,-1.,1.));
+            const Hit actual=aim(view.body,yaw,pitch,planet,blocks,cell,limit);
+            return actual.target==id && (!entrance || doorHit(*it,actual.point));
+        };
+        if (!visible(contact.point)) {
+            if (entrance) {
+                auto d=doorway(*it);
+                auto jamb=[&](double sign) {
+                    return visible(it->center+it->axes.world({sign*.51*d.width,d.bottom()+d.height*.54,d.hinge()}));
+                };
+                if (!jamb(1.) && !jamb(-1.)) return 0;
+            } else if (!visible(it->center) && !visible(it->closestPoint(view.body.eye()))) return 0;
+        }
+        int seat=0;
+        if (entrance) {
+            if (pressed==id && net) net->sendLine("DOOR",id,yaw,pitch,int(!doorOpen(*it)));
+        } else if (vehicle(slot)) {
+            if (canoe(slot) && (!planet.ocean || fabs(it->center.length()-planet.radius-canoeFreeboard*it->size)>.15)) return 0;
+            seat=pickedSeat(*it,contact.point,ray);
             for (const auto& peer:nearby)
-                if (peer.second.target.seatId==id) return 0;
-            if (pressed==id && net) net->sendLine("BOARD",id,yaw,pitch);
-        } else if (display(it->finish / 2)) {
-            if (pressed == id && net) net->sendLine("POWER", id, yaw, pitch);
+                if (peer.second.target.seatId==id && peer.second.target.vehicleSeat==seat) return 0;
+            if (pressed==id && seat==pressedSeat && net) net->sendLine("BOARD",id,yaw,pitch,seat);
+        } else if (display(slot)) {
+            if (pressed==id && net) net->sendLine("POWER",id,yaw,pitch);
         } else {
             if (!nearbySeat(view.body.foot,blocks,id).id) return 0;
-            if (pressed == id) rest(1,id);
+            if (pressed==id) rest(1,id);
         }
+        if (seatOut) *seatOut=seat;
+        if (cursor) *cursor=renderer->ui.actionCursor(slot,entrance ? doorOpen(*it) : it->finish%2==0,seat!=0,entrance);
         return id;
     }
     void updateHandCursor() {
-        // Walking in and out of reach must update a stationary pointer too.
-        bool hand=objectAtPointer()!=0;
+        HCURSOR hand=nullptr;
+        if (!ui.firstPerson) objectAtPointer(0,nullptr,&hand);
         if (hand==handHover) return;
         handHover=hand;
         POINT pos;
         if (GetCursorPos(&pos) && WindowFromPoint(pos)==win.hwnd &&
             ScreenToClient(win.hwnd,&pos) && pos.x>=0 && pos.y>=0 && pos.x<win.w && pos.y<win.h)
-            SetCursor(LoadCursor(nullptr,hand ? IDC_HAND : IDC_ARROW));
+            SetCursor(hand ? hand : LoadCursor(nullptr,IDC_ARROW));
     }
     bool joining() const {
         return ui.page == Page::Build && ui.tool && structural(ui.material) && keys[VK_CONTROL];
@@ -1554,7 +1762,7 @@ class Game {
         }
         double yaw, pitch;
         if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,
-                        nullptr,key==0 && canoe(ui.material))) return;
+                        key==0 && canoe(ui.material))) return;
         if (key == 0 && ui.material == 2 && ui.canWood)
             net->sendLine("ACT", key, yaw, pitch, ui.material, ui.wood);
         else if (key == 0 && ui.finishes[ui.material])
@@ -1614,6 +1822,7 @@ class Game {
         ui.edit.preview = ui.edit.source = b;
         ui.edit.pickedPoint = point;
         ui.edit.savedStretch=b.stretch;
+        ui.edit.savedSize=b.size;
         projectEdit();
     }
     void projectEdit() {
@@ -1626,16 +1835,17 @@ class Game {
             e.savedRotation = e.rotation;
             e.savedTilt = e.tilt;
             e.savedStretch=e.preview.stretch;
+            e.savedSize=e.preview.size;
         }
     }
     void finishDimension() {
         auto& e = ui.edit;
         if (e.dimension < 0) return;
         if (!e.input.empty() && e.input != ".") {
-            // Input accepts at most six digits and two fractional digits.
-            const double cm = std::stod(e.input);
-            if (cm > 0.) {
-                e.resize(e.dimension, cm / 100.);
+            // Centimetres for construction pieces, percent for props.
+            const double value = std::stod(e.input);
+            if (value > 0.) {
+                e.resize(e.dimension, value / 100.);
                 projectEdit();
             }
         }
@@ -1659,6 +1869,7 @@ class Game {
         // Keep the last valid pose if the drag ended inside an obstruction.
         bool changed = e.savedOffset.length2() > 1.e-12 || fabs(e.savedRotation) > 1.e-7 ||
                        fabs(e.savedTilt) > 1.e-7 || (e.savedStretch-e.source.stretch).length2()>1.e-14 ||
+                       fabs(e.savedSize-e.source.size) > 1.e-7 ||
                        e.preview.paint != e.source.paint || e.preview.finish != e.source.finish;
         if (!changed && keepSelection && e.valid) {
             drop();
@@ -1671,13 +1882,11 @@ class Game {
                 net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
                               e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
                               -1,e.source.stretch,e.savedStretch);
-            else if (e.preview.finish != e.source.finish)
-                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
-                              e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
-                              1 - e.preview.finish % 2);
             else
                 net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
-                              e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint);
+                              e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
+                              -2, e.source.size, e.savedSize,
+                              e.preview.finish == e.source.finish ? -1 : 1 - e.preview.finish % 2);
         }
         endPreview();
     }
@@ -1743,7 +1952,10 @@ class Game {
         ui.hover = hitButton(win.w, win.h, ui.mx, ui.my, ui);
         if (page == Page::Map) {
             renderer->ui.prepareMap(planet);
-            ui.mapZoom = std::clamp(planet.radius / 3400., 2., 128.);
+            if (net) net->sendLine("SURVEY");
+            // Show the whole planet when there are shared destinations.
+            ui.mapZoom = (!ui.travelPins.empty() || (ui.sharedSpawn && ui.travelCapable))
+                ? 1. : std::clamp(planet.radius / 3400., 2., 128.);
             centerMap();
         }
     }
@@ -1809,7 +2021,7 @@ class Game {
         if (ui.canWear) net->sendLine("WEAR", ui.outfit, ui.wardrobe);
     }
     void setFlashlight(bool on) {
-        if (ui.flash == on || (on && !ui.hasFlashlight)) return;
+        if (boatId || ui.flash == on || (on && !ui.hasFlashlight)) return;
         if (on) rest(0);
         ui.flash = on;
         if (ui.canShareLight) net->sendLine("FLASH", int(on));
@@ -2016,7 +2228,7 @@ class Game {
         }
         if (ui.page == Page::Edit) {
             finishDimension();
-            if (id >= SizeField && id < SizeField + 3) {
+            if (id >= SizeField && id < SizeField + ui.edit.sizeHandles()) {
                 ui.edit.dimension = id - SizeField;
                 return;
             }
@@ -2026,8 +2238,15 @@ class Game {
             saveEdit();
             return panel(Page::Paused);
         }
-        if (ui.scene() && id == BackpackButton) return togglePanel(false);
+        if (!ui.inVehicle && ui.scene() && id == BackpackButton) return togglePanel(false);
         if (ui.page == Page::Play && isAction(id)) {
+            if (ui.inVehicle) {
+                int slot=id-ActionSlot;
+                if (slot==ui.vehicleActions()-1) net->sendLine("ASHORE");
+                else if (slot==0 && ui.drivingCar) net->sendLine("LIGHTS",int(!ui.headlights));
+                else if (slot==1 && ui.drivingCar) net->sendLine("HORN");
+                return;
+            }
             int item = ui.shortcuts[id-ActionSlot];
             if (!item) {
                 if (!ui.catalog()) togglePanel(false);
@@ -2234,12 +2453,33 @@ class Game {
         if (key == VK_ESCAPE || start == std::wstring::npos) return;
         text = text.substr(start,text.find_last_not_of(L' ')-start+1);
         if (text.front() == L'/') {
+            const auto original=text;
             CharLowerBuffW(text.data(),DWORD(text.size()));
             if (text == L"/quit") quit = true;
             else if (text == L"/sit") rest(1);
             else if (text == L"/sleep") rest(2);
             else if (text == L"/kneel") rest(3);
             else if (text == L"/disconnect") menu();
+            else if (text==L"/tp" || text.rfind(L"/tp ",0)==0 ||
+                     text==L"/set tp" || text.rfind(L"/set tp ",0)==0) {
+                const bool set=text[1]==L's';
+                if (set && !ui.admin) {
+                    chatLine(L"",L"/set tp requires administrator access.",true);
+                    return;
+                }
+                if (!ui.travelCapable) {
+                    chatLine(L"",L"This server doesn't support named teleports.");
+                    return;
+                }
+                std::string arg;
+                for (wchar_t c : original.substr(set ? 7 : 3))
+                    arg.push_back(c<128 ? static_cast<char>(c) : '?');
+                const auto name=travelName(arg);
+                if (name.empty()) {
+                    chatLine(L"",set ? L"/set tp <name>   Example: /set tp Desert Lookout"
+                                     : L"/tp <name>   Example: /tp Spawn",set);
+                } else if (net) net->sendLine(set ? "SETTP" : "TP",name);
+            }
             else if (ui.canTeleport && text.compare(0,4,L"/go ")==0) {
                 auto it=std::find_if(landmarks.begin(),landmarks.end(),[&](const std::string& name){
                     return _wcsicmp(std::wstring(name.begin(),name.end()).c_str(),text.c_str()+4)==0;
@@ -2252,6 +2492,10 @@ class Game {
                 ++ui.chatRevision;
             } else if (text == L"/help") {
                 chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/disconnect   Leave world      /quit   Exit Skybox");
+                if (ui.travelCapable) {
+                    chatLine(L"",L"/tp <name>   Travel to a map marker or use /tp Spawn");
+                    chatLine(L"",L"/set tp <name>   Create or move a public marker here   (admin)",true);
+                }
                 if (ui.canTeleport && !landmarks.empty()) {
                     std::wstring names=L"/go   ";
                     for (const auto& name:landmarks) names+=std::wstring(name.begin(),name.end())+L"   ";
@@ -2332,6 +2576,7 @@ class Game {
             net->sendLine("FLY");
             return;
         }
+        if (boatId && (key=='P' || key=='E' || key==VK_TAB || key=='Y') && ui.scene()) return;
         if (ui.scene() && (key == 'P' || key == 'E')) {
             togglePanel(key == 'P');
             return;
@@ -2346,7 +2591,6 @@ class Game {
             return;
         }
         if (ui.scene() && key == 'F') {
-            if (useCar()) return;
             setFlashlight(!ui.flash);
             return;
         }
@@ -2356,12 +2600,11 @@ class Game {
         }
         if (ui.page == Page::Play && key >= '0' && key <= '9') {
             int index = key == '0' ? 9 : key-'1';
-            if (ui.shortcuts[index]) button(ActionSlot+index);
+            if (ui.inVehicle || ui.shortcuts[index]) button(ActionSlot+index);
             return;
         }
         if (key == VK_SPACE && (ui.page == Page::Play || ui.page == Page::Build)) {
-            if (view.self.driving) return; // hold to apply the handbrake
-            if (boatId && net) { net->sendLine("ASHORE"); return; }
+            if (boatId) return;
             if (!ui.flying) jumpPressed = true;
             return;
         }
@@ -2577,7 +2820,7 @@ class Game {
             break;
         case WM_SETCURSOR:
             if (LOWORD(lp)==HTCLIENT && handHover) {
-                SetCursor(LoadCursor(nullptr,IDC_HAND));
+                SetCursor(handHover);
                 return TRUE;
             }
             break;
@@ -2590,6 +2833,7 @@ class Game {
         case WM_KEYUP:
             if (wp < 256) {
                 keys[wp] = false;
+                if (wp==ui.physical('S')) braking=false;
                 const int key = ui.logical(int(wp));
                 if (key == 'A' || key == 'D') keyTurn = {};
             }
@@ -2666,7 +2910,7 @@ class Game {
                     constexpr int count=UiState::toolCount;
                     button(Control + (ui.tool ? (n < 0 ? 0 : count-1) : ((ui.mode - n) % count + count) % count));
                 } else {
-                    zoomSteps = std::clamp(zoomSteps - n, view.self.driving ? 1 : 0, 12);
+                    zoomSteps = std::clamp(zoomSteps - n, boatId ? 1 : 0, 12);
                     if (!zoomSteps && ui.buildMode()) setBuilding(false);
                     if (!zoomSteps) { orbit=0; updateCamera(1.); }
                     syncCursor();
@@ -2674,6 +2918,10 @@ class Game {
             }
             return 0;
         case WM_LBUTTONDOWN:
+            if (win.captured && ui.firstPerson) {
+                pressedObject=objectAtPointer(0,&pressedSeat);
+                return 0;
+            }
             if (!win.captured && !ui.chatting && ui.page != Page::Connecting && !cameraButton) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
                 int id = ui.hover;
@@ -2683,7 +2931,7 @@ class Game {
                 int item = -1;
                 if (isItem(id))
                     item = id - Item;
-                else if (isAction(id))
+                else if (!ui.inVehicle && isAction(id))
                     item = ui.shortcuts[id-ActionSlot];
                 else if (isHand(id))
                     item = ui.hands[id - Hand];
@@ -2699,7 +2947,7 @@ class Game {
                     if (!testing)
                         SetCapture(win.hwnd);
                 } else if (ui.page == Page::Play && !ui.firstPerson && id == None && !ui.worldInput()) {
-                    pressedObject=objectAtPointer();
+                    pressedObject=objectAtPointer(0,&pressedSeat);
                     objectDown=lp;
                     beginTurn(WM_LBUTTONDOWN);
                 } else
@@ -2709,6 +2957,11 @@ class Game {
             }
             return 0;
         case WM_LBUTTONUP:
+            if (win.captured && ui.firstPerson && pressedObject) {
+                objectAtPointer(pressedObject);
+                pressedObject=0;
+                return 0;
+            }
             if (cameraButton == WM_LBUTTONDOWN) {
                 // Left drag always orbits, even when it starts on a prop.
                 // Confirm a click on the same object after releasing capture.
@@ -2724,8 +2977,18 @@ class Game {
             }
             if (ui.world.sliding || ui.edit.handle >= 0)
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-            if (ui.page == Page::Map && ui.panning && !ui.mapDragged && ui.canTeleport)
-                chooseMapSpot(ui, win.w, win.h);
+            if (ui.page == Page::Map && ui.panning && !ui.mapDragged) {
+                pointer(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
+                if (!ui.mapDragged && ui.hover==MapView) {
+                    const int pin=ui.travelCapable ? travelPinAt(ui,win.w,win.h,ui.mx,ui.my) : -2;
+                    if (pin!=-2 && net &&
+                        pin==travelPinAt(ui,win.w,win.h,ui.mapDownX,ui.mapDownY)) {
+                        net->sendLine("TP",pin<0 ? "Spawn" : ui.travelPins.at(pin).name);
+                        play();
+                    } else if (pin==-2 && ui.canTeleport)
+                        chooseMapSpot(ui,win.w,win.h);
+                }
+            }
             if (ui.drag > 0) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
                 releaseItem();
@@ -2757,7 +3020,7 @@ class Game {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
                 if (msg == WM_RBUTTONDOWN && middleWalk.held && !ui.firstPerson)
                     beginTurn(msg);
-                else if (msg == WM_RBUTTONDOWN && isAction(ui.hover)) {
+                else if (msg == WM_RBUTTONDOWN && !ui.inVehicle && isAction(ui.hover)) {
                     ui.shortcuts[ui.hover-ActionSlot] = 0;
                     saveProfile();
                 } else if (msg == WM_RBUTTONDOWN && (isHand(ui.hover) || isGarment(ui.hover) || ui.hover == Accessory))
@@ -2824,12 +3087,22 @@ class Game {
                 Sleep(2);
             }
         };
-        waitFor([&]() { return ui.page == Page::Play; });
-        waitFor([&]() { return assets[tv].ready && assets[litTable].ready &&
-            std::all_of(assets.begin()+tv,assets.end(),[](const auto& a){return !a.bytes || a.ready;}); },20.);
-        if ((renderer->furniture.lightAt(tv, .14) - renderer->furniture.lightAt(tv, .76)).length() < .005)
-            throw std::runtime_error("TV animation is static");
-        report << "PASS: downloaded TV, animated light and table from the server" << std::endl;
+        waitFor([&]() { return ui.page == Page::Play && regionReady; });
+        const auto localModelsReady=[&]() {
+            return std::all_of(blocks.begin(),blocks.end(),[](const Block& b) {
+                const auto& a=assets[b.finish/2];
+                return !a.bytes || a.ready;
+            });
+        };
+        waitFor(localModelsReady,20.);
+        if (!fs::exists(folder/"tour.probe")) {
+            fullCatalogProbe=true;
+            waitFor([&]() { return previewsReady && assets[tv].ready && assets[litTable].ready &&
+                std::all_of(assets.begin()+tv,assets.end(),[](const auto& a){return !a.bytes || a.ready;}); },20.);
+            if ((renderer->furniture.lightAt(tv, .14) - renderer->furniture.lightAt(tv, .76)).length() < .005)
+                throw std::runtime_error("TV animation is static");
+            report << "PASS: downloaded TV, animated light and table from the server" << std::endl;
+        }
         auto frame = [&]() {
             draw();
             glFinish();
@@ -2840,6 +3113,29 @@ class Game {
             frame();
             renderer->ui.screenshot(win.w, win.h, folder / (name + ".png"));
         };
+        EditTool marker;
+        auto pointAt = [&](Vec world) {
+            updateCamera(.6);
+            marker.preview.center = world;
+            marker.project(win.w, win.h, camera(), view.yaw, view.pitch);
+            pointer(int(round(marker.center.x * marker.scale)),
+                    int(round(marker.center.y * marker.scale)));
+            return MAKELPARAM(ui.mx,ui.my);
+        };
+        auto locate = [&](int id) {
+            for (int y = 10; y < win.h; y += 8)
+                for (int x = 10; x < win.w; x += 8)
+                    if (hitButton(win.w, win.h, x, y, ui) == id)
+                        return MAKELPARAM(x + 3, y + 3);
+            throw std::runtime_error("Missing button " + std::to_string(id));
+        };
+        auto mouseClick = [&](int id) {
+            auto xy = locate(id);
+            dispatch(WM_MOUSEMOVE, 0, xy);
+            dispatch(WM_LBUTTONDOWN, 0, xy);
+            dispatch(WM_LBUTTONUP, 0, xy);
+        };
+#include "tour-probe.inl"
         if (fs::exists(folder/"drive.probe")) {
             ui.aa=2;
             auto settle=[&](int ticks) {
@@ -2855,15 +3151,60 @@ class Game {
                 keyDown(VK_RETURN);
                 for(char c : "/go "+destination) character(c);
                 keyDown(VK_RETURN);
-                waitFor([&](){return (view.body.foot-before).length()>20.;});
+                waitFor([&](){return regionReady && (view.body.foot-before).length()>20.;});
                 settle(36);
             };
             settle(36);
             capture("overlook");
             travel("Garage");
             capture("garage");
+            auto jeep=std::find_if(blocks.begin(),blocks.end(),[&](const Block& b) {
+                return openCar(b.finish/2) && b.withinReach(view.body.eye(),4.);
+            });
+            if (jeep==blocks.end()) throw std::runtime_error("Garage car missing");
+            Block testCar=*jeep;
+            for (int slot=tv;slot<materialCount;++slot) {
+                if (!assets[slot].ready || !vehicle(slot)) continue;
+                Block demo=testCar;
+                demo.finish=2*slot;
+                for (double size:{.25,1.,4.}) {
+                    demo.size=size;
+                    for (int seat=0;seat<vehicleSeats(slot);++seat) {
+                        Vec p=seatOffset(demo,seat);
+                        Vec top{p.x,demo.halfExtents().y,p.z};
+                        if (pickedSeat(demo,demo.center+demo.axes.world(top),demo.axes.y*-1.)!=seat)
+                            throw std::runtime_error("Wrong seat through roof");
+                        if (!automobile(slot)) continue;
+                        Vec door{copysign(demo.halfExtents().x,p.x),p.y,p.z};
+                        if (pickedSeat(demo,demo.center+demo.axes.world(door),demo.axes.x*(seat%2 ? 1.:-1.))!=seat)
+                            throw std::runtime_error("Wrong seat through door");
+                    }
+                }
+            }
+            report<<"PASS: scaled doors and seat positions"<<std::endl;
+            auto clickSeat=[&](int seat) {
+                Vec point=testCar.center+testCar.axes.world(seatOffset(testCar,seat));
+                Vec local=view.body.axes.local(unit(point-view.body.eye()));
+                view.yaw=atan2(local.x,-local.z);
+                view.pitch=-.68;
+                auto xy=pointAt(point);
+                int index=-1;
+                updateHandCursor();
+                uint32_t target=objectAtPointer(0,&index);
+                report<<"Clicked "<<target<<" seat "<<index<<" expected "<<testCar.id<<" seat "<<seat<<std::endl;
+                if (target!=testCar.id || index!=seat || !handHover)
+                    throw std::runtime_error("Seat picking");
+                dispatch(WM_LBUTTONDOWN,0,xy);
+                dispatch(WM_LBUTTONUP,0,xy);
+                waitFor([&](){return view.self.driving;});
+                if (view.self.vehicleSeat!=seat || ui.vehicleActions()!=(seat ? 1 : 3))
+                    throw std::runtime_error("Wrong seat or action bar");
+            };
             keyDown('F');
-            waitFor([&](){return view.self.driving;});
+            settle(12);
+            if (!ui.flash || boatId) throw std::runtime_error("F must only use the flashlight");
+            keyDown('F');
+            clickSeat(0);
             view.yaw=1.24;
             view.pitch=-.32;
             while (view.seconds<carEntry.start+carEntry.walkTime+.34) settle(1);
@@ -2877,6 +3218,14 @@ class Game {
             view.pitch=-.31;
             zoomSteps=3;
             settle(34);
+            keyDown('F');
+            if (ui.flash || !boatId) throw std::runtime_error("F toggled while driving");
+            bool wasLit=ui.headlights;
+            keyDown('1');
+            waitFor([&](){return view.vehicleLights.count(boatId)!=0;});
+            keyDown('2');
+            settle(6);
+            if (ui.headlights==wasLit) throw std::runtime_error("Headlight toggle");
             capture("driver");
             view.yaw=0.;
             zoomSteps=followSteps;
@@ -2887,20 +3236,88 @@ class Game {
             if (zoom<7. || zoom>9.) throw std::runtime_error("Unexpected chase camera obstruction");
             capture("avenue");
             keys[ui.physical('W')]=false;
-            keys[ui.physical(VK_SPACE)]=true;
-            settle(105);
-            keys[ui.physical(VK_SPACE)]=false;
+            keys[ui.physical('S')]=true;
+            settle(121);
+            keys[ui.physical('S')]=false;
             waitFor([&](){return pending.empty();});
             double metres=(view.body.foot-parked).length();
             if (!view.self.driving || metres<25. || view.body.velocity.length()>.3)
                 throw std::runtime_error("Driving or braking failed");
-            keyDown('F');
+            keyDown('3');
             waitFor([&](){return !boatId;});
             while (carEntry.active(view.seconds)) settle(1);
             settle(32);
             capture("parked");
+            if (ui.inVehicle) throw std::runtime_error("Vehicle bar stuck");
+            // Re-aim at the open car where the server left it.
+            auto* parkedCar=hull(blocks,testCar.id);
+            if (!parkedCar) throw std::runtime_error("Car gone after dismount");
+            testCar=*parkedCar;
+            clickSeat(1);
+            if (!carEntry.active(view.seconds) || carEntry.seatIndex!=1)
+                throw std::runtime_error("Passenger entry did not start");
+            view.yaw=-1.24;
+            view.pitch=-.32;
+            while (view.seconds<carEntry.start+carEntry.walkTime+.34) settle(1);
+            capture("passenger-opening");
+            while (carEntry.active(view.seconds)) settle(1);
+            settle(18);
+            capture("passenger");
+            mouseClick(ActionSlot);
+            waitFor([&](){return !boatId;});
             travel("Lookout");
-            report<<"PASS: F to drive, "<<metres<<" m, space brake, exit, return to lookout"<<std::endl;
+            report<<"PASS: left-click driver and passenger, headlights, horn, "<<metres<<" m, S brake, exit, return to lookout"<<std::endl;
+            // Start a fresh car in the real continental sand field. Query
+            // both the predicted state and the last acknowledged pose.
+            const int model=testCar.finish/2;
+            travel("Dunes");
+            if (sample(planet,unit(view.body.foot)).dune<.9)
+                throw std::runtime_error("Expected dune landing");
+            double bearing=atan2(dot(view.body.axes.x,duneWind(view.body.axes.y)),
+                                 -dot(view.body.axes.z,duneWind(view.body.axes.y)));
+            net->sendLine("ACT",0,bearing,-.37,model,"PAINT",3);
+            waitFor([&](){
+                for (const auto& b:blocks) if (b.finish/2==model) {
+                    testCar=b;
+                    return true;
+                }
+                return false;
+            });
+            settle(18);
+            clickSeat(0);
+            while (carEntry.active(view.seconds)) settle(1);
+            settle(10);
+            Vec launch=view.body.foot;
+            view.yaw=0.;
+            view.pitch=-.22;
+            zoomSteps=followSteps;
+            keys[ui.physical('W')]=true;
+            int air=0;
+            for (int i=0;i<560;++i) {
+                settle(1);
+                const auto& motion=view.body.carMotion;
+                if (motion.airTicks>air) {
+                    air=motion.airTicks;
+                    if (air==10) capture("crest");
+                }
+                if (i==92) capture("dune-drive");
+                if (!boatId || ui.page!=Page::Play) throw std::runtime_error("Lost desert vehicle");
+            }
+            keys[ui.physical('W')]=false;
+            keys[ui.physical('S')]=true;
+            settle(170);
+            waitFor([&](){return pending.empty();});
+            report<<"Sand drive "<<(view.body.foot-launch).length()<<" m, airborne "<<air<<" ticks, speed after S "<<view.body.velocity.length()<<std::endl;
+            if ((view.body.foot-launch).length()<85 || view.body.velocity.length()>.3 || air<3)
+                throw std::runtime_error("Dune drive, launch or stop failed");
+            keys[ui.physical('S')]=false;
+            settle(4);
+            keys[ui.physical('S')]=true;
+            settle(25);
+            if (dot(view.body.velocity,view.body.axes.forward(0.))>=-.3)
+                throw std::runtime_error("Fresh S did not reverse");
+            keys[ui.physical('S')]=false;
+            report<<"PASS: dune crest, held brake, reverse on fresh press"<<std::endl;
             return;
         }
         keyDown(VK_ESCAPE);
@@ -2915,14 +3332,12 @@ class Game {
         for (char c : std::string("Ranger_8"))
             character(c);
         button(ApplySettings);
-        waitFor([&]() { return ui.page == Page::Play; });
+        waitFor([&]() { return ui.page == Page::Play && regionReady; });
         if (ui.player != "Ranger_8")
             throw std::runtime_error("Failed to rejoin as a new user");
         report << "PASS: settings, save, cancel, username change and rejoin" << std::endl;
-        const size_t existing = blocks.size();
-        if (!ui.canBuild() || existing != 68 || renderer->model.size() != 3024)
-            throw std::runtime_error("Probe needs the default pier and model, received " +
-                                     std::to_string(existing) + " objects");
+        if (!ui.canBuild() || renderer->model.size() != 3024)
+            throw std::runtime_error("Probe needs the default building tools and model");
         capture("join");
         if (!zoomSteps || ui.firstPerson || !view.cameraOffset.length2())
             throw std::runtime_error("Expected a third-person spawn");
@@ -3097,7 +3512,8 @@ class Game {
         waitFor([&] { return pending.empty(); });
         report << "PASS: gentle turns at 30/60/120 fps, release, strafing and focus changes" << std::endl;
         net->sendLine("GO", "Meadow");
-        waitFor([&]() { return ui.message == "Meadow"; });
+        waitFor([&]() { return ui.message == "Meadow" && regionReady; });
+        const size_t existing = blocks.size();
         waitFor([&]() { return nearby.size() == 2; });
         keyDown(VK_ESCAPE);
         button(OpenWorld);
@@ -3221,13 +3637,6 @@ class Game {
         if (!ui.tool || ui.material != 0)
             throw std::runtime_error("Failed to select concrete");
         keyDown('P');
-        auto locate = [&](int id) {
-            for (int y = 10; y < win.h; y += 8)
-                for (int x = 10; x < win.w; x += 8)
-                    if (hitButton(win.w, win.h, x, y, ui) == id)
-                        return MAKELPARAM(x + 3, y + 3);
-            throw std::runtime_error("Missing button " + std::to_string(id));
-        };
         auto concrete = locate(Item + 1), mainHand = locate(Hand);
         dispatch(WM_LBUTTONDOWN, 0, concrete);
         dispatch(WM_MOUSEMOVE, 0, mainHand);
@@ -3238,12 +3647,6 @@ class Game {
             dispatch(WM_LBUTTONDOWN, 0, from);
             dispatch(WM_MOUSEMOVE, 0, to);
             dispatch(WM_LBUTTONUP, 0, to);
-        };
-        auto mouseClick = [&](int id) {
-            auto xy = locate(id);
-            dispatch(WM_MOUSEMOVE, 0, xy);
-            dispatch(WM_LBUTTONDOWN, 0, xy);
-            dispatch(WM_LBUTTONUP, 0, xy);
         };
         middleTap(locate(ClothingTab));
         if (forwardInput()) throw std::runtime_error("Backpack click started automatic walking");
@@ -3570,15 +3973,6 @@ class Game {
         if (!ui.firstPerson || !ui.catalog()) throw std::runtime_error("First-person inventory");
         mouseClick(Item + 1);
         if (!ui.catalog() || ui.firstPerson || !ui.buildMode()) throw std::runtime_error("Third-person build");
-        EditTool marker;
-        auto pointAt = [&](Vec world) {
-            updateCamera(.6);
-            marker.preview.center = world;
-            marker.project(win.w, win.h, camera(), view.yaw, view.pitch);
-            pointer(int(round(marker.center.x * marker.scale)),
-                    int(round(marker.center.y * marker.scale)));
-            return MAKELPARAM(ui.mx,ui.my);
-        };
         auto aimAhead = [&]() {
             auto h = aim(view.body,view.yaw,view.pitch,planet,blocks,cell,7.);
             return pointAt(h.valid ? h.point : view.body.eye()+view.body.axes.forward(view.yaw,view.pitch)*3);
@@ -3689,25 +4083,26 @@ class Game {
         auto dragged=ui.edit.preview.stretch;
         if (!ui.edit.valid || dragged.z>=.96 || dragged.x<=1.01 || dragged.y<=1.01)
             throw std::runtime_error("Invalid wall preview");
-        auto typeLength = [&](int axis, std::string cm) {
+        auto typeDimension = [&](int axis, std::string value) {
             mouseClick(SizeField+axis);
-            for (char ch : cm) {
+            for (char ch : value) {
                 auto code = ch == '.' ? VK_OEM_PERIOD : int(ch);
                 dispatch(WM_KEYDOWN, code, 0);
                 dispatch(WM_CHAR, ch, 0);
                 dispatch(WM_KEYUP, code, 0);
             }
             keyDown(VK_RETURN);
-            if (ui.page != Page::Edit || !ui.edit.valid || ui.edit.centimetres(axis) != cm)
-                throw std::runtime_error("Exact length field rejected " + cm);
+            if (ui.page != Page::Edit || !ui.edit.valid ||
+                (ui.edit.uniform() ? ui.edit.percent() : ui.edit.centimetres(axis)) != value)
+                throw std::runtime_error("Dimension field rejected " + value);
         };
         Vec base = ui.edit.preview.center - ui.edit.preview.axes.y * ui.edit.preview.halfExtents().y;
-        typeLength(1, "1956.25");
+        typeDimension(1, "1956.25");
         if ((ui.edit.preview.center - ui.edit.preview.axes.y * ui.edit.preview.halfExtents().y - base)
                 .length() > .00001 || !ui.edit.visible)
             throw std::runtime_error("Resizing a tall wall moved the foot or lost its handles");
-        typeLength(1, "126.25");
-        typeLength(2, "12.5");
+        typeDimension(1, "126.25");
+        typeDimension(2, "12.5");
         auto shape=ui.edit.preview.stretch;
         report << "PASS: continuous stretch, typed dimensions and anchored 19.5625 m wall" << std::endl;
         capture("stretch");
@@ -3799,7 +4194,27 @@ class Game {
         dispatch(WM_LBUTTONDOWN, 0, lampPixel);
         if (ui.page != Page::Edit || ui.edit.source.id != blocks.back().id)
             throw std::runtime_error("Off-center selection");
+        dispatch(WM_LBUTTONUP, 0, lampPixel);
+        keyDown('6');
+        if (!ui.edit.uniform() || ui.edit.sizeHandles()!=1)
+            throw std::runtime_error("Lamp needs one scale handle");
+        auto diagonal = ui.edit.stretchDirections[0];
+        handleDrag(diagonal*124., diagonal*95., EditTool::firstStretch);
+        if (!ui.edit.valid || ui.edit.preview.size >= lamp.size || ui.edit.preview.stretched())
+            throw std::runtime_error("Uniform drag distorted the lamp");
+        typeDimension(0, "112.5");
+        const auto scaled = ui.edit.preview;
+        const Vec lampFoot = lamp.center - lamp.axes.y * lamp.halfExtents().y;
+        if ((scaled.center-scaled.axes.y*scaled.halfExtents().y-lampFoot).length() > .00001)
+            throw std::runtime_error("Scaling moved the lamp base");
+        capture("scale");
+        Sleep(150);
         keyDown(VK_ESCAPE);
+        waitFor([&]() { return fabs(blocks.back().size-1.125)<.00001; });
+        if (blocks.back().stretched() || (blocks.back().center-scaled.center).length() > .00001)
+            throw std::runtime_error("Server disagreed with uniform scaling");
+        report << "PASS: uniform lamp drag, typed percentage, anchored base and server save" << std::endl;
+        keyDown('2');
         Sleep(190);
         dispatch(WM_RBUTTONDOWN, 0, lampPixel);
         dispatch(WM_RBUTTONUP, 0, lampPixel);
@@ -3901,7 +4316,11 @@ class Game {
         if (ui.menu()) keyDown('E');
         keyDown(VK_TAB);
         net->sendLine("GO","Cove");
-        waitFor([&]() { return ui.message == "Cove"; });
+        waitFor([&]() { return ui.message == "Cove" && regionReady; });
+        const size_t pierCount = blocks.size();
+        if (pierCount != 68 || blockRows.size() != pierCount)
+            throw std::runtime_error("Expected the default pier at Cove, received " +
+                                     std::to_string(pierCount) + " objects");
         ui.message.clear();
         view.pitch = -.217;
         capture("pier");
@@ -3966,7 +4385,7 @@ class Game {
         if (!view.hit.canPlace)
             throw std::runtime_error("Deck block placement");
         action(0);
-        waitFor([&]() { return blocks.size() == existing + 1; });
+        waitFor([&]() { return blocks.size() == pierCount + 1; });
         double deck = view.body.foot.length();
         keys['W'] = true;
         advance(34);
@@ -3983,7 +4402,7 @@ class Game {
         advance(3);
         capture("on-concrete");
         action(1);
-        waitFor([&]() { return blocks.size() == existing; });
+        waitFor([&]() { return blocks.size() == pierCount; });
         advance(32);
         if (fabs(view.body.foot.length() - deck) > .02)
             throw std::runtime_error("Did not fall after deletion");
@@ -4033,7 +4452,7 @@ class Game {
         if (!view.hit.canPlace)
             throw std::runtime_error("Underwater placement failed");
         action(0);
-        waitFor([&]() { return blocks.size() > existing; });
+        waitFor([&]() { return blocks.size() > pierCount; });
         if (blocks.back().center.length() > planet.radius || blocks.back().finish != 2)
             throw std::runtime_error("Underwater material failed");
         capture("underwater");
@@ -4071,7 +4490,7 @@ class Game {
         double tx = ui.targetX, ty = ui.targetY;
         ui.message.clear();
         mouseClick(Teleport);
-        waitFor([&] { return ui.message == "Teleported"; });
+        waitFor([&] { return ui.message == "Teleported" && regionReady; });
         centerMap();
         if (fabs(remainder(ui.playerX-tx, 1.)) > 1e-6 || fabs(ui.playerY-ty) > 1e-6)
             throw std::runtime_error("Map projection missed clicked point");
@@ -4088,6 +4507,15 @@ class Game {
         keyDown('M');
         capture("map-spawn");
         keyDown('M');
+        Sleep(300);
+        keyDown(VK_RETURN);
+        for (char c : std::string("/set tp Desert Lookout")) character(c);
+        keyDown(VK_RETURN);
+        waitFor([&] { return ui.travelPins.size()==1; });
+        if (ui.travelPins.front().name!="Desert Lookout")
+            throw std::runtime_error("Wrong shared teleport label");
+        report << "PASS: /set tp shared a multiword destination" << std::endl;
+        Sleep(300);
         keyDown(VK_ESCAPE);
         mouseClick(OpenWorld);
         double dayLength = planet.dayMinutes;
@@ -4154,12 +4582,12 @@ class Game {
         mouseClick(SwitchSeed);
         Sleep(270); // Respect the server limit on successive admin actions.
         mouseClick(WorldConfirm);
-        waitFor([&] { return (ui.page == Page::Play && planet.seed==973121) || !ui.world.status.empty(); });
+        waitFor([&] { return (ui.page == Page::Play && planet.seed==973121 && regionReady) || !ui.world.status.empty(); });
         if (planet.seed != 973121 || ui.worldName!="Emerald Coast") throw std::runtime_error("Planet switch failed: " + ui.world.status);
         simulate(.01);
         frame();
         keyDown('M');
-        if (renderer->ui.mapPlanet.seed != 973121 || ui.targetMap || ui.flying || ui.sharedSpawn || ui.playerOpen || ui.backpackOpen)
+        if (renderer->ui.mapPlanet.seed != 973121 || ui.targetMap || ui.flying || ui.sharedSpawn || !ui.travelPins.empty() || ui.playerOpen || ui.backpackOpen)
             throw std::runtime_error("Stale state after planet switch");
         waitFor([&] { frame(); return !renderer->ui.atlas.pixels.empty(); });
         ui.mapZoom=1.;
@@ -4264,7 +4692,13 @@ class Game {
         for (char c : std::string("On my way")) character(c);
         capture("chat");
         keyDown(VK_ESCAPE);
-        if (ui.chat.size() != beforeHelp+2 || !ui.chat.back().adminCommand || ui.chatting || ui.page != Page::Play) throw std::runtime_error("Chat cancel");
+        const bool listsDestinations=ui.canTeleport && !landmarks.empty();
+        if (ui.chat.size()!=beforeHelp+4+listsDestinations ||
+            (listsDestinations && ui.chat[beforeHelp+3].body.find(L"/go ")!=0) ||
+            ui.chat[beforeHelp+1].body.find(L"/tp ")!=0 ||
+            ui.chat[beforeHelp+2].body.find(L"/set tp ")!=0 || !ui.chat[beforeHelp+2].adminCommand ||
+            !ui.chat.back().adminCommand || ui.chatting || ui.page!=Page::Play)
+            throw std::runtime_error("Command help or chat cancel");
         Sleep(300);
         for (char c : std::string("/setspawn")) character(c);
         keyDown(VK_RETURN);
@@ -4302,12 +4736,13 @@ class Game {
         auto localSky = [&](double time) {
             planet.hour = wrapHour(time + atan2(view.body.foot.z,view.body.foot.x)/solarRad);
         };
+#include "dunes.inl"
 #include "canal.inl"
 #include "catalog.inl"
 #include "gear-gallery.inl"
 #include "starters.inl"
         planet.weather = 1;
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < int(std::size(locations)); ++i) {
             view.body = destination(planet, Region(i));
             localSky(8);
             view.pitch = -.125;
@@ -4767,7 +5202,8 @@ public:
             win.w = 1920;
             win.h = 1280;
         }
-        if (hidden && argc==4 && fs::exists(fs::path(argv[3])/"drive.probe")) {
+        if (hidden && argc==4 && (fs::exists(fs::path(argv[3])/"drive.probe") ||
+                                 fs::exists(fs::path(argv[3])/"tour.probe"))) {
             win.w=1600;
             win.h=900;
         }

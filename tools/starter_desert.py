@@ -42,26 +42,6 @@ def arch():
     return m
 
 
-def gate():
-    m=Mesh()
-    for s in (-1,1):
-        x=s*.357
-        m.box((x,1.12,0),(.708,2.24,.095),8,bevel=.016)
-        for k in range(5):
-            m.box((x+(k-2)*.116,1.12,.052),(.113,2.12,.033),20 if k%3 else 5,bevel=.006)
-        for y in (.11,.79,1.31,2.13):
-            m.box((x,y,.09),(.682,.092,.064),8,bevel=.014)
-            for i in range(-2,3):
-                m.box((x+.139*i,y,.125),(.032,.032,.023),11,roll=pi/4,bevel=.005)
-        for j in (-1,1):
-            m.box((x+j*.322,1.12,.079),(.071,2.19,.062),8,bevel=.008)
-        for y in (.44,1.72):
-            m.box((x,y,.079),(.347,.347,.024),31,roll=pi/4,bevel=.009)
-            star(m,x,y,.096,.179,11)
-        m.box((s*.139,1.064,.086),(.134,.134,.068),7,roll=pi/4,bevel=.013)
-        hoop(m,(s*.139,1.014,.147),.077,.014,11,.15,steps=18)
-        m.box((s*.139,1.09,.129),(.043,.039,.06),11,bevel=.011)
-    return m
 
 
 def trellis():
@@ -311,8 +291,9 @@ def fountain():
 
 
 def pieces():
+    from entrances import model
     yield 'arch','Sandstone Arch','architecture',arch()
-    yield 'gate','Caravan Door','architecture',gate()
+    yield 'gate','Caravan Door','door',model('desert.gate')
     yield 'trellis','Star Screen','architecture',trellis()
     yield 'valance','Oasis Awning','parasol',valance()
     yield 'flag','Dune Pennant','decor',flag()
@@ -350,7 +331,7 @@ def layout(put):
     for x,span in ((-4.13,3.02),(-1.11,3.02),(1.91,3.02),(4.53,2.22)):
         scale=span/3.02
         put('arch',x,3.04-.96*scale,3.416,0,scale)
-        put('gate',x,.008,-.197)
+    put('gate',-1.11,0.,-.42)
     for x in (-4.14,1.86):
         put('divan',x,.003,1.76,-.09 if x<0 else .09,.94)
         put('agave',x-1.15,.003,2.77,0,.67)

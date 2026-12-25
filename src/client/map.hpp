@@ -42,6 +42,7 @@ inline RegionImage make(Planet planet, double cx, double cy, double zoom) {
                 color = blend(color, {104, 135, 132}, 1. - smooth(.19, .41, s.heat));
                 color =
                     blend(color, {233, 234, 221}, (1. - smooth(.18, .38, s.heat)) * smooth(40, 110, h));
+                color = blend(color, {248, 206, 133}, s.dune);
                 if (planet.ocean)
                     color = blend({243, 221, 172}, color, smooth(0., 5., h));
                 double slope = (at(x + 1, y) - at(x - 1, y)) * .8 + (at(x, y + 1) - at(x, y - 1));

@@ -63,8 +63,9 @@ def check_materials(a, b, packs):
         kit = {key: value[1] for key, value in registry.items() if key.startswith(prefix)}
         assert len(kit) == count, (world, kit)
         expected.update(kit)
-    kinds = {"architecture": 19, "decor": 21, "planter": 22, "parasol": 23}
-    starters = {"cabin": 14, "villa": 15, "desert": 14}
+    expected["venice.portal"] = 25
+    kinds = {"door": 25, "architecture": 19, "decor": 21, "planter": 22, "parasol": 23}
+    starters = {"cabin": 15, "villa": 16, "desert": 14, "entrances": 4}
     for asset in packs.glob("*.skypack"):
         if asset.name.startswith("bad-"):
             continue
@@ -76,7 +77,7 @@ def check_materials(a, b, packs):
     for prefix, count in starters.items():
         assert sum(key.startswith(prefix + ".") for key in expected) == count
     assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 44 + len(expected)
-    collection = [r for r in a.assets.values() if 19 <= int(r[2]) <= 24]
+    collection = [r for r in a.assets.values() if 19 <= int(r[2]) <= 25]
     assert len(collection) == len(expected)
     received = {}
     for row in collection:
@@ -90,7 +91,8 @@ def check_materials(a, b, packs):
     assert received == expected
     assert sum(r[2]=="20" for r in collection) == 1
     assert sum(r[2]=="24" for r in collection) == 4
-    print("PASS: both clients received all 32 canal, 26 city and 43 starter assets with matching manifests and icons")
+    assert sum(r[2]=="25" for r in collection) == 8
+    print("PASS: canal, city, starter and entrance assets with matching manifests and icons")
     seeds = {fetch(a, r) for r in a.assets.values() if r[2]=="18"}
     assert len(seeds) == 44
     for species in seeds:
@@ -141,11 +143,6 @@ def check_materials(a, b, packs):
 
 
 def check_free_build(a, b):
-    # Use the same flat site on every run, independently of the random spawn.
-    a.send("GO Meadow")
-    arrival = a.read("ARRIVE")
-    a.foot = tuple(map(float, arrival[1:4]))
-    a.east = tuple(map(float, arrival[4:7]))
     deck, rail = (next(row for row in a.assets.values() if int(row[2]) == k) for k in (14, 15))
 
     def action(command, result="BLOCK"):
@@ -183,8 +180,7 @@ def check_free_build(a, b):
 
     # Both seats are in reach. The observer must see the requested ID, even
     # when another seat is closer. Deleting it should make the player stand.
-    b.send("GO Meadow\nFLASH 0")
-    b.read("ARRIVE")
+    b.send("FLASH 0")
     slot = next(row[1] for row in a.assets.values() if row[2] == "13")
     seats = [action(f"ACT 0 {angle} -1.17 {slot}") for angle in (0, 3.14159)]
 
@@ -215,14 +211,20 @@ def run(stage, target):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     (target/"world.yaml").write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
-                                     "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
+                                     "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\nallow_teleport: true\n")
     edit_pack(packs / "Blocks.skypack", {"blocks.yaml": lambda t: t.replace("starter_pier: true", "starter_pier: false")
                                                          .replace("cooldown_ms: 160", "cooldown_ms: 0")})
     variant(sample, packs/"bad-path.skypack", "unsafe.path", "Unsafe", unsafe=True)
     variant(sample, packs/"bad-code.skypack", "unsafe.code", "Unsafe",
             'import os\nopen("bad.txt", "w")\n')
     (packs/"bad-zip.skypack").write_bytes(b"not a ZIP")
-    with host(target, port) as (a, b):
+    with host(target, port, "Builder") as (a, b):
+        # Keep replication checks local and restore both clients at the
+        # same build site when the server reopens the save.
+        for client in (a, b):
+            client.send("GO Meadow")
+            client.read("ARRIVE")
+        assert a.foot == b.foot
         check_materials(a, b, packs)
         stock = a.assets.copy()
         check_free_build(a, b)
@@ -269,7 +271,7 @@ def run(stage, target):
         assert tv_slot not in stock and tv_slot != vase_slot
         assert fetch(b, another) == original
     shutil.copyfile(sample, packs/"Renamed.skypack")
-    with host(target, port) as (a, b):
+    with host(target, port, "Builder") as (a, b):
         assert a.assets == b.assets == {**stock, vase_slot: row, tv_slot: another}
         assert a.blocks == b.blocks == [block]
         print("PASS: second TV, pack removal, renamed pack and restored world after restart")

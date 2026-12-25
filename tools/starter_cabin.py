@@ -369,6 +369,8 @@ def pieces():
     yield 'waypost','Trail Waypost','decor',waypost()
     yield 'beacon','Path Lantern','decor',beacon()
     yield 'cowl','Chimney Cowl','architecture',cowl()
+    from entrances import model
+    yield 'door','Chalet Double Door','door',model('cabin.door')
 
 
 descriptions = {
@@ -386,11 +388,13 @@ descriptions = {
     'waypost': 'Two painted arrows with mountain motifs point to opposite ends of the trail.',
     'beacon': 'A small glowing path light on a stone base with crossed iron guards.',
     'cowl': 'A vented chimney hood with a steep green roof and raised brass seams.',
+    'door': 'Twin timber doors with clear upper lights and wrought iron straps.',
 }
 
 
 def layout(put):
     # The deck surface is at zero. Keep a clear path to the double doors.
+    put('door',0.,0.,2.12)
     put('crest',0,3.695,4.75)
     put('cowl',-2.62,7.104,-1.66)
     for s in (-1,1):

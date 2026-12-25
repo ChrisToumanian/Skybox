@@ -27,9 +27,17 @@ class Journal {
     fs::path path;
     std::map<std::string, Body> players;
     bool dirty = false;
+    // Public destinations are independent of legacy SAVE/GO landmarks.
+    // Only ASCII names pass travelName, so case folding is unambiguous.
+    struct PinLess {
+        bool operator()(const std::string& a, const std::string& b) const {
+            return _stricmp(a.c_str(),b.c_str()) < 0;
+        }
+    };
 
 public:
     std::map<std::string, Body> landmarks;
+    std::map<std::string, Body, PinLess> teleports;
     std::optional<Body> spawnPoint;
     void load(const Planet& p) {
         path = fs::path("data") / (worldName(p) + ".places");
@@ -39,15 +47,23 @@ public:
         std::string row;
         while (std::getline(file, row)) {
             std::istringstream in(row);
-            char kind;
+            char kind{};
             std::string name;
             Vec foot, east;
-            if (!(in >> kind >> name >> foot >> east) || !validName(name) ||
+            in >> kind;
+            if (kind == 'T') in >> std::quoted(name);
+            else in >> name;
+            bool valid = kind == 'T'
+                ? !name.empty() && travelName(name)==name && _stricmp(name.c_str(),"Spawn")!=0 &&
+                  teleports.size()<maxTravelPins && !teleports.count(name)
+                : (kind == 'P' || kind == 'L' || kind == 'S') && validName(name);
+            if (!valid || !(in >> foot >> east) ||
                 !(fabs(foot.length() - p.radius) < 500) || !(fabs(east.length() - 1) < .001) ||
-                fabs(dot(unit(foot), east)) > .001 || (kind != 'P' && kind != 'L' && kind != 'S'))
+                fabs(dot(unit(foot), east)) > .001)
                 throw std::runtime_error("Invalid location in " + path.string());
             Body site{orient(unit(foot),east),foot};
             if (kind == 'S') spawnPoint=site;
+            else if (kind == 'T') teleports.emplace(name,site);
             else (kind == 'P' ? players : landmarks)[name]=site;
         }
     }
@@ -80,6 +96,8 @@ public:
             out << "P " << name << ' ' << b.foot << ' ' << b.axes.x << '\n';
         for (auto& [name, b] : landmarks)
             out << "L " << name << ' ' << b.foot << ' ' << b.axes.x << '\n';
+        for (auto& [name, b] : teleports)
+            out << "T " << std::quoted(name) << ' ' << b.foot << ' ' << b.axes.x << '\n';
         out.close();
         if (out &&
             MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -94,6 +112,17 @@ public:
         dirty=true;
         if (flush()) return true;
         spawnPoint=old;
+        return false;
+    }
+    bool setTeleport(const std::string& name, const Body& site) {
+        // Replacing the key updates the displayed spelling too. Hold on to
+        // the old entry until the replacement journal has reached disk.
+        auto old = teleports.extract(name);
+        teleports.emplace(name,site);
+        dirty = true;
+        if (flush()) return true;
+        teleports.erase(name);
+        if (old) teleports.insert(std::move(old));
         return false;
     }
     bool mark(const std::string& name, const Body& b) {

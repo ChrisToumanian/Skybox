@@ -56,10 +56,10 @@ bool Visuals::accept(Furniture& furniture, int slot, const std::string& data, bo
     return true;
 }
 
-bool Visuals::announce(Channel& net, Furniture& furniture, std::istream& in, int& slot) {
+bool Visuals::announce(Furniture& furniture, std::istream& in, int& slot) {
     Asset a;
     if (!(in >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-        slot < tv || slot >= materialCount || a.kind < 0 || a.kind > 24 ||
+        slot < tv || slot >= materialCount || a.kind < 0 || a.kind > 25 ||
         (slot == tv && a.kind != 1) || (slot == litTable && a.kind != 2) ||
         !(std::min({a.half.x, a.half.y, a.half.z}) >= .01 &&
           std::max({a.half.x, a.half.z}) <= (a.kind>=19 ? 6 : 1) && a.half.y <= (a.kind>=19 ? 6 : a.kind == 18 ? 5 : 1)) ||
@@ -85,16 +85,24 @@ bool Visuals::announce(Channel& net, Furniture& furniture, std::istream& in, int
     parts[slot].clear();
     furniture.erase(slot);
     assets[slot] = a;
-    if (!a.bytes)
-        return true;
+    requested[slot]=false;
+    return true;
+}
+
+// Model data is needed only by visible neighbourhoods and browsed tools.
+// Resolve a cache hit before asking the server, once per asset revision.
+void Visuals::need(Channel& net, Furniture& furniture, int slot) {
+    if (slot<tv || slot>=materialCount || requested[slot]) return;
+    auto& a=assets[slot];
+    if (!a.bytes || a.ready) return;
+    requested[slot]=true;
     std::ifstream file(cached(a), std::ios::binary | std::ios::ate);
     if (file && file.tellg() == std::streamoff(a.bytes)) {
         std::string data(a.bytes, '\0');
         if (file.seekg(0).read(data.data(), a.bytes) && accept(furniture, slot, data, false))
-            return true;
+            return;
     }
     net.sendLine("FETCH", slot, a.digest);
-    return true;
 }
 
 bool Visuals::begin(std::istream& in) {

@@ -1,5 +1,6 @@
 #include "ui.hpp"
 #include <map>
+#include <string_view>
 #include "forms.hpp"
 #include "environment.hpp"
 #include <objidl.h>
@@ -19,8 +20,108 @@ using std::min;
 using namespace Gdiplus;
 
 namespace skybox {
+namespace {
+enum class CursorGlyph { Wheel, Paddle, Seat, PowerOn, PowerOff, OpenDoor, CloseDoor, Count };
+
+// Draw the interaction beside a physical pointer tip. The dark outside stroke
+// keeps the white marks legible over both sunlit stone and shadowed interiors.
+void paintCursor(Graphics& g, CursorGlyph glyph, float scale) {
+    const Color light(255,251,252,254), edge(255,22,26,33);
+    g.Clear(Color(0,0,0,0));
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.ScaleTransform(scale,scale);
+    auto saved=g.Save();
+    g.TranslateTransform(20.5f,20.5f);
+    if (glyph==CursorGlyph::Paddle) g.RotateTransform(41);
+    for (bool outline : {true,false}) {
+        Pen stroke(outline ? edge : light,outline ? 4.8f : 2.2f);
+        stroke.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+        if (glyph==CursorGlyph::Wheel) {
+            g.DrawEllipse(&stroke,-8.5f,-8.5f,17.f,17.f);
+            g.DrawLine(&stroke,0.f,1.f,0.f,8.5f);
+            for (float side : {-1.f,1.f})
+                g.DrawLine(&stroke,0.f,1.f,side*8.25f,-1.5f);
+            g.DrawEllipse(&stroke,-1.f,0.f,2.f,2.f);
+        } else if (glyph==CursorGlyph::Paddle) {
+            g.DrawLine(&stroke,-2.4f,-10.f,2.4f,-10.f);
+            g.DrawLine(&stroke,0.f,-10.f,0.f,4.f);
+            GraphicsPath blade;
+            blade.AddBezier(-2.1f,9.f,-3.2f,3.f,-2.2f,1.f,0.f,0.f);
+            blade.AddBezier(0.f,0.f,2.2f,1.f,3.2f,3.f,2.1f,9.f);
+            blade.CloseFigure();
+            SolidBrush fill(outline ? edge : light);
+            g.FillPath(&fill,&blade);
+            g.DrawPath(&stroke,&blade);
+        } else if (glyph==CursorGlyph::Seat) {
+            for (float side : {-1.f,1.f})
+                g.DrawLine(&stroke,6.f*side,-7.f,6.f*side,7.f);
+            for (float y : {-7.f,-3.f,2.f})
+                g.DrawLine(&stroke,-8.f,y,8.f,y);
+        } else if (glyph==CursorGlyph::OpenDoor || glyph==CursorGlyph::CloseDoor) {
+            // Door in perspective. The arrow points into the opening to
+            // close it and away from the latch to open it.
+            const PointF jamb[]={{-8,7},{-8,-8},{4,-8},{4,-5}};
+            const PointF leaf[]={{-8,-8},{-2,-5},{-2,9},{-8,7}};
+            g.DrawLines(&stroke,jamb,4);
+            g.DrawLines(&stroke,leaf,4);
+            g.DrawLine(&stroke,1.f,1.f,9.f,1.f);
+            const bool open=glyph==CursorGlyph::OpenDoor;
+            for (float y : {-2.f,4.f})
+                g.DrawLine(&stroke,open?6.f:4.f,y,open?9.f:1.f,1.f);
+        } else {
+            g.DrawArc(&stroke,-8.f,-7.f,16.f,16.f,-48.f,276.f);
+            g.DrawLine(&stroke,0.f,-9.f,0.f,-1.f);
+        }
+    }
+    if (glyph==CursorGlyph::PowerOff) {
+        Pen border(edge,4.6f), slash(light,2.f);
+        g.DrawLine(&border,-7.f,8.f,7.f,-7.f);
+        g.DrawLine(&slash,-7.f,8.f,7.f,-7.f);
+    }
+    g.Restore(saved);
+    const PointF arrow[]={{1.25f,1.25f},{2,15},{5.5f,11.5f},{8,16.5f},
+                          {10.5f,15.3f},{8,10},{13,10}};
+    Pen outline(edge,2.6f);
+    outline.SetLineJoin(LineJoinRound);
+    SolidBrush paper(light);
+    g.DrawPolygon(&outline,arrow,int(std::size(arrow)));
+    g.FillPolygon(&paper,arrow,int(std::size(arrow)));
+}
+
+HCURSOR makeCursor(CursorGlyph glyph) {
+    const int side=std::clamp(GetSystemMetrics(SM_CXCURSOR),32,128);
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),side,-side,1,32,BI_RGB};
+    void* pixels=nullptr;
+    auto color=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if (!color) return nullptr;
+    HCURSOR result=nullptr;
+    const BYTE clearMask[128*128/8]{};
+    if (auto mask=CreateBitmap(side,side,1,1,clearMask)) {
+        // A top-down premultiplied BGRA DIB preserves antialiased edges.
+        {
+            Bitmap image(side,side,side*4,PixelFormat32bppPARGB,static_cast<BYTE*>(pixels));
+            Graphics g(&image);
+            paintCursor(g,glyph,side/32.f);
+        }
+        DWORD tip=DWORD(MulDiv(side,1,32));
+        ICONINFO icon{FALSE,tip,tip,mask,color};
+        result=CreateIconIndirect(&icon);
+        DeleteObject(mask);
+    }
+    DeleteObject(color);
+    return result;
+}
+} // namespace
 struct Ui::Brand {
     std::array<std::unique_ptr<Bitmap>, materialCount> icons;
+    std::array<HCURSOR,size_t(CursorGlyph::Count)> cursors{};
+    ~Brand() {
+        for (auto cursor : cursors) if (cursor) {
+            if (GetCursor()==cursor) SetCursor(LoadCursor(nullptr,IDC_ARROW));
+            DestroyCursor(cursor);
+        }
+    }
     // Local equipment has no server pack. Cache its studio renders on
     // demand, using the same slot and dye indices as the worn outfit.
     std::array<std::unique_ptr<Bitmap>, garmentCount*8+1> equipment;
@@ -179,18 +280,23 @@ struct Layout {
         }
         constexpr float toolsWidth = 6.f + 42 * UiState::toolCount;
         if (a.inWorld) {
-            const float width = a.toolsOpen ? toolsWidth + (a.attached ? 49.f : 0.f)
-                                           : 6.f + 42 * UiState::actionCount;
-            const float left = (W-width-98)*.5f, utility = left + width + 8;
-            if (id == UtilityBody) return {utility,H-56,90,42};
-            if (id == MenuButton || id == BackpackButton)
-                return {utility + (id == MenuButton ? 4 : 46),H-52,40,34};
-            if (!a.toolsOpen) {
+            const bool tools = a.toolsOpen && !a.inVehicle;
+            const float width = tools ? toolsWidth + (a.attached ? 49.f : 0.f)
+                                      : 6.f + 42 * a.barSlots();
+            const float left = (W-width-(a.inVehicle ? 0 : 98))*.5f;
+            if (!a.inVehicle) {
+                const float utility = left + width + 8;
+                if (id == UtilityBody) return {utility,H-56,90,42};
+                if (id == MenuButton || id == BackpackButton)
+                    return {utility + (id == MenuButton ? 4 : 46),H-52,40,34};
+            }
+            if (!tools) {
                 if (id == BarBody) return {left,H-56,width,42};
-                if (isAction(id)) return {left+4+42*(id-ActionSlot),H-52,40,34};
+                if (isAction(id) && id < ActionSlot+a.barSlots())
+                    return {left+4+42*(id-ActionSlot),H-52,40,34};
             }
         }
-        if (a.toolsOpen) {
+        if (a.toolsOpen && !a.inVehicle) {
             const float left = (W - toolsWidth - 98 + (a.attached ? 49.f : 0.f)) * .5f;
             if (id == AttachedItem && a.attached)
                 return {left-49, H-56, 42, 42};
@@ -198,9 +304,11 @@ struct Layout {
                 return {left, H - 56, toolsWidth, 42};
             if (id >= Control && id < Control + UiState::toolCount)
                 return {left + 4 + 42 * (id - Control), H - 52, 40, 34};
-            if (a.page == Page::Edit && a.mode == EditTool::stretchMode && a.edit.stretchable() &&
-                id >= SizeField && id < SizeField + 3)
+            if (a.page == Page::Edit && a.mode == EditTool::stretchMode &&
+                id >= SizeField && id < SizeField + a.edit.sizeHandles()) {
+                if (a.edit.uniform()) return {W * .5f + 12, 29, 146, 27};
                 return {W * .5f - 91 + 116 * (id - SizeField), 29, 111, 27};
+            }
             if (a.showPalette()) {
                 float cell = a.woodPalette() ? 54.f : 30.f, width = cell * a.colors();
                 if (id == PaletteBody)
@@ -324,6 +432,118 @@ struct Layout {
         }
     }
 };
+struct TravelBadge {
+    int id;
+    PointF foot;
+    RectF label;
+};
+
+// Both picking and painting use this projection. The dot stays on its
+// geographic coordinate while the caption can move to avoid a neighbour.
+std::vector<TravelBadge> travelLayout(const UiState& a, RectF view) {
+    auto project=[&](double lon,double lat) {
+        return PointF(view.X+view.Width*float(.5+a.mapZoom*std::remainder(lon-a.mapX,1.)),
+                      view.Y+view.Height*float(.5+a.mapZoom*(lat-a.mapY)));
+    };
+    const auto player=project(a.playerX,a.playerY);
+    std::vector<TravelBadge> marks;
+    marks.reserve(a.travelPins.size()+1);
+    auto add=[&](int id, PointF p, std::string_view name) {
+        if (p.X<view.X || p.X>view.GetRight() || p.Y<view.Y || p.Y>view.GetBottom()) return;
+        // Reserve room for the glyph and padding. Long names are also
+        // shown in full in the map footer while the pointer is over them.
+        float width=36;
+        for (char c : name)
+            width+=std::string_view("iIlj .'-").find(c)!=std::string_view::npos ? 4 :
+                   std::string_view("MWmw").find(c)!=std::string_view::npos ? 12 :
+                   c>='A' && c<='Z' ? 9.5f : 7.6f;
+        marks.push_back({id,p,RectF(0,0,std::clamp(width,54.f,176.f),24)});
+    };
+    add(-1,project(a.homeX,a.homeY),a.sharedSpawn ? "Spawn" : "Entry");
+    for (int i=0;i<int(a.travelPins.size());++i) {
+        auto& pin=a.travelPins[i];
+        Vec n=unit(pin.foot);
+        add(i,project(.5+atan2(n.z,n.x)/(24*solarRad),acos(std::clamp(n.y,-1.,1.))/(12*solarRad)),pin.name);
+    }
+
+    const RectF playerArea(player.X-13,player.Y-13,26,26);
+    for (auto& mark : marks) {
+        const auto p=mark.foot;
+        const float width=mark.label.Width;
+        float best=1.e9f;
+        auto place=[&](float x,float y) {
+            RectF r(std::clamp(x,view.X+5,view.GetRight()-5-width),
+                    std::clamp(y,view.Y+5,view.GetBottom()-29),width,24);
+            const float dx=p.X-std::clamp(p.X,r.X+12,r.GetRight()-12);
+            const float dy=p.Y-(r.Y+12);
+            float score=dx*dx+dy*dy;
+            if (score>=best) return;
+            auto margin=r;
+            margin.Inflate(4,4);
+            if (margin.Contains(p) || margin.IntersectsWith(playerArea)) return;
+            for (const auto& other : marks) {
+                if (&other==&mark) break;
+                if (margin.IntersectsWith(other.label)) return;
+            }
+            for (const auto& other : marks)
+                if (margin.Contains(other.foot)) score+=2400;
+            if (score<best) {
+                best=score;
+                mark.label=r;
+            }
+        };
+        const float gap=std::hypot(p.X-player.X,p.Y-player.Y)<26 ? 18.f : 9.f;
+        place(p.X-14,p.Y-gap-24);
+        if (best<1100) continue;
+        place(p.X-14,p.Y+gap);
+        place(p.X+gap,p.Y-12);
+        place(p.X-width-gap,p.Y-12);
+        // Walk outward from the stack. Even destinations at exactly the
+        // same coordinates keep independent click targets at every zoom.
+        for (const auto& other : marks) {
+            if (&other==&mark) break;
+            const auto r=other.label;
+            place(r.X,r.Y-29);
+            place(r.X,r.GetBottom()+5);
+            place(r.X-width-5,r.Y);
+            place(r.GetRight()+5,r.Y);
+        }
+        if (best==1.e9f) {
+            // A dense irregular group can leave no gaps along its edges.
+            // A complete four-column lattice fits all 32 destinations and spawn.
+            int cell=0;
+            for (auto& entry : marks) {
+                do {
+                    entry.label.X=view.X+12+199*(cell%4);
+                    entry.label.Y=view.Y+9+30*(cell/4);
+                    ++cell;
+                } while (entry.label.IntersectsWith(playerArea));
+            }
+            break;
+        }
+    }
+    return marks;
+}
+
+int badgeAt(const UiState& a,const Layout& layout,const std::vector<TravelBadge>& marks,int mx,int my) {
+    const float x=mx/layout.s, y=my/layout.s;
+    if (!a.travelCapable || !layout.rect(MapView,a).Contains(x,y) ||
+        layout.rect(Teleport,a).Contains(x,y)) return -2;
+    for (const auto& m : marks)
+        if ((m.id>=0 || a.sharedSpawn) && m.label.Contains(x,y)) return m.id;
+    int closest=-2;
+    float distance=8;
+    for (const auto& m : marks) {
+        if (m.id<0 && !a.sharedSpawn) continue;
+        const float d=std::hypot(x-m.foot.X,y-m.foot.Y);
+        if (d<distance) {
+            distance=d;
+            closest=m.id;
+        }
+    }
+    return closest;
+}
+
 struct Paint : Layout {
     Graphics& g;
     Ui::Brand* art = nullptr;
@@ -524,7 +744,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.8.0", W - L - 36, H - 43, 13, ivory,
+        label("0.9.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -721,20 +941,54 @@ struct Paint : Layout {
             if (over && !a.showPalette()) tip(x,r.Y,pack ? "Backpack" : "Menu   Esc");
         }
     }
+    void vehicleIcon(int slot, int count, float x, float y) {
+        auto saved=g.Save();
+        g.TranslateTransform(x,y);
+        if (slot==count-1) {
+            // An open door and an outward arrow. Exit is always last.
+            line(-8,-8,-8,8,ivory,2);
+            for (float side : {-1.f,1.f}) {
+                line(-8,8*side,0,8*side,ivory,2);
+                line(0,8*side,0,5*side,ivory,2);
+                line(5,4*side,9,0,ivory,2);
+            }
+            line(-3,0,9,0,ivory,2);
+        } else if (slot==0) {
+            // The instrument-panel headlamp symbol.
+            Pen lamp(Color(ivory),2.f);
+            g.DrawBezier(&lamp,-1.f,-7.f,13.f,-7.f,13.f,7.f,-1.f,7.f);
+            line(-1,-7,-1,7,ivory,2);
+            for (float dy : {-5.f,0.f,5.f}) line(-10,dy,-4.5f,dy,ivory,1.8f);
+        } else {
+            circle(-8,0,3.3f,ivory);
+            poly({{-6,-1.6f},{-3,-1.6f},{3,-6},{3,6},{-3,1.6f},{-6,1.6f}},ivory);
+            line(3,-6,3,6,ivory,2);
+            for (float side : {-1.f,0.f,1.f}) line(6.5f,3*side,10,5*side,ivory,1.8f);
+        }
+        g.Restore(saved);
+    }
     void actionBar(const UiState& a) {
         box(rect(BarBody,a),12,0xf2191923,0x99e6c397);
-        for (int i=0; i<UiState::actionCount; ++i) {
+        const int count=a.barSlots();
+        for (int i=0; i<count; ++i) {
             auto r=rect(ActionSlot+i,a);
-            const int item=a.shortcuts[i];
-            bool over=a.hover==ActionSlot+i;
-            bool active=item==flashlightItem ? a.flash : item>=firstClothing && holds(a,item);
+            const int item=a.inVehicle ? 0 : a.shortcuts[i];
+            const bool over=a.scene() && a.hover==ActionSlot+i && r.Contains(a.mx/s,a.my/s);
+            const bool active=a.inVehicle ? a.drivingCar && i==0 && a.headlights :
+                              item==flashlightItem ? a.flash : item>=firstClothing && holds(a,item);
             box(r,5,active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,active ? accent : 0);
-            if (item >= flashlightItem || a.available(item-1)) icon(a,r.X+22,r.Y+18,item,.60f);
+            if (a.inVehicle) vehicleIcon(i,count,r.X+22,r.Y+18);
+            else if (item >= flashlightItem || a.available(item-1)) icon(a,r.X+22,r.Y+18,item,.60f);
             else if (item) label("?",r.X+21,r.Y+17,15,muted,L"Segoe UI",true);
             label(std::to_string(i+1),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
             if (over && !a.dragging()) {
-                std::string name = item ? itemName(a,item) : "Assign from backpack";
-                tip(r.X+20,r.Y,name+(i==9 ? "   [0]" : ""));
+                if (a.inVehicle) {
+                    tip(r.X+20,r.Y,i==count-1 ? "Exit vehicle" : i==1 ? "Horn" :
+                        a.headlights ? "Turn headlights off" : "Turn headlights on");
+                } else {
+                    std::string name = item ? itemName(a,item) : "Assign from backpack";
+                    tip(r.X+20,r.Y,name+(i==9 ? "   [0]" : ""));
+                }
             }
         }
     }
@@ -764,7 +1018,8 @@ struct Paint : Layout {
             constexpr DWORD ink = 0xffffffff;
             if (over && !a.showPalette()) {
                 box({x - 35, r.Y - 34, 70, 26}, 6, 0xf51a1922, 0x72eec99d);
-                label(names[i], x, r.Y - 21, 13, ivory, L"Segoe UI Semibold", true);
+                bool uniform = i == EditTool::stretchMode && a.page == Page::Edit && a.edit.uniform();
+                label(uniform ? "Scale" : names[i], x, r.Y - 21, 13, ivory, L"Segoe UI Semibold", true);
             }
             auto miniature = g.Save();
             g.TranslateTransform(x, y);
@@ -1128,17 +1383,24 @@ struct Paint : Layout {
             }
         }
         bool stretch = a.mode == EditTool::stretchMode;
-        if (e.visible && (a.mode == 0 || a.mode == 1 || (stretch && e.stretchable()))) {
-            for (int i = 0; i < 3; ++i) {
+        if (e.visible && (a.mode == 0 || a.mode == 1 || stretch)) {
+            for (int i = 0; i < (stretch ? e.sizeHandles() : 3); ++i) {
                 auto d = stretch ? e.stretchDirections[i] : e.directions[i];
                 float dx = float(d.x), dy = float(d.y);
                 float tx = x + dx * 124, ty = y + dy * 124;
                 if (stretch) {
-                    DWORD ink = active(EditTool::firstStretch + i) ? ivory : inks[i];
+                    DWORD ink = active(EditTool::firstStretch + i) ? ivory : e.uniform() ? teal : inks[i];
                     line(x, y, tx, ty, 0xd11b1721, 8.f);
                     line(x, y, tx, ty, ink, 4.f);
                     box({tx-11,ty-11,22,22},4,ink,dark,2.f);
-                    label(std::string(1, char('X' + i)), tx, ty, 14, dark, L"Segoe UI Bold", true);
+                    if (e.uniform()) {
+                        line(tx-5,ty+5,tx+5,ty-5,dark,2.f);
+                        for (float corner : {-5.f,5.f}) {
+                            line(tx,ty-corner,tx+corner,ty-corner,dark,2.f);
+                            line(tx+corner,ty,tx+corner,ty-corner,dark,2.f);
+                        }
+                    } else
+                        label(std::string(1, char('X' + i)), tx, ty, 14, dark, L"Segoe UI Bold", true);
                     continue;
                 }
                 DWORD ink = active(i) ? ivory : inks[i];
@@ -1162,25 +1424,24 @@ struct Paint : Layout {
             }
         }
         float cx = W * .5f;
-        float half = stretch && e.stretchable() ? 260.f : 222.f;
+        float half = stretch ? (e.uniform() ? 165.f : 260.f) : 222.f;
         box({cx - half, 23, half * 2, 39}, 10, 0xde191824);
         std::string title = materialName(e.source.finish / 2);
         if (stretch) {
-            if (!e.stretchable()) {
-                label("Select a building material to stretch", cx, 42, 15, ivory, L"Segoe UI Semibold", true);
-                return;
-            }
             if (title.size()>18) title = title.substr(0,16)+"...";
-            label(e.valid ? title : "Position blocked", cx-176, 42, 14, e.valid ? ivory : gold,
+            label(e.valid ? title : "Position blocked", cx-half+84, 42, 14, e.valid ? ivory : gold,
                   L"Segoe UI Semibold", true);
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < e.sizeHandles(); ++i) {
                 auto r = rect(SizeField+i, a);
                 bool typing = e.dimension == i;
                 bool hot = typing || active(EditTool::firstStretch + i) || a.hover == SizeField+i;
-                matte(r, 0xff171819, 0xff242629, hot ? inks[i] : 0xff101112, true);
-                label(std::string(1, char('X'+i)), r.X+12, 42, 14, inks[i], L"Segoe UI Bold", true);
-                label(typing ? e.input+"|" : e.centimetres(i), r.X+54, 42, 13, ivory, L"Segoe UI Semibold", true);
-                label("cm", r.X+97, 42, 12, muted, L"Segoe UI", true);
+                DWORD ink = e.uniform() ? teal : inks[i];
+                matte(r, 0xff171819, 0xff242629, hot ? ink : 0xff101112, true);
+                label(e.uniform() ? "Scale" : std::string(1, char('X'+i)), r.X+(e.uniform()?25:12), 42,
+                      14, ink, L"Segoe UI Bold", true);
+                label(typing ? e.input+"|" : e.uniform() ? e.percent() : e.centimetres(i),
+                      r.GetRight()-57, 42, 13, ivory, L"Segoe UI Semibold", true);
+                label(e.uniform() ? "%" : "cm", r.GetRight()-14, 42, 12, muted, L"Segoe UI", true);
             }
             return;
         }
@@ -1201,7 +1462,13 @@ struct Paint : Layout {
         poly({{x-5,y},{x,y-4},{x+5,y},{x+5,y+6},{x+1.6f,y+6},{x+1.6f,y+1},
               {x-1.6f,y+1},{x-1.6f,y+6},{x-5,y+6}},tint);
     }
-    void map(const UiState& a, cartography::RegionImage& globe, cartography::RegionImage& detail, Planet planet, const Blocks& blocks) {
+    void mapPin(float x,float y,DWORD color) {
+        poly({{x-5,y},{x+5,y},{x,y+8}},color);
+        circle(x,y-2,5.6f,color);
+        circle(x,y-2,2.3f,dark);
+    }
+    void map(const UiState& a, cartography::RegionImage& globe, cartography::RegionImage& detail,
+             Planet planet, const Blocks& blocks, const std::vector<TravelBadge>& marks, int hot) {
         panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "Map");
         label(a.worldName, W*.5f-329, H*.5f-234, 15, muted, L"Segoe UI Semibold");
         auto toggle=rect(Radar,a);
@@ -1300,6 +1567,25 @@ struct Paint : Layout {
             SolidBrush built(Color(232,141,143,146));
             auto mode=g.GetSmoothingMode();
             g.SetSmoothingMode(SmoothingModeNone);
+            // The survey gives distant towns a silhouette without loading their
+            // objects. Leave the immediate area to the precise polygons below.
+            if (!a.settlements.empty()) {
+                const double vertical=cos(a.playerY*12*solarRad), horizontal=sin(a.playerY*12*solarRad);
+                const double nearby=cos(600./planet.radius);
+                const float side=std::clamp(roundf(w*s/16384.f),1.f,4.f);
+                std::vector<RectF> dots;
+                for (const auto& [ix,iy] : a.settlements) {
+                    const double u=(ix+.5)/16384., v=(iy+.5)/8192.;
+                    const float x=cx+w*float(std::remainder(u-a.mapX,1.)), y=cy+h*float(v-a.mapY);
+                    if (!r.Contains(x,y)) continue;
+                    const double theta=v*12*solarRad;
+                    if (vertical*cos(theta)+horizontal*sin(theta)*cos((u-a.playerX)*24*solarRad)>=nearby)
+                        continue;
+                    dots.emplace_back(roundf(x*s-side*.5f)/s,roundf(y*s-side*.5f)/s,side/s,side/s);
+                }
+                SolidBrush farBuildings(Color(186,141,143,146));
+                if (!dots.empty()) g.FillRectangles(&farBuildings,dots.data(),int(dots.size()));
+            }
             for (const auto& b : blocks) {
                 if (b.prop()) continue;
                 Vec n=unit(b.center), east=unit(Vec{-n.z,0,n.x}), north=cross(east,n);
@@ -1337,26 +1623,46 @@ struct Paint : Layout {
                 circle(sx,sy,7,sign>0 ? 0xffffedaa : 0xffd9e9ff);
                 if (sign<0) circle(sx+3,sy-2,6,0xff344260);
             }
-            float px = cx + w * float(std::remainder(a.playerX - a.mapX, 1.)),
-                  py = cy + h * float(a.playerY - a.mapY);
-            circle(px, py, 13, 0x70ffffff);
-            circle(px, py, 8, 0xff272534);
-            circle(px, py, 5.5f, accent);
-            // Pin the tip at spawn. Lift the badge when the player is
-            // standing there so both markers remain legible.
-            float hx = cx + w * float(std::remainder(a.homeX-a.mapX,1.));
-            float hy = cy + h * float(a.homeY-a.mapY);
-            if (r.Contains(hx,hy)) {
-                float offset = std::hypot(hx-px,hy-py)<26.f ? 29.f : 17.f;
-                float by = hy-offset-12 < r.Y ? hy+offset : hy-offset;
-                line(hx,hy+(by<hy ? -3 : 3),hx,by,0xff1a2026,3);
-                circle(hx,by,13,0xff1a2026);
-                circle(hx,by,11.5f,0xff364148);
-                homeIcon(hx,by);
-            }
             g.Restore(saved);
         } else
             label("Drawing map...", W * .5f, H * .5f, 17, ivory, L"Segoe UI Semibold", true);
+        const auto pins=g.Save();
+        g.SetClip(r);
+        constexpr DWORD mint=0xff8ae7db, gold=0xffffe5ac;
+        for (const auto& m : marks) {
+            const auto p=m.foot;
+            const auto b=m.label;
+            const float x=std::clamp(p.X,b.X+10,b.GetRight()-10), y=b.Y+12;
+            line(p.X,p.Y,x,y,0xcb151c22,3);
+            line(p.X,p.Y,x,y,m.id==hot ? ivory : 0xaee5edf1,1);
+            circle(p.X,p.Y,m.id==hot ? 6.f : 4.5f,dark);
+            circle(p.X,p.Y,m.id==hot ? 4.5f : 3.f,m.id<0 ? gold : mint);
+        }
+        const float px=r.X+r.Width*float(.5+a.mapZoom*std::remainder(a.playerX-a.mapX,1.));
+        const float py=r.Y+r.Height*float(.5+a.mapZoom*(a.playerY-a.mapY));
+        circle(px,py,13,0x70ffffff);
+        circle(px,py,8,0xff272534);
+        circle(px,py,5.5f,accent);
+        Font face(L"Segoe UI Semibold",13,FontStyleRegular,UnitPixel);
+        StringFormat fmt(StringFormat::GenericTypographic());
+        fmt.SetFormatFlags(StringFormatFlagsNoWrap);
+        fmt.SetLineAlignment(StringAlignmentCenter);
+        fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        SolidBrush text{Color(ivory)};
+        for (const auto& m : marks) {
+            const auto b=m.label;
+            const bool active=hot==m.id;
+            const DWORD markerInk=m.id<0 ? gold : mint;
+            box({b.X-1,b.Y+1,b.Width+2,b.Height+2},7,0x58000000);
+            box(b,6,active ? 0xff34505a : 0xf219232b,active ? markerInk : 0x371e2629,active ? 1.6f : 1.f);
+            if (m.id<0) homeIcon(b.X+14,b.Y+12);
+            else mapPin(b.X+14,b.Y+12,markerInk);
+            const std::string name=m.id<0 ? (a.sharedSpawn ? "Spawn" : "Entry") : a.travelPins[m.id].name;
+            std::wstring wide(name.begin(),name.end());
+            g.DrawString(wide.c_str(),int(wide.size()),&face,
+                         RectF(b.X+26,b.Y,b.Width-31,b.Height),&fmt,&text);
+        }
+        g.Restore(pins);
         if (a.targetMap && a.canTeleport) {
             auto b = rect(Teleport, a);
             circle(a.mapDownX / s, a.mapDownY / s, 6, dark);
@@ -1365,6 +1671,13 @@ struct Paint : Layout {
             label("Teleport", b.X + 55, b.Y + 17, 14, dark, L"Segoe UI Semibold", true);
         }
         float x = r.X + 17, y = r.GetBottom() + 30;
+        if (hot>=0 && std::any_of(marks.begin(),marks.end(),[&](const auto& m) {
+                return m.id==hot && m.label.Width>=176;
+            })) {
+            mapPin(x,y,mint);
+            label(a.travelPins[hot].name,x+15,y,14,ivory,L"Segoe UI Semibold");
+            return;
+        }
         if (a.radar) {
             for (auto entry : {std::pair<DWORD,const char*>{0xffe6effb,"Clouds"},
                                {0xff6be4e9,"Light rain"},{0xff2bacf4,"Rain"},{0xff9389ff,"Storm"}}) {
@@ -1383,6 +1696,10 @@ struct Paint : Layout {
         }
         homeIcon(r.X+505,y);
         label(a.sharedSpawn ? "Spawn" : "Entry",r.X+519,y,13);
+        if (!a.travelPins.empty()) {
+            mapPin(r.X+600,y,mint);
+            label("Destination",r.X+614,y,13);
+        }
     }
     float chatTop=0;
     void chat(const UiState& a) {
@@ -1404,7 +1721,9 @@ struct Paint : Layout {
             return true;
         };
         if (a.chatting) {
-            bool admin=_wcsicmp(a.chatInput.c_str(),L"/setspawn")==0;
+            bool admin=_wcsicmp(a.chatInput.c_str(),L"/setspawn")==0 ||
+                       _wcsicmp(a.chatInput.c_str(),L"/set tp")==0 ||
+                       _wcsnicmp(a.chatInput.c_str(),L"/set tp ",8)==0;
             row(L">  "+a.chatInput+L"|",admin?0xffff7545:ivory);
             top-=4;
         }
@@ -1432,7 +1751,8 @@ struct Paint : Layout {
         }
 
         if (a.help) {
-            surface({25, 25, 337, 556});
+            const float height = a.inVehicle ? (a.drivingCar ? 276.f : a.passenger ? 176.f : 216.f) : 536.f;
+            surface({25, 25, 337, height});
             label("Controls", 45, 51, 17, ivory, L"Segoe UI Semibold");
             int row = 0;
             auto hint = [&](std::string key, std::string text) {
@@ -1440,16 +1760,33 @@ struct Paint : Layout {
                 label(key, 45, h, 14, accent, L"Segoe UI Semibold");
                 label(text, 154, h, 14, muted);
             };
-            for (int i = 0; i < int(a.bindings.size()); ++i)
-                hint(keyName(a.bindings[i]), actions[i]);
-            hint("1 - 0", "Actions");
-            hint("1 / 2 - 6", "Place item / build tools");
-            hint("Left / right drag", "Orbit / turn");
+            if (a.inVehicle) {
+                auto pair = [&](int first,int second) {
+                    return keyName(a.physical(first))+" / "+keyName(a.physical(second));
+                };
+                if (!a.passenger) {
+                    hint(pair('W','S'),a.drivingCar ? "Drive / reverse" : "Paddle / reverse");
+                    hint(pair('A','D'),"Steer");
+                }
+                if (a.drivingCar) {
+                    hint(keyName(a.physical('S')),"Brake, press again to reverse");
+                    hint("1","Toggle headlights");
+                    hint("2","Horn");
+                }
+                hint(std::to_string(a.vehicleActions()),"Exit vehicle");
+                hint(keyName(a.physical('M')),"Map");
+                hint("Left / right drag","Look around");
+            } else {
+                for (int i = 0; i < int(a.bindings.size()); ++i)
+                    hint(keyName(a.bindings[i]), actions[i]);
+                hint("1 - 0", "Actions");
+                hint("1 / 2 - 6", "Place item / build tools");
+                hint("Left / right drag", "Orbit / turn");
+                hint("Middle mouse", "Tap to run, hold and steer");
+                hint("Left click", "Use a door, seat or object");
+                hint("Right click", "Remove while building");
+            }
             hint("Wheel", "Zoom / first person");
-            hint("Middle mouse", "Tap to run, hold and steer");
-            hint("Right click", "Remove while building");
-            hint(keyName(a.physical('F')), "Enter / exit nearby car");
-            hint(keyName(a.physical(VK_SPACE)), "Handbrake while driving");
             hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");
         }
@@ -1488,6 +1825,11 @@ void panMap(UiState& a, int w, int h, int dx, int dy) {
     a.mapX -= floor(a.mapX);
     double margin = .5 / a.mapZoom;
     a.mapY = std::clamp(a.mapY - dy / (m.s * r.Height * a.mapZoom), margin, 1. - margin);
+}
+int travelPinAt(const UiState& a, int w, int h, int x, int y) {
+    if (a.page!=Page::Map || !a.travelCapable) return -2;
+    Layout m(w,h);
+    return badgeAt(a,m,travelLayout(a,m.rect(MapView,a)),x,y);
 }
 void chooseMapSpot(UiState& a, int w, int h) {
     Layout m(w, h);
@@ -1573,16 +1915,18 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         return DockBody;
     }
     if (a.scene()) {
-        for (int id : {MenuButton,BackpackButton,UtilityBody})
-            if (hit(id)) return id;
-        if (a.page == Page::Play && hit(BarBody)) {
-            for (int i=0; i<UiState::actionCount; ++i)
+        if (!a.inVehicle)
+            for (int id : {MenuButton,BackpackButton,UtilityBody})
+                if (hit(id)) return id;
+        if ((a.page == Page::Play || a.inVehicle) && hit(BarBody)) {
+            if (a.inVehicle && a.drag > 0) return BarBody;
+            for (int i=0; i<a.barSlots(); ++i)
                 if (hit(ActionSlot+i)) return ActionSlot+i;
             return BarBody;
         }
     }
     if (a.page == Page::Paused && hit(MenuClose)) return MenuClose;
-    if (a.buildMode()) {
+    if (a.buildMode() && !a.inVehicle) {
         if (hit(AttachedItem)) return AttachedItem;
         if (!a.canBuild())
             return None;
@@ -1599,7 +1943,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                 return PaletteBody;
         }
         if (a.page == Page::Edit) {
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < a.edit.sizeHandles(); ++i)
                 if (hit(SizeField+i))
                     return SizeField+i;
             int handle = a.edit.hit(x / m.s, y / m.s, a.mode);
@@ -1664,13 +2008,26 @@ Ui::~Ui() {
     brand.reset();
     GdiplusShutdown(gdip);
 }
+HCURSOR Ui::actionCursor(int slot, bool powered, bool passenger, bool isDoor) {
+    CursorGlyph glyph;
+    if (slot<0 || slot>=materialCount) return LoadCursor(nullptr,IDC_ARROW);
+    if (isDoor) glyph=powered ? CursorGlyph::CloseDoor : CursorGlyph::OpenDoor;
+    else if (automobile(slot)) glyph=passenger ? CursorGlyph::Seat : CursorGlyph::Wheel;
+    else if (canoe(slot)) glyph=passenger ? CursorGlyph::Seat : CursorGlyph::Paddle;
+    else if (bench(slot)) glyph=CursorGlyph::Seat;
+    else if (display(slot)) glyph=powered ? CursorGlyph::PowerOff : CursorGlyph::PowerOn;
+    else return LoadCursor(nullptr,IDC_HAND);
+    auto& cursor=brand->cursors[size_t(glyph)];
+    if (!cursor) cursor=makeCursor(glyph);
+    return cursor ? cursor : LoadCursor(nullptr,IDC_HAND);
+}
 void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     glBindTexture(GL_TEXTURE_2D, texture);
     std::ostringstream key;
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
-        << a.toolsOpen << a.firstPerson;
+        << a.toolsOpen << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
     for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld;
     for (auto& l : a.labels)
@@ -1683,7 +2040,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
             key << '|' << r.major.x << '|' << r.major.y << '|' << r.minor.x << '|' << r.minor.y;
         if (a.mode == EditTool::stretchMode) {
             auto value = a.edit.preview.stretch;
-            key << '|' << value.x << '|' << value.y << '|' << value.z
+            key << '|' << a.edit.preview.size << '|' << value.x << '|' << value.y << '|' << value.z
                 << '|' << a.edit.dimension << '|' << a.edit.input;
             for (Vec axis : a.edit.stretchDirections)
                 key << '|' << axis.x << '|' << axis.y;
@@ -1726,8 +2083,18 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         key << '|' << d.input << '|' << d.status << '|' << d.minute << '|' << d.weather
             << d.typing << d.confirm << d.waiting << d.name << d.naming;
     }
+    std::vector<TravelBadge> marks;
+    int hotPin=-2;
     if (a.page == Page::Map) {
         key << '|' << buildRevision << '|' << a.targetMap << '|' << a.mapDownX << '|' << a.mapDownY;
+        Layout layout(w,h);
+        marks=travelLayout(a,layout.rect(MapView,a));
+        if (!a.panning) hotPin=badgeAt(a,layout,marks,a.mx,a.my);
+        key << '|' << hotPin << '|' << a.travelCapable;
+        for (const auto& m : marks) {
+            key << '|' << m.id << ':' << m.foot.X << ':' << m.foot.Y;
+            if (m.id>=0) key << ':' << a.travelPins[m.id].name;
+        }
         if (pendingMap.valid() &&
             pendingMap.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
             atlas = pendingMap.get();
@@ -1759,15 +2126,16 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         if (a.page == Page::Play) {
             paint.play(a);
             chatTop = paint.chatTop;
-        } else if (a.page == Page::Edit)
+        } else if (a.page == Page::Edit && !a.inVehicle)
             paint.editor(a);
         if (a.inWorld) {
-            if (a.buildMode()) paint.buildBar(a);
+            if (a.inVehicle) paint.actionBar(a);
+            else if (a.buildMode()) paint.buildBar(a);
             else if (a.toolsOpen) paint.bar(a);
             else paint.actionBar(a);
-            paint.utilities(a);
+            if (!a.inVehicle) paint.utilities(a);
         }
-        if (a.page == Page::Map) paint.map(a,atlas,detail,mapPlanet,blocks);
+        if (a.page == Page::Map) paint.map(a,atlas,detail,mapPlanet,blocks,marks,hotPin);
         else if (a.page == Page::Settings) paint.settings(a);
         else if (a.page == Page::Paused) paint.pause(a);
         else if (a.page == Page::Welcome || a.page == Page::Connecting) paint.menu(a,*brand);
@@ -1838,8 +2206,15 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
     };
     std::vector<Caption> captions;
     for (int i = 0; i < count; ++i) {
-        Vec vertical = unit(people[i].foot);
-        Vec head = people[i].foot + vertical * 1.65 - camera.eye();
+        const auto& person=people[i];
+        const bool seated=person.bench && person.vehicleScale>0.;
+        const double size=seated ? person.vehicleScale : 1.;
+        Vec vertical=seated ? person.seatUp : unit(person.foot);
+        // Occupants share one hull origin. Separate their anchors at the
+        // cushions, keeping the visibility test above enclosed cabin roofs.
+        Vec head=person.foot-camera.eye();
+        if (seated) head=head+person.seat+vertical*((person.enclosed ? 1.20 : .965)*size);
+        else head=head+vertical*1.65;
         double z = dot(head, front);
         if (z <= .38)
             continue;
@@ -1852,7 +2227,7 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
         const double q = .055 / (z - .36), end = .055 / 6500.;
         double depth = (gl::reversedZ() ? q - end : 1. - q) / (1. - end);
         Vec anchor{x / w, y / h, depth};
-        Vec top = head + vertical * .275;
+        Vec top = head + vertical * (.275*size);
         double bottom = h * .5 + focal * dot(top, up) / std::max(.1, dot(top, front)) + 4. * s;
         captions.push_back({i, x, bottom, z, s, anchor});
     }

@@ -6,7 +6,7 @@
 namespace skybox {
 namespace {
 enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder,
-            Receiver, Exhaust, Tread, Skid, Gear, Count };
+            Receiver, Exhaust, Tread, Skid, Gear, Horn, Count };
 enum Channel { WindLoop, ReceiverLoop, EngineLoop, TyreLoop, SlipLoop, FirstShot, Voices=FirstShot+9 };
 
 // Two seconds at 2400 rpm, two firing pulses per crankshaft revolution.
@@ -48,6 +48,24 @@ void motorClips(std::array<std::vector<BYTE>, Count>& clips) {
             emit(Gear,(.52*hit+.22*latch)+.53*(fast-low)*exp(-37.*s));
         }
     }
+    // Two diaphragm horns on one relay. Their pitches rise independently
+    // as each diaphragm starts, then decay into a short metallic ring.
+    constexpr int honk=8400;
+    clips[Horn].reserve(2*honk);
+    for (int i=0;i<honk;++i) {
+        const double t=i/24000.;
+        auto diaphragm=[&](double hz,double onset,double decay) {
+            double s=std::max(0.,t-onset);
+            double phase=tau*hz*(s-.00059*(1.-exp(-86.*s)));
+            double release=std::max(0.,s-.219);
+            double body=sin(phase)+.39*sin(2.*phase+.8)+.21*sin(3.*phase-.2);
+            double buzz=.21*sin(4.*phase+.3)+.11*sin(6.*phase-.5);
+            return smooth(0.,.014,s)*exp(-decay*release)*(body+buzz*exp(-65.*release));
+        };
+        double relay=(double(hash32(unsigned(i))&65535)/32768.-1.)*exp(-195.*t);
+        emit(Horn,(1.-smooth(.32,.35,t))*(.29*diaphragm(397.,0.,39.)+
+                  .24*diaphragm(491.,.006,54.)+.052*relay));
+    }
 }
 int ground(const Body& b, const Planet& p, const Blocks& blocks) {
     for (const auto& o : blocks) {
@@ -69,6 +87,8 @@ struct Sound::Mixer {
         double rpm=810., load=0., tyres=0., skid=0., gain=0., shift=0.;
         int gear=0;
     } car;
+    Vec listener{}, right{};
+    bool audible=false, submerged=false;
     std::array<std::vector<BYTE>, Count> clips;
     // Align the impact rather than the beginning of each recording. Values
     // are offsets in milliseconds into the bundled mono recordings.
@@ -183,6 +203,16 @@ void Sound::thunder(double distance, double pan, uint32_t seed) {
     // Distant thunder loses its sharp attack before the low rumble.
     play(Thunder, volume, pitch, float(pan*.72), float(1. / (1. + distance/185.)));
 }
+void Sound::horn(Vec point) {
+    if (!mixer || !mixer->audible) return;
+    Vec offset=point-mixer->listener;
+    double distance=offset.length();
+    if (distance>=95.) return;
+    double level=(1.-smooth(55.,95.,distance))/sqrt(1.+.017*distance*distance);
+    double pan=.84*dot(offset,mixer->right)/std::max(3.,distance);
+    double cutoff=mixer->submerged ? .097 : 1./(1.+distance/32.);
+    play(Horn,float(level*(mixer->submerged ? .038 : .179)),1.f,float(pan),float(cutoff));
+}
 void Sound::ambience(double dt, bool active, bool underwater) {
     if (!mixer)
         return;
@@ -272,6 +302,11 @@ void Sound::television(double dt, bool active, bool underwater, Vec listener, Ve
     hiss = mix(hiss, peak * (underwater ? .008 : .095), response);
     balance = mix(balance, total ? .83 * pan / total : 0., response);
     if (!mixer) return;
+    // This is the per-frame listener update, including when there is no TV.
+    mixer->listener=listener;
+    mixer->right=right;
+    mixer->audible=active;
+    mixer->submerged=underwater;
     auto* voice = mixer->voices[ReceiverLoop];
     voice->SetVolume(float(hiss));
     XAUDIO2_VOICE_DETAILS format{};

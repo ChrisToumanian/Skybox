@@ -46,6 +46,7 @@ def check(stage, folder):
     edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")})
     with host(folder, port, "Dune") as (a, b):
         assert a.world[-5:-2] == ["1","1","1"] and b.world[-5:-2] == ["0","0","0"]
+        assert a.places == ["Dunes"] and not b.places
         a.send("CHAT Meet at the pier? 🌊")
         assert a.read("CHAT") == b.read("CHAT") == ["CHAT","Scout","Meet","at","the","pier?","🌊"]
         for message in ("again", "/quit", "x"*181, "bad\ttext"):
@@ -98,6 +99,7 @@ def check(stage, folder):
         b.read("NOTE")
         yaml.write_text(yaml.read_text().replace("flight: true", "flight: false").replace("teleport: false", "teleport: true"))
         assert b.read("FLIGHT")[1:] == ["0","0","0","1"]
+        assert b.read("MARK") == ["MARK", "Dunes"]
         assert a.read("FLIGHT")[1:] == ["1","0","1","1"]
         b.send("TELEPORT -1 0.1")
         b.read("NOTE")
@@ -121,7 +123,9 @@ def check(stage, folder):
             if block[0] == "BLOCK":
                 a.read("PONG")
                 break
-        assert block[0] == "BLOCK" and block == b.read("BLOCK") and block[12] == "14"
+        assert block[0] == "BLOCK" and block[12] == "14"
+        b.send("PING")
+        b.read("PONG")  # The new table is on the other side of the planet.
         pack.with_suffix(".disabled").rename(pack)
         for peer in (a, b):
             assert peer.read("TOOLS")[4] == "1"
@@ -144,6 +148,7 @@ def check(stage, folder):
         b.read("PONG")  # No command or confirmation leaked to a second player.
         with contextlib.closing(Client(port,"Newcomer")) as newcomer:
             assert math.dist(newcomer.foot, a.foot) < .01
+            assert newcomer.blocks == [block]
             newcomer.send("WATCHSPAWN")
             assert newcomer.read("SPAWN") == home
         assert a.read("PRESENCE")[1:] == ["Newcomer","joined"]
@@ -161,17 +166,20 @@ def check(stage, folder):
         assert original == yaml.read_bytes()
         time.sleep(2.1)
         a.send("REGENERATE 4567 4294967295")
-        assert transition(a, 4294967295)[0] == transition(b, 4294967295)[0] == []
+        assert transition(a, 4294967295)[0] == transition(b, 4294967295)[0] == [["MARK", "Dunes"]]
         assert yaml.read_bytes() == original.replace(b"4567  #", b"4294967295  #")
         assert a.walk(False) > 0
         time.sleep(2.1)
         a.send("REGENERATE 4294967295 4567")
         snap, foot = transition(a, 4567)
-        assert snap == transition(b, 4567)[0] == [["MARK", "Lookout"], block]
+        assert snap == [["MARK", "Dunes"], ["MARK", "Lookout"], block]
+        assert transition(b, 4567)[0] == [["MARK", "Dunes"], ["MARK", "Lookout"]]
         assert math.dist(foot, tuple(map(float, a.welcome[6:9]))) < .01
         assert yaml.read_bytes() == original
         with contextlib.closing(Client(port,"NewTraveler")) as visitor:
             assert math.dist(visitor.foot, foot) < .01
+            visitor.send("GO Dunes")
+            assert visitor.read("ARRIVE")[-1] == "Dunes"
         admins.write_text("admins: []\n")
         assert a.read("FLIGHT")[1] == "0"
         a.send("REGENERATE 4567 42")

@@ -26,7 +26,7 @@ public:
         return assets[slot].kind == 22 && metres > 160.;
     }
     void add(Mesh&, const Chart&, const Block&, bool distantPlant = false,
-             double rollDistance = 0., double steering = 0., double door = 0.) const;
+             double rollDistance = 0., double steering = 0., const std::array<double,4>* doors = nullptr, double opening = -1.) const;
     Vec lightAt(int slot, double seconds) const;
     void bind(const gl::Program&, double seconds, int slot = -1) const;
 };

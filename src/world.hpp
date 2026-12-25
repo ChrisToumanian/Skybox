@@ -57,8 +57,14 @@ inline double hourAt(const Planet& p, double seconds) {
 }
 struct Sample {
     double height, wash, rock;
-    double heat = 0, moisture = 0, river = 0;
+    double heat = 0, moisture = 0, river = 0, dune = 0;
 };
+// Prevailing downwind tangent, shared by the ridges and surface ripples.
+inline Vec duneWind(Vec n) {
+    Vec east=unit(Vec{-n.z,0,n.x});
+    if (east.length2()<.5) return {1,0,0};
+    return unit(east+cross(east,n)*(.19*(1.-n.y*n.y)));
+}
 uint32_t hash32(uint32_t n);
 double noise(Vec p, uint32_t seed);
 Sample sample(const Planet&, Vec unitDirection);
@@ -66,6 +72,11 @@ inline Vec surface(const Planet& p, Vec dir) {
     return dir * (p.radius + sample(p, dir).height);
 }
 
+struct CarMotion {
+    static constexpr int unsettled = 600;
+    int airTicks = 0, tipTicks = 0; // Signed tip direction. Recovery takes two seconds.
+    double pitch = 0., roll = 0.; // Radians from the driver's local tangent frame.
+};
 struct Body {
     Frame axes;
     Vec foot;
@@ -74,6 +85,7 @@ struct Body {
     int jumpGrace = 0;
     static constexpr int bufferTicks = 7; // One Space press just before landing.
     int jumpBuffer = 0;
+    CarMotion carMotion{};
     // A surface jump starts with the feet still submerged. The first few
     // ticks of the impulse exceed the maximum swimming ascent (3.15 m/s).
     bool swimming(const Planet& p) const {
@@ -113,7 +125,7 @@ inline constexpr int tv = 6, litTable = 7;
 // Slots 6 and 7 retain the original TV and table IDs across upgrades.
 inline constexpr int materialCount = 192;
 struct Asset {
-    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage, 19 architecture, 20 canoe, 21 decor, 22 tree, 23 parasol, 24 car
+    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage, 19 architecture, 20 canoe, 21 decor, 22 tree, 23 parasol, 24 car, 25 door
     Vec half{.5, .5, .5};
     unsigned color = 0;
     size_t bytes = 0;
@@ -131,13 +143,21 @@ inline bool bridge(int slot) {
 inline bool lumber(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==17; }
 inline bool foliage(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==18; }
 inline bool architecture(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==19; }
+inline bool door(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==25; }
+inline bool tower(int slot) {
+    if (!architecture(slot) || assets[slot].half.y<5.) return false;
+    const auto& name=assets[slot].name;
+    return name=="Construction Tower" || name=="Bronze Office Tower" || name=="Grand Avenue Hotel" ||
+           name=="Terrace Apartments" || name=="Verdigris Spire" || name=="Gilded Mansard Tower" ||
+           name=="Brick Loft House" || name=="Glass Plaza Tower" || name=="Courtyard Apartments";
+}
 inline bool canoe(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==20; }
 inline bool automobile(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==24; }
 inline bool vehicle(int slot) { return canoe(slot) || automobile(slot); }
 inline bool openCar(int slot) { return automobile(slot) && assets[slot].color==0x79AA74; }
-inline bool structural(int slot) { return bridge(slot) || lumber(slot) || architecture(slot); }
+inline bool structural(int slot) { return bridge(slot) || lumber(slot) || architecture(slot) || door(slot); }
 inline bool building(int slot) {
-    return slot==0 || slot==1 || slot==2 || slot==5 ||
+    return slot==0 || slot==1 || slot==2 || slot==5 || door(slot) ||
            (slot>litTable && slot<materialCount && assets[slot].kind>=3 && assets[slot].kind<=19 && !bench(slot) && !foliage(slot) && !canoe(slot));
 }
 // The factors are continuous. Keep an upper bound for physics and vertex
@@ -212,6 +232,9 @@ struct Block {
 };
 using Blocks = std::vector<Block>;
 constexpr double canoeFreeboard = .12;
+// A freshly placed car may be a full placement ray away. Reach its
+// nearest surface without requiring the player to stand against a door.
+constexpr double vehicleReach = 7.;
 inline Block* hull(Blocks& blocks, uint32_t id) {
     for (auto& b : blocks)
         if (b.id == id && vehicle(b.finish/2)) return &b;
@@ -219,9 +242,13 @@ inline Block* hull(Blocks& blocks, uint32_t id) {
 }
 bool afloat(const Planet&, const Block&, const Blocks&);
 bool boardable(const Planet&, const Block&, const Blocks&);
+Frame chassis(const Body&);
+CarMotion carMotionFor(const Frame& tangent, const Frame& car);
+// On failure the pose is unchanged. The host can retry near the takeoff.
+bool parkVehicle(Block&, const Planet&, const Blocks&);
 void paddle(Body&, Block&, const Motion&, const Planet&, const Blocks&);
 void drive(Body&, Block&, const Motion&, const Planet&, const Blocks&);
-void land(Body&, const Block&, const Planet&, const Blocks&);
+void land(Body&, const Block&, const Planet&, const Blocks&, int seat=0);
 struct BenchSeat {
     uint32_t id=0;
     Vec offset,front,up;
@@ -245,6 +272,8 @@ struct Visitor {
     bool lightOn=false;
     int posture=0; // 1 seated, 2 asleep, 3 kneeling
     uint32_t seatId=0;
+    int vehicleSeat=0;
+    double vehicleScale=0.;
     bool bench=false;
     bool driving=false, enclosed=false;
     Vec seat{},seatFront{},seatUp{};
@@ -277,8 +306,8 @@ struct Visitor {
         drawLight=std::clamp(drawLight+dt*(on ? 1./.54 : -1./.43),0.,1.);
     }
 };
-enum class Region { Coast, Desert, Meadow, Forest, Island, Alpine };
-inline constexpr const char* locations[] = {"Cove", "Badlands", "Meadow", "Pines", "Islands", "Summit"};
+enum class Region { Coast, Desert, Meadow, Forest, Island, Alpine, Dunes };
+inline constexpr const char* locations[] = {"Cove", "Badlands", "Meadow", "Pines", "Islands", "Summit", "Dunes"};
 inline constexpr const char* materials[] = {"Concrete",    "Travertine",  "Wood Plank", "Pier Lamp",
                                             "Ceramic Pot", "Glazed Tile", "CRT TV",     "Lit Table"};
 inline std::string materialName(int slot) {
@@ -290,7 +319,7 @@ struct Hit {
     uint32_t target = 0;
     Vec point, normal;
     Block preview;
-    bool valid = false, canPlace = false;
+    bool valid = false, canPlace = false, inset = false;
 };
 Block transformed(Block source, Vec localOffset, double angle, double tilt = 0.);
 bool canFit(const Block&, const Blocks&, const Planet&);

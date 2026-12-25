@@ -3,10 +3,13 @@
 #include "environment.hpp"
 #include "furniture.hpp"
 #include "forms.hpp"
+#include "tire_tracks.hpp"
 #include <map>
 #include <optional>
 #include <tuple>
+#include <unordered_map>
 namespace skybox {
+inline bool automaticHeadlights(double sunHeight) { return sunHeight < .12; }
 struct View {
     Body body;
     double yaw = 0, pitch = -.105;
@@ -15,11 +18,16 @@ struct View {
     const Mesh* studioGear = nullptr; // Borrowed for the synchronous gallery draw.
     bool studioMask = false;
     Vec cameraOffset{};
-    Vec pivot() const { return self.driving ? body.foot+body.axes.y*.08 : body.eye()-body.axes.y*self.eyeDrop(); }
+    Vec pivot() const {
+        if (self.driving) return body.foot+body.axes.y*(.08*self.vehicleScale);
+        if (self.vehicleScale>0. && self.bench)
+            return body.foot+self.seat+body.axes.y*(.876*self.vehicleScale);
+        return body.eye()-body.axes.y*self.eyeDrop();
+    }
     Vec eye() const { return pivot() + cameraOffset; }
     Visitor self{};
-    uint32_t doorId=0;
-    double doorAngle=0.;
+    std::map<uint32_t,std::array<double,4>> carDoors;
+    std::unordered_map<uint32_t,bool> vehicleLights;
     Forecasts fronts;
     std::vector<Strike> flashes;
     Hit hit;
@@ -54,12 +62,15 @@ class Renderer {
     struct Instance {
         Block block;
         bool distant;
+        std::optional<bool> headlights{};
+        bool entrance=false;
         bool operator==(const Instance&) const;
     };
     std::vector<Instance> boatCache;
-    double lastDoor=0.;
+    std::map<uint32_t,std::array<double,4>> lastDoors;
     struct WheelPose { double distance=0., steer=0.; };
     std::map<uint32_t,WheelPose> drivers;
+    TireTracks tracks;
     struct Bounds {
         Vec lo{1.e20,1.e20,1.e20}, hi{-1.e20,-1.e20,-1.e20};
         void include(Vec point, double margin);

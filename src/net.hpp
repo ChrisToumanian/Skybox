@@ -10,7 +10,9 @@
 
 namespace skybox {
 namespace fs = std::filesystem;
-constexpr int protocol = 12;
+// Protocol 13 streams a bounded neighbourhood per connection, with silent
+// additions/evictions and an atomic change of region before each ARRIVE.
+constexpr int protocol = 13;
 // Protocol 12 carries colors above the seven visibility bits in VISITOR.
 // Keeping a single gear field leaves the optional light, seat and swim
 // fields unambiguous, even with a pre-WEAR snapshot already in flight.
@@ -24,6 +26,21 @@ inline bool readGear(int gear, Visitor& visitor) {
     visitor.outfit = gear & outfitMask;
     visitor.wardrobe = uint32_t(gear) >> outfitBits;
     return true;
+}
+// Public destination labels are not player IDs or file names. Keep their
+// display case and normalize whitespace before comparing or persisting them.
+constexpr int maxTravelPins = 32;
+inline std::string travelName(std::string s) {
+    if (s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-.'") !=
+        std::string::npos) return {};
+    std::istringstream words(s);
+    std::string name, word;
+    while (words >> word) {
+        if (!name.empty()) name += ' ';
+        name += word;
+        if (name.size() > 32) return {};
+    }
+    return name;
 }
 inline bool validWorldName(const std::string& name) {
     if (name.empty() || name.size()>32 || name.front()==' ' || name.back()==' ' ||

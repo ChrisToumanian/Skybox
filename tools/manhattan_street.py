@@ -318,98 +318,129 @@ def _cabin(m,cab):
     m.beam((.393,.858,.73),(.393,.926,.589),.11,.063,TYRE)
 
 
-def _driver_door(m,cab):
-    """Split the positive-X front door and tag it around a vertical hinge.
+def _doors(m,cab,paint,nose):
+    """Split the shell at four jambs, sharing the exact cuts along each side.
 
-    Bodywork lies in strips between horizontal cross sections. Cut each
-    strip along its generators, preserving the window rake and highlights.
+    OWM's vehicle UVs encode a pivot. Six units per seat separate the
+    four independent hinges from the rolling hardware and regular UVs.
     """
-    hinge,front,rear,sill,belt=.929,.905 if cab else .86,-.144,.445,.921
+    hinge,front,sill,belt=.929,.905 if cab else .86,.445,.921
     header,rake=(1.406,.462) if cab else (1.356,.271)
+    # Leave the narrow centre post in place even with both doors open.
+    # The rear cut kicks forward by the wheel and follows the C-pillar.
+    rear,post,foot,waist,top=-.144,-.178,-.937,-1.187,-.815
+    def cuts(y):
+        u=min(1.,max(0.,(y-sill)/(belt-sill)))
+        t=min(1.,max(0.,(y-belt)/(header-belt)))
+        return (foot+(waist-foot)*u+(top-waist)*t, post-.044*t,
+                rear-.044*t, front+(rake-front)*t)
+
     faces,m.faces=m.faces,[]
     ends=[pt[2] for poly,_ in faces for pt in poly]
-    pivot=(20.+hinge,front-(min(ends)+max(ends))*.5)
-    def tag(poly):
+    mid=(min(ends)+max(ends))*.5
+    def tag(poly,side,aft):
+        seat=(side<0)+2*aft
+        pivot=(20.+6*seat+hinge,(post if aft else front)-mid)
         m.uvs[poly]=(pivot,)*len(poly)
-    def panel(finish,points,swing=False):
-        poly=tuple(dict.fromkeys(points))
-        if len(poly)>=3:
-            m.faces.append((poly,finish))
-            if swing:
-                tag(poly)
+
+    # The only full-length side strips here are the metal, glass,
+    # sill and upper window surround. Cut all four at the same lines.
+    edges=set()
     for poly,finish in faces:
         xs,ys,zs=zip(*poly)
-        lo,hi=min(ys),max(ys)
-        if (poly in m.uvs or min(xs)<.69 or hi<=sill or lo>=header-.0001 or
-                min(zs)>front+.08 or max(zs)<rear-.08):
+        if ((min(xs)<.69 and max(xs)>-.69) or min(ys)<sill or max(ys)>header+.0001
+                or min(zs)>-.4 or max(zs)<.2):
             m.faces.append((poly,finish))
             continue
-        # The ends of a panel are lines parallel to local Z. Preserve the
-        # original winding on inward-facing surfaces and bright surrounds.
         spans={}
         for x,y,z in poly:
             spans.setdefault((x,y),[]).append(z)
-        if (len(spans)==2 and all(len(z)==2 for z in spans.values()) and
-                min(zs)<rear-.165 and max(zs)>front-.03 and hi<=header+.0001):
-            def row(x,y,limits):
-                a,b=sorted(limits)
-                t=min(1,max(0,(y-belt)/(header-belt)))
-                u,v=rear-.044*t,front+(rake-front)*t
-                return ((x,y,a),(x,y,max(a,u)),(x,y,min(b,v)),(x,y,b))
-            (x0,y0),(x1,y1)=spans
-            a=row(x0,y0,spans[(x0,y0)])
-            b=row(x1,y1,spans[(x1,y1)])
-            if lo<sill:
-                t=(sill-y0)/(y1-y0)
-                base=row(x0+(x1-x0)*t,sill,
-                         [a[i][2]+(b[i][2]-a[i][2])*t for i in (0,3)])
-                low=a if y0<sill else b
-                _face(m,finish,cross(sub(poly[1],poly[0]),sub(poly[2],poly[0])),
-                      low[0],low[3],base[3],base[0])
-                if y0<sill: a=base
-                else: b=base
-            reverse=spans[(x0,y0)][0]>spans[(x0,y0)][1]
-            for j in range(3):
-                strip=(a[j],a[j+1],b[j+1],b[j])
-                panel(finish,strip[::-1] if reverse else strip,j==1)
+        if len(spans)!=2 or any(len(z)!=2 for z in spans.values()):
+            m.faces.append((poly,finish))
             continue
-        # The mirror, handle, latches and medallion stay whole. The
-        # pillar, step, fenders and everything on the far side stay put.
-        mirror=lo>=belt-.069 and min(zs)>.46 and max(zs)<front+.075 and hi<belt+.212
-        trim=(min(xs)>hinge-.02 and lo>sill-.009 and hi<=belt and
-              min(zs)>=rear-.015 and max(zs)<=front+.014)
-        panel(finish,poly,mirror or trim)
+        def row(x,y):
+            a,b=sorted(spans[x,y])
+            return [(x,y,min(b,max(a,z))) for z in (a,*cuts(y),b)]
+        p,q=spans
+        a,b=row(*p),row(*q)
+        if min(xs)>0 and min(ys)<belt and max(ys)<=belt:
+            edges.update(spans)
+        reverse=spans[p][0]>spans[p][1]
+        for j in range(5):
+            strip=tuple(dict.fromkeys((a[j],a[j+1],b[j+1],b[j])))
+            if len(strip)<3: continue
+            if reverse: strip=strip[::-1]
+            m.faces.append((strip,finish))
+            if j in (1,3): tag(strip,1 if xs[0]>0 else -1,j==1)
 
-    # A recessed door card with a return at the sill, folded steel
-    # frame and two rubber glass seals. Keep all parts on the same pivot.
+    profile=sorted(edges,key=lambda p:p[1])
     inner,back=hinge-.126,hinge-.195
-    panel(TYRE,[(inner,sill,rear),(inner,belt,rear),(inner,belt,front),(inner,sill,front)],True)
-    panel(TYRE,[(inner,belt,rear),(inner,belt,front),
-                (.823,belt,front),(.823,belt,rear)],True)
-    panel(TYRE,[(back,sill,rear),(hinge-.019,sill,rear),
-                (hinge-.019,sill,front),(back,sill,front)])
-    panel(TYRE,[(back,sill,rear),(back,.303,rear),(back,.303,front),(back,sill,front)])
-    for z in (rear,front):
-        panel(TYRE,[(back,sill,z),(inner-.009,sill,z),(inner-.009,belt,z),(back,belt,z)])
-        panel(TYRE,[(inner,sill,z),(hinge-.019,sill,z),
-                    (hinge-.015,belt-.065,z),(inner,belt,z)],True)
-        panel(TYRE,[(inner,belt,z),(hinge-.015,belt-.065,z),(.881,.9,z),(.838,belt,z)],True)
-    # Return edges stop a few millimetres inside the moving parts.
-    # Closing the door never puts two coplanar jambs on top of each other.
-    for z,t in ((rear-.004,rear-.048),(front+.004,rake+.004)):
-        panel(TYRE,[(inner-.01,sill,z),(.91,sill,z),(.914,.855,z),(inner-.01,belt,z)])
-        panel(TYRE,[(inner-.01,belt,z),(.914,.855,z),(.881,.9,z),(.838,belt,z)])
-        panel(TYRE,[(.738,belt,z),(.823,belt,z),(.718,header,t),(.638,header,t)])
-    start=len(m.faces)
-    middle=(front+rear)*.5
-    _side(m,inner-.019,middle,(sill+belt)*.5,front-rear-.13,(belt-sill)*.68,ONYX)
-    m.box((inner-.049,(sill+belt)*.5,middle),(.087,.047,.43),HIDE)
-    _side(m,inner-.025,front-.218,belt-.132,.137,.032,CHROME)
-    for z,t in ((rear+.011,rear-.033),(front-.012,rake-.012)):
-        m.beam((.821,belt,z),(.718,header,t),.032,.037,TYRE)
-    m.box((.718,header-.014,(rear-.044+rake)*.5),(.034,.031,rake-rear+.04),TYRE)
-    for poly,_ in m.faces[start:]:
-        tag(poly)
+    for s in (-1,1):
+        def panel(*points):
+            poly=tuple((s*x,y,z) for x,y,z in points)
+            m.faces.append((poly if s>0 else poly[::-1],TYRE))
+        # Continuous step and fixed jamb returns. A small clearance keeps
+        # the moving steel fold off the stationary rubber when shut.
+        panel((back,sill,foot),(hinge-.019,sill,foot),
+              (hinge-.019,sill,front),(back,sill,front))
+        panel((back,sill,foot),(back,.303,foot),(back,.303,front),(back,sill,front))
+        m.box((s*.767,.679,(post+rear)*.5),(.068,.481,rear-post),TYRE)
+        for aft in (False,True):
+            j=0 if aft else 2
+            low=cuts(sill)[j:j+2]
+            high=cuts(belt)[j:j+2]
+            roof=cuts(header)[j:j+2]
+            def fold(e,inset,offset):
+                # Reuse the metal profile down to the last bevel, so the
+                # black jamb can't poke out through the door when closed.
+                for (x,y),(u,v) in zip(profile,profile[1:]):
+                    a,b=cuts(y)[j+e]+offset,cuts(v)[j+e]+offset
+                    quad=((inset,y,a),(x,y,a),(u,v,b),(inset,v,b))
+                    positive_z=(e==1) if inset==inner else (e==0)
+                    panel(*(quad if positive_z else quad[::-1]))
+            for e,side in enumerate((-1,1)):
+                d=.004*side
+                t,r=high[e]+d,roof[e]+d
+                fold(e,back,d)
+                panel((back,belt,t),(.823,belt,t),(.718,header,r),(.638,header,r))
+
+            start=len(m.faces)
+            # Inside panel, outer folded edge and weather seals. The pull
+            # and latch follow the door rather than floating in the opening.
+            panel((inner,sill,low[1]),(inner,belt,high[1]),
+                  (inner,belt,high[0]),(inner,sill,low[0]))
+            panel((inner,belt,high[0]),(inner,belt,high[1]),
+                  (.823,belt,high[1]),(.823,belt,high[0]))
+            for e,side in enumerate((-1,1)):
+                t,r=high[e],roof[e]
+                fold(e,inner,0.)
+                m.beam((s*.821,belt,t-side*.012),(s*.718,header,r-side*.012),
+                       .032,.037,TYRE)
+            m.box((s*.718,header-.014,sum(roof)*.5),(.034,.031,roof[1]-roof[0]),TYRE)
+            middle=sum(low)*.5
+            _side(m,s*(inner-.019),middle,(sill+belt)*.5,low[1]-low[0]-.13,(belt-sill)*.68,ONYX)
+            m.box((s*(inner-.049),(sill+belt)*.5,middle),(.087,.047,.43),HIDE)
+            _side(m,s*(inner-.025),low[1]-.218,belt-.132,.137,.032,CHROME)
+            handle=-.84 if aft else .126
+            _side(m,s*.926,handle,.744,.217,.048,TYRE)
+            _side(m,s*.931,handle,.758,.194,.027,CHROME)
+            if not aft:
+                _mirror(m,s,.918,nose-(.112 if cab else 0.),.887,paint)
+            if cab:
+                for k in range(9 if aft else 6):
+                    z=post-.054-.088*k if aft else rear+.054+.088*k
+                    _side(m,s*.926,z,.541+.088*((k+aft)%2),.088,.088,TYRE)
+                if not aft:
+                    for x,r,tint in ((.934,.158,TYRE),(.936,.144,YELLOW),(.939,.132,TYRE)):
+                        _disc(m,lambda u,v:(s*x,.641+u,.59+v),r,tint,(s,0,0),16)
+                    _side(m,s*.942,.59,.706,.181,.044,YELLOW)
+                    _side(m,s*.942,.59,.621,.05,.129,YELLOW)
+            for poly,_ in m.faces[start:]:
+                tag(poly,s,aft)
+        # Recessed gaps stay fixed to the jamb, behind the swinging leaf.
+        _face(m,TYRE,(s,0,0),(s*.921,sill,foot-.011),(s*.921,sill,foot),
+              (s*.921,.833,cuts(.833)[0]),(s*.921,.833,cuts(.833)[0]-.011))
+        _side(m,s*.921,front+.0055,.639,.011,.388,TYRE)
     _cabin(m,cab)
     return m
 
@@ -638,30 +669,16 @@ def _car(key):
               shoulder[2][2]-b[2],.041,TYRE)
         _side(m,s*(w+.006),-.144,(belt+.46)/2,.015,belt-.46,TYRE)
         _side(m,s*(w+.009),-.034,.414,2.124,.054,TYRE if suv else CHROME)
-        for z in (-.84,.126):
-            _side(m,s*(w+.008),z,belt-.143,.217,.048,TYRE)
-            _side(m,s*(w+.013),z,belt-.129,.194,.027,CHROME)
-        # End the front cut line behind the fender, and the rear line
-        # just ahead of the wheel arch.
-        outer=.905 if cab else .86
-        for bottom,top in ((-.984,-1.196),(outer,outer)):
-            _face(m,TYRE,(s,0,0),(s*(w+.003),.44,bottom),(s*(w+.003),.44,bottom+.011),
-                  (s*(w+.003),belt-.054,top+.011),(s*(w+.003),belt-.054,top))
-        _mirror(m,s,w,nose-(.112 if cab else 0.),belt,paint)
         _side(m,s*(w+.009),length-.316,belt-.068,.168,.042,AMBER)
         if suv:
+            for z in (-.84,.126):
+                _side(m,s*(w+.008),z,belt-.143,.217,.048,TYRE)
+                _side(m,s*(w+.013),z,belt-.129,.194,.027,CHROME)
+            for bottom,top in ((-.984,-1.196),(.86,.86)):
+                _face(m,TYRE,(s,0,0),(s*(w+.003),.44,bottom),(s*(w+.003),.44,bottom+.011),
+                      (s*(w+.003),belt-.054,top+.011),(s*(w+.003),belt-.054,top))
+            _mirror(m,s,w,nose,belt,paint)
             m.box((s*.566,roof+.037,-.68),(.068,.119,2.134),TYRE)
-        if cab:
-            # Leave a clean break in the chequers where the door swings.
-            for side,count in ((-1,9),(1,6)):
-                for j in range(count):
-                    z=-.144+side*(.054+.088*j)
-                    _side(m,s*(w+.008),z,.541+.088*((j+(side<0))%2),.088,.088,TYRE)
-            _disc(m,lambda u,v:(s*(w+.016),.641+u,.59+v),.158,TYRE,(s,0,0),16)
-            _disc(m,lambda u,v:(s*(w+.018),.641+u,.59+v),.144,YELLOW,(s,0,0),16)
-            _disc(m,lambda u,v:(s*(w+.021),.641+u,.59+v),.132,TYRE,(s,0,0),16)
-            _side(m,s*(w+.024),.59,.706,.181,.044,YELLOW)
-            _side(m,s*(w+.024),.59,.621,.05,.129,YELLOW)
         _stop_light(m,s,length,belt,w)
         if suv:
             # Rear corner lamps turn up either side of the tailgate.
@@ -673,10 +690,11 @@ def _car(key):
     if suv:
         _wagon_axles(m,w,w+.03,.365,(-length+.931,length-.94))
     else:
+        _doors(m,cab,paint,nose)
         _car_wheels(m,w,length,paint,cab)
     if cab:
         _roof_sign(m,roof)
-    return m if suv else _sculpt(_driver_door(m,cab),length,roof)
+    return m if suv else _sculpt(m,length,roof)
 
 
 def _disc(m, point, radius, finish, normal, count=12):
