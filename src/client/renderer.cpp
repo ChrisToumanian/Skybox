@@ -94,12 +94,22 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     editing = {};
     modelNormals = smoothModel(model);
     whileBuilding.clear();
-    accept(buildLandscape(planet, {body.axes, body.foot}, {}, *cleared), blocks);
+    incoming.reset();
+    staged.clear();
+    boatCache.clear();
+    boats.upload({});
+    rebasing = true;
+    frameSeconds = 1./60.;
+    auto initial = buildLandscape(planet, {body.axes, body.foot}, {}, *cleared);
+    terrain[active].upload(initial.terrain);
+    accept(std::move(initial), blocks);
+    for (auto& entry : batches) buildBatch(entry.second, chart);
+    activePending = false;
 }
 void Renderer::reloadModels(const Planet& p, const Blocks& blocks) {
     environment(p);
     modelNormals = smoothModel(model);
-    changed(blocks);
+    changed(blocks, 4);
 }
 bool Renderer::removePlant(uint64_t id, bool live) {
     if (!id || cleared->size()>=maxClearedPlants) return false;
@@ -107,10 +117,10 @@ bool Renderer::removePlant(uint64_t id, bool live) {
     if (cleared.use_count()!=1) cleared=std::make_shared<ClearedPlants>(*cleared);
     if (!cleared->insert(id).second) return false;
     if (live) {
-        if (job.valid()) whileBuilding.push_back(id);
+        if (job.valid() || incoming) whileBuilding.push_back(id);
         for (const auto& range : plantRanges) {
             if (range.id!=id) continue;
-            terrain.hide(range);
+            terrain[active].hide(range);
             dirty=true;
             break;
         }
@@ -121,45 +131,254 @@ void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     chart = result.chart;
     lastCenter = result.center;
     plantRanges=std::move(result.plants);
-    // A server edit can arrive after this worker started and before upload.
+    // Edits may arrive during CPU generation or partway through a GPU
+    // upload. Patch the new index buffer before it can draw a single frame.
     for (auto id : whileBuilding)
         for (const auto& range : plantRanges)
-            if (range.id==id)
-                std::fill_n(result.terrain.indices.begin()+range.first,range.count,0u);
+            if (range.id == id) {
+                terrain[active].hide(range);
+                break;
+            }
     whileBuilding.clear();
-    terrain.upload(result.terrain);
+    if (rebasing) { batches.clear(); boatCache.clear(); boats.upload({}); }
+    // Carry over the last good meshes for deferred updates in the same chart.
+    for (auto it = staged.begin(); it != staged.end();) {
+        if (!it->second.next.empty()) {
+            it = staged.erase(it);
+        } else {
+            batches.erase(it->first);
+            ++it;
+        }
+    }
+    batches.merge(staged);
+    ++stats.landscapes;
     changed(blocks);
 }
-void Renderer::changed(const Blocks& blocks) {
-    Mesh other;
-    std::array<Mesh, materialCount> sets;
-    std::vector<const Block*> lights;
-    for (const auto& item : blocks) {
-        const auto& b = editing.id == item.id ? editing : item;
-        double d = (chart.toLocal(b.center) - lastCenter).length2();
-        // A long wall can extend into view while its center is well beyond it.
-        const double range = b.prop() ? 180. : 600.;
-        if (d > range*range && !b.withinReach(chart.toWorld(lastCenter), range))
-            continue;
-        int type = b.finish / 2;
-        auto& m = display(type) && assets[type].ready ? sets[type] : other;
-        auto first = m.vertices.size();
-        if (b.finish / 2 == 3) {
-            addLight(m, chart, b);
-            if (d < 26. * 26.)
-                lights.push_back(&b);
-        } else if (type >= tv && (!building(type) || structural(type))) {
-            furniture.add(m, chart, b, sqrt(d));
-            if (b.furniture() && assets[type].ready && b.finish % 2 == 0 && d < 26. * 26.)
-                lights.push_back(&b);
-        } else if (b.finish / 2 == 4 && !model.empty())
-            addImported(m, chart, b, model, modelNormals);
+
+bool Renderer::Instance::operator==(const Instance& other) const {
+    const auto& a = block;
+    const auto& b = other.block;
+    auto equal = [](Vec x, Vec y) { return x.x == y.x && x.y == y.y && x.z == y.z; };
+    return a.id == b.id && a.finish == b.finish && a.paint == b.paint && a.size == b.size &&
+           distant == other.distant && equal(a.center,b.center) && equal(a.stretch,b.stretch) &&
+           equal(a.axes.x,b.axes.x) && equal(a.axes.y,b.axes.y) && equal(a.axes.z,b.axes.z);
+}
+
+void Renderer::Bounds::include(Vec p, double margin) {
+    lo = {std::min(lo.x,p.x-margin),std::min(lo.y,p.y-margin),std::min(lo.z,p.z-margin)};
+    hi = {std::max(hi.x,p.x+margin),std::max(hi.y,p.y+margin),std::max(hi.z,p.z+margin)};
+}
+
+double Renderer::Bounds::distance2(Vec p) const {
+    Vec nearest{std::clamp(p.x,lo.x,hi.x),std::clamp(p.y,lo.y,hi.y),std::clamp(p.z,lo.z,hi.z)};
+    return (nearest-p).length2();
+}
+
+Renderer::Clip Renderer::Clip::camera(const View& v, const Chart& basis, double aspect) {
+    Vec front = basis.axes.local(v.body.axes.forward(v.yaw,v.pitch));
+    Vec right = basis.axes.local(v.body.axes.world({cos(v.yaw),0,sin(v.yaw)}));
+    return {basis.toLocal(v.eye()),front,right,cross(right,front),aspect,0.,v.lens};
+}
+
+bool Renderer::Clip::sees(const Bounds& box) const {
+    Vec d = (box.lo+box.hi)*.5-origin, half = (box.hi-box.lo)*.5;
+    auto radius = [&](Vec n) {
+        return fabs(n.x)*half.x + fabs(n.y)*half.y + fabs(n.z)*half.z;
+    };
+    if (span > 0) // Orthographic light, canopy or rain pass, independent of the camera.
+        return fabs(dot(d,right)) <= span+radius(right) && fabs(dot(d,up)) <= span+radius(up);
+    auto inside = [&](Vec n) { return dot(d,n) >= -radius(n); };
+    Vec x = front*(viewScale*aspect*lens), y = front*(viewScale*lens);
+    return inside(front) && inside(x+right) && inside(x-right) && inside(y+up) && inside(y-up);
+}
+
+void Renderer::buildBatch(Batch& batch, const Chart& basis) {
+    Mesh m;
+    // Chamfered building materials use 96 vertices and 324 indices per box.
+    m.vertices.reserve(96 * batch.next.size());
+    m.indices.reserve(324 * batch.next.size());
+    for (const auto& instance : batch.next) {
+        const auto& b = instance.block;
+        const auto first = m.vertices.size();
+        const int type = b.finish / 2;
+        if (type == 3)
+            addLight(m, basis, b);
+        else if (type >= tv && (!building(type) || structural(type)))
+            furniture.add(m, basis, b, instance.distant);
+        else if (type == 4 && !model.empty())
+            addImported(m, basis, b, model, modelNormals);
         else
-            addBlock(m, chart, b);
+            addBlock(m, basis, b);
         if (b.paint)
             for (size_t i = first; i < m.vertices.size(); ++i)
                 m.vertices[i].paint = paints[b.paint];
     }
+    // Actual vertex bounds include stretched beams, imported models and
+    // overhanging foliage. Allow for the vertex shader's wind displacement.
+    batch.bounds = {};
+    for (const auto& v : m.vertices)
+        batch.bounds.include(v.pos, v.material.x >= 10 ? .02+fabs(v.uv.z)*1.4 : .02);
+    // Store the transparent triangles separately. They receive depth tests
+    // against buildings and players, but never block light or write depth.
+    Mesh glass;
+    if (std::any_of(batch.next.begin(),batch.next.end(),[](const Instance& item) {
+            return architecture(item.block.finish/2);
+        })) {
+        size_t solid=0;
+        for (size_t i=0;i<m.indices.size();i+=3) {
+            auto mat=m.vertices[m.indices[i]].material;
+            if (mat.x>4.5 && mat.x<4.7 && mat.y<.5) {
+                for (int j=0;j<3;++j) {
+                    glass.indices.push_back(uint32_t(glass.vertices.size()));
+                    glass.vertices.push_back(m.vertices[m.indices[i+j]]);
+                }
+            } else {
+                for (int j=0;j<3;++j) m.indices[solid++]=m.indices[i+j];
+            }
+        }
+        m.indices.resize(solid);
+    }
+    batch.glass.upload(glass);
+    batch.geometry.upload(m);
+    batch.visible.swap(batch.next);
+    batch.next.clear();
+    ++stats.batches;
+    stats.objects += batch.visible.size();
+}
+
+void Renderer::drawObjects(const Clip& clip) {
+    boats.draw();
+    int bound = 0;
+    for (const auto& [key,batch] : batches) {
+        if (!batch.geometry.count || !clip.sees(batch.bounds)) continue;
+        if (!clip.span) {
+            stats.drawn += batch.visible.size();
+            if (std::get<0>(key) != bound) {
+                bound = std::get<0>(key);
+                furniture.bind(scene, clock, bound);
+            }
+        }
+        batch.geometry.draw();
+    }
+}
+
+void Renderer::group(Batches& pages, const Chart& basis, Vec center, const Blocks& blocks,
+                     int refreshedSlot, std::vector<const Block*>* lights) {
+    // Visibility, plant detail and nearest lights depend on the moving
+    // landscape center. Geometry itself is in the much longer-lived chart.
+    for (auto& entry : pages) entry.second.next.clear();
+    const Vec focus = basis.toWorld(center);
+    for (const auto& item : blocks) {
+        const auto& b = editing.id == item.id ? editing : item;
+        if (canoe(b.finish/2)) continue;
+        const Vec local = basis.toLocal(b.center);
+        const double d = (local - center).length2();
+        const double range = b.prop() ? 180. : 600.;
+        if (d > range*range && !b.withinReach(focus, range))
+            continue;
+        const int type = b.finish / 2;
+        const int screenSlot = display(type) && assets[type].ready ? type : 0;
+        // Group by stable ID, never list index. Deleting a piece leaves
+        // later batches intact. Plants can switch LOD independently.
+        // Trees carry many more triangles and change detail at close range.
+        const uint32_t page = foliage(type) ? (b.id / 8) * 8 + 1 : (b.id / 128) * 128;
+        auto cell = [](double v) { return int(floor(v/32.)); };
+        auto& batch = pages[{screenSlot,page,cell(local.x),cell(local.y),cell(local.z)}];
+        batch.next.push_back({b, Furniture::distant(type,sqrt(d))});
+        if (type == refreshedSlot) batch.visible.clear();
+        if (lights && d < 26.*26. && (type == 3 || (b.furniture() && assets[type].ready && b.finish % 2 == 0)))
+            lights->push_back(&b);
+    }
+    for (auto it = pages.begin(); it != pages.end();) {
+        auto& batch = it->second;
+        if (batch.next.empty()) {
+            it = pages.erase(it);
+            continue;
+        }
+        if (batch.visible == batch.next) {
+            batch.next.clear();
+        } else {
+            batch.desired = {};
+            for (const auto& item : batch.next)
+                batch.desired.include(basis.toLocal(item.block.center), item.block.halfExtents().length());
+        }
+        ++it;
+    }
+}
+
+bool Renderer::stageObjects(const Blocks& blocks, const View& v, double aspect) {
+    if (stageDirty) {
+        // Keep drawing the current scene, including any live edits. A chart
+        // change requires new coordinates even for otherwise identical objects.
+        group(staged, incoming->chart, incoming->center, blocks, -1, nullptr);
+        if (!rebasing) {
+            for (auto i = staged.begin(); i != staged.end();) {
+                const auto current = batches.find(i->first);
+                const auto& batch = i->second;
+                const auto& desired = batch.next.empty() ? batch.visible : batch.next;
+                if (current != batches.end() && current->second.visible == desired)
+                    i = staged.erase(i);
+                else
+                    ++i;
+            }
+        }
+        stageDirty = false;
+    }
+    return service(staged, incoming->chart, v, aspect, true);
+}
+
+bool Renderer::service(Batches& pages, const Chart& basis, const View& v, double aspect, bool staging) {
+    // Re-evaluate against the current view every frame, including while the
+    // player turns during an upload. Distant background work never holds up
+    // the terrain swap under load. It remains queued for a turn or spare time.
+    const auto camera = Clip::camera(v,basis,aspect);
+    const auto foot = basis.toLocal(v.body.foot);
+    const bool busy = frameSeconds > .020;
+    struct Work { Batch* batch; int tier; double dist; };
+    std::vector<Work> work;
+    for (auto& entry : pages) {
+        auto& batch = entry.second;
+        if (batch.next.empty()) continue;
+        double d = batch.desired.distance2(foot);
+        bool visible = camera.sees(batch.desired);
+        // Moving a piece out of view must also refresh its old visible location.
+        if (batch.geometry.count) {
+            d = std::min(d,batch.bounds.distance2(foot));
+            visible |= camera.sees(batch.bounds);
+        }
+        int tier = d < 24.*24. ? (visible ? 0 : 1) : (visible ? 2 : 3);
+        work.push_back({&batch,tier,d});
+    }
+    std::sort(work.begin(),work.end(),[](const Work& a, const Work& b) {
+        return a.tier != b.tier ? a.tier < b.tier : a.dist < b.dist;
+    });
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::microseconds(busy ? 900 : 2000);
+    for (size_t i = 0; i < work.size(); ++i) {
+        const auto& item = work[i];
+        if ((busy && item.tier == 3) || (i && Clock::now() >= deadline)) {
+            if (staging) return item.tier == 3 && busy;
+            stats.deferred = work.size()-i;
+            return false;
+        }
+        buildBatch(*item.batch,basis);
+        if (!staging) dirty = true;
+    }
+    return true;
+}
+
+void Renderer::changed(const Blocks& blocks, int refreshedSlot) {
+    ++ui.buildRevision;
+    if (refreshedSlot >= 0) {
+        boatCache.clear();
+        boats.upload({});
+    }
+    // Reconcile edits and pack reloads with a pending transfer before publication.
+    stageDirty = true;
+    if (refreshedSlot >= 0) staged.clear();
+    std::vector<const Block*> lights;
+    group(batches, chart, lastCenter, blocks, refreshedSlot, &lights);
+    activePending = true;
     std::sort(lights.begin(), lights.end(), [&](auto a, auto b) {
         return (chart.toLocal(a->center) - lastCenter).length2() <
                (chart.toLocal(b->center) - lastCenter).length2();
@@ -183,9 +402,6 @@ void Renderer::changed(const Blocks& blocks) {
                                             : (b.finish % 2 ? Vec{.34, .68, 1.} : Vec{1., .516, .172});
         scene.set(("lampRGB" + slot).c_str(), tint);
     }
-    objects.upload(other);
-    for (int i = tv; i < materialCount; ++i)
-        screens[i].upload(sets[i]);
     dirty = true;
 }
 void Renderer::lighting(const Program& p) {
@@ -205,7 +421,7 @@ void Renderer::project(const Program& p, const View& v, double aspect) {
     p.set("rightDir", right);
     p.set("upDir", cross(right, front));
     p.set("eye", chart.toLocal(v.eye()));
-    p.set("scale", viewScale);
+    p.set("scale", viewScale*v.lens);
     p.set("aspect", aspect);
     lighting(p);
 }
@@ -251,10 +467,46 @@ static void lightning(Mesh& mesh, const Chart& chart, Vec eye, const Strike& str
     }
 }
 void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiState& state) {
+    const double dt = v.seconds-clock;
+    if (dt > 0 && dt < .25) frameSeconds = mix(frameSeconds,dt,.15);
     clock = v.seconds;
+    const double aspect = double(w) / h;
+    stats.drawn = stats.deferred = 0;
+    if (activePending) activePending = !service(batches,chart,v,aspect,false);
     double hour = hourAt(planet, clock);
-    if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-        accept(job.get(), blocks);
+    if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        incoming = job.get();
+        stageDirty = true;
+        uploaded = 0;
+    }
+    // Keep drawing the old ring during transfer. Only the render thread
+    // owns the GL context, and only a complete ring can replace it.
+    constexpr size_t uploadBudget = 4 * 1024 * 1024;
+    const bool objectsReady = incoming && stageObjects(blocks,v,aspect);
+    if (incoming && terrain[1-active].stream(incoming->terrain, uploaded, uploadBudget) && objectsReady) {
+        active = 1-active;
+        accept(std::move(*incoming), blocks);
+        // Drop the vectors in the worker body. Merely capturing them would
+        // leave the memory owned by the future until the next replacement.
+        retired = std::async(std::launch::async, [mesh=std::move(incoming->terrain)]() mutable {
+            mesh = {};
+        });
+        incoming.reset();
+    }
+    // Boat poses are replicated separately from the static build catalogue.
+    // A moving hull never invalidates a neighbouring house or an entire dock.
+    std::vector<Instance> afloat;
+    for (const auto& item : blocks) {
+        if (!canoe(item.finish/2)) continue;
+        const auto& boat = editing.id == item.id ? editing : item;
+        if ((boat.center-v.eye()).length2() < 180.*180.) afloat.push_back({boat,false});
+    }
+    if (afloat != boatCache) {
+        Mesh hulls;
+        for (const auto& i : afloat) furniture.add(hulls,chart,i.block);
+        boats.upload(hulls);
+        boatCache.swap(afloat);
+    }
     Vec solar = sunlight(hour);
     double elevation = dot(solar,unit(v.body.foot));
     double daylight = smooth(-.22,.07,elevation), noon = smooth(.13,.63,elevation);
@@ -284,11 +536,11 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     lightY = cross(lightX, sun);
     double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
     Vec center = chart.toLocal(v.body.foot);
-    if (!job.valid() && (center - lastCenter).length() > 9.) {
-        bool recenter = center.length() > std::min(850., planet.radius * .072);
-        Chart next = recenter ? Chart{v.body.axes, v.body.foot} : chart;
+    if (!job.valid() && !incoming && (center - lastCenter).length() > 9.) {
+        rebasing = center.length() > std::min(850., planet.radius * .072);
+        Chart next = rebasing ? Chart{v.body.axes, v.body.foot} : chart;
         job = std::async(std::launch::async,
-            [p=planet, next, focus=recenter ? Vec{} : center, removals=cleared] {
+            [p=planet, next, focus=rebasing ? Vec{} : center, removals=cleared] {
                 return buildLandscape(p, next, focus, *removals);
             });
     }
@@ -313,10 +565,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             glViewport(0, 0, map.res, map.res);
             glClear(GL_DEPTH_BUFFER_BIT);
             depth.set("span", i == 0 ? 48. : 590.);
-            terrain.draw();
-            objects.draw();
-            for (auto& screenMesh : screens)
-                if (screenMesh.count) screenMesh.draw();
+            terrain[active].draw();
+            drawObjects({shadowFocus,sun,lightX,lightY,0,i == 0 ? 48. : 590.});
         }
     }
     if (dirty) {
@@ -329,10 +579,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         depth.set("lightY", Vec{0,0,1});
         depth.set("sun", Vec{0,1,0});
         depth.set("span",80.);
-        terrain.draw();
-        objects.draw();
-        for (auto& screenMesh : screens)
-            if (screenMesh.count) screenMesh.draw();
+        terrain[active].draw();
+        drawObjects({shadowFocus,{},{1,0,0},{0,0,1},0,80.});
         // Rain shelter uses a small orthographic depth map along the
         // direction of travel. Rebuild only with object or chart changes.
         BindFramebuffer(framebuffer, shelter.fbo);
@@ -342,9 +590,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         depth.set("lightY", Vec{0, .047, 1});
         depth.set("sun", Vec{0, 1, 0});
         depth.set("span", 40.);
-        objects.draw();
-        for (auto& screenMesh : screens)
-            if (screenMesh.count) screenMesh.draw();
+        drawObjects({shadowFocus,{},{1,.117,0},{0,.047,1},0,40.});
         dirty = false;
     }
     const bool thirdPerson = v.cameraOffset.length2() > 0;
@@ -393,7 +639,6 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         resize(rw, rh);
     glViewport(0, 0, rw, rh);
     glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
-    double aspect = double(w) / h;
     glDisable(GL_DEPTH_TEST);
     sky.use();
     project(sky, v, aspect);
@@ -484,16 +729,27 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("farMap", 2);
     auto& b = v.hit.preview;
     scene.set("propAlpha", 0.);
-    terrain.draw();
-    objects.draw();
-    for (int i = tv; i < materialCount; ++i) {
-        if (!screens[i].count)
-            continue;
-        furniture.bind(scene, clock, i);
-        screens[i].draw();
-    }
+    if (v.studio) {
+        glClearColor(1,1,1,1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    } else terrain[active].draw();
+    drawObjects(Clip::camera(v,chart,aspect));
     if (drawPeople) people.draw();
     glEnable(GL_BLEND);
+    const auto clip = Clip::camera(v,chart,aspect);
+    std::vector<std::pair<double,const Batch*>> panes;
+    for (const auto& entry : batches) {
+        const auto& batch = entry.second;
+        if (batch.glass.count && clip.sees(batch.bounds))
+            panes.emplace_back(batch.bounds.distance2(clip.origin),&batch);
+    }
+    if (!panes.empty()) {
+        std::sort(panes.begin(),panes.end(),[](auto a,auto other){return a.first>other.first;});
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        for (const auto& pane : panes) pane.second->glass.draw();
+        glDepthMask(GL_TRUE);
+    }
     if (v.fade > .002 && v.hit.valid && b.center.length2()>1.) {
         // Only the local view owns this mesh. Use the real material, paint
         // and animated screen, even before the server receives a placement.
@@ -526,6 +782,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     finish.use();
     finish.set("aa", state.aa);
     project(finish, v, aspect);
+    if (v.studio) finish.set("radius",0.);
     texture(2, noiseMap);
     finish.set("grain", 2);
     finish.set("altitude", v.eye().length() - planet.radius);
@@ -592,7 +849,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         camera.foot = camera.foot + v.cameraOffset;
         ui.drawTags(w, h, camera, v.yaw, v.pitch, v.visitors, tags);
     }
-    ui.draw(w, h, state);
+    ui.draw(w, h, state, blocks);
     overlay.use();
     overlay.set("atlas", 0);
     BindVertexArray(emptyVAO);

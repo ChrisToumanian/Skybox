@@ -12,3 +12,11 @@ vec2 foliageUV(float material,vec2 st){
     float tile=floor(material)==26.?4.:floor(material)-10.;
     return (vec2(mod(tile,4.),floor(tile*.25))+clamp(st,0.,1.))*vec2(.25,.5);
 }
+
+// One folded half-leaf, shared by the colour and shadow passes.
+bool clippedLeaf(vec2 st){
+    float y=st.y;
+    float limit=min(y*2.95,min(.746+.389*y,(1.-y)*2.857));
+    float lobes=.78+.19*cos(24.*(y-.29))+.033*cos(97.*y);
+    return st.x>limit*lobes;
+}

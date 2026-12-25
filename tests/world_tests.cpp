@@ -532,9 +532,52 @@ static void checkExpedition(const Planet& planet) {
     joint.center=end;
     check(!canFit(joint,{wall},planet), "distant joint overlaps long wall");
 }
+static void checkCanoe(const Planet& p) {
+    Vec up{};
+    for (int i=0;i<100;++i) {
+        up={cos(i*.73),0.,sin(i*.73)};
+        if (sample(p,up).height < -25.) break;
+    }
+    Body rider{northFrame(up),up*(p.radius+.35)};
+    const int slot=materialCount-1;
+    auto prior=assets[slot];
+    assets[slot].kind=20;
+    assets[slot].half={.47,.265,2.2};
+    auto hit=aim(rider,0.,-.48,p,{},1.,7.,slot);
+    check(hit.canPlace && fabs(hit.point.length()-p.radius)<1.e-6,"floating canoe placement");
+    Blocks fleet{hit.preview};
+    auto& boat=fleet[0];
+    boat.id=24;
+    rider={orient(boat.axes.y,boat.axes.x*(-1.)),boat.center};
+    check(nearbySeat(rider.foot,fleet,24).id==24,"canoe seat");
+    Motion row;
+    row.forward=1;
+    for (int i=0;i<90;++i) paddle(rider,boat,row,p,fleet);
+    check(rider.velocity.length()>8. && fabs(rider.foot.length()-p.radius-canoeFreeboard)<1.e-6,
+          "canoe propulsion on spherical ocean");
+    Vec before=rider.foot, forward=boat.axes.z;
+    row.forward=0;
+    row.strafe=1;
+    for (int i=0;i<30;++i) paddle(rider,boat,row,p,fleet);
+    check((before-rider.foot).length()>2. && dot(forward,boat.axes.z)<.8 &&
+          dot(boat.axes.z,rider.axes.forward(0.))>.9999,"coasting turn");
+    Block wall{25,boat.center+boat.axes.z*3.,boat.axes,1.,0,0,{8.,2.,.5}};
+    Blocks obstacles{wall};
+    for (int i=0;i<80;++i) {
+        row.forward=1;
+        row.strafe=0;
+        paddle(rider,boat,row,p,obstacles);
+    }
+    check((wall.center-boat.center).length()>=2.44 && rider.velocity.length2()==0.,
+          "canoe stopped at wall");
+    land(rider,boat,p,fleet);
+    check(!boat.overlaps(rider.foot),"safe dismount");
+    assets[slot]=prior;
+}
 int wmain() {
     try {
         Planet p{};
+        checkCanoe(p);
         checkEnvironment(p);
         checkExpedition(p);
         checkStructuralSnapping(p);

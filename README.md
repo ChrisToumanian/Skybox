@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.5.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.6.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.5.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.6.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -31,6 +31,20 @@ Press **M** to follow sunset around the globe or turn on the cloud layer to find
 
 ### Built in Skybox
 
+![Stone balconies and red roofs reflected in the canal](https://www.zipfx.net/images/skybox/guide/venice.jpg)
+
+**Visit Venice.** Extract the new Windows download into a fresh folder and start `SkyboxServer.exe`. Enter **Venice** at the world-name prompt, then join with `Skybox.exe`. Leave the default seed and radius in place. Choose a different name to start your own planet.
+
+The example world contains 3,321 editable objects. In Play, left-click the nearby canoe to board. **W/S** paddle forward or reverse, **A/D** turn and **Space** gets you out. Give yourself some room to coast. The water taxis are scenery. Walk along the quay to reach the café.
+
+| The café courtyard | Boarding at the pier |
+| --- | --- |
+| ![Explorer beside a fountain and trellises](https://www.zipfx.net/images/skybox/guide/promenade.jpg) | ![Explorer at the canoe landing](https://www.zipfx.net/images/skybox/guide/embark.jpg) |
+
+The explorer has a new face and swept hair. Curved surfaces use smooth normals, and sunlit stone, painted timber, glass and cloth respond differently to the sky. Nearby surfaces cast contact shadows and tint one another in screen space. Reflections and indirect color can fade as their source moves out of view.
+
+Press **M** and zoom in to see large structures and dense neighborhoods as grey footprints. While traveling, the client prepares terrain on a worker thread, streams buffers in small batches and updates nearby objects in view first. Distant edits can take longer to appear when frames are slow.
+
 ![Waterfront homes, piers and a bell tower at sunset](https://www.zipfx.net/images/skybox/guide/harbour.jpg)
 
 This gallery town uses 7,017 placed objects for 47 houses, a bell tower and the waterfront. [See the view from the pier.](https://www.zipfx.net/images/skybox/guide/quayside.jpg)
@@ -45,7 +59,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.5.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.5.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.6.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.6.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -94,7 +108,7 @@ Each online player needs a distinct name. `Chris` and `chris` count as the same 
 
 ## Object packs
 
-Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **71 free items in 66 packages**. The Windows release includes 65 packs. Jade Cluster is an optional example. Six items share the Blocks package, so installing it once adds all six.
+Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **103 free items**. The 32 new pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
 
 For a collection such as the Jungle Foliage Starter Pack, extract the outer ZIP first. Drop each **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Leave the individual `.skypack` files intact. In **E**, look under **Building**, **Decorations**, **Foliage** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
 
@@ -129,7 +143,7 @@ The [Jade example](https://github.com/ChrisToumanian/Skybox/tree/main/examples/j
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.5.0\assets\Jade-Cluster.skypack
+.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.6.0\assets\Jade-Cluster.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -178,6 +192,8 @@ After the first build, run the packer from the repository.
 Place a block, fence or decoration anywhere within reach. The preview follows the cursor without a grid. Its base rests on the terrain or the surface you point at. A red tint marks a blocked placement.
 
 ## Building and equipment
+
+For a window you can see through, leave an opening between wall sections and fit a sash or a clear pane. Glass lets light through. Use Stretch on an Istrian Column to lengthen the shaft while keeping its base and capital intact. Find the Lagoon Canoe under **Functional** and place it on clear water.
 
 | Inventory | Player |
 | --- | --- |
@@ -376,6 +392,7 @@ worlds/
 
 Stop both applications and keep a backup before upgrading. Extract the new build into a fresh folder.
 
+- From 0.5.0, update the server and all clients together. Keep your own world folders, settings, profiles and custom packs. If you already have a world called Venice, keep it separate from the example. Never merge the two data folders.
 - From 0.4.0, update both the client and server. Copy your settings, profiles, `worlds` and custom packs to the new folder. Keep the new `CRT-TV.skypack` for the static screen and the 44 included foliage packs in `assets` to make them available in the backpack.
 - From 0.3.0, copy `world.yaml`, `admins.yaml`, `world/data`, profiles and custom assets. Merge any edits to the old standalone `blocks.yaml` into the file inside `assets/Blocks.skypack`.
 - From 0.2.6 or 0.2.7, use `Server/world/data` and `Client/world/profile.txt` as the source. For earlier versions use `Server/data` and `Client/profile.txt`. Copy the world and admin settings from the server folder.
@@ -393,15 +410,17 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.5.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.6.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build also creates the two starter packs from `server/assets`. These optional checks use temporary local servers and hidden OpenGL windows.
+The build packs `server/assets` and runs `tools/venice.py` to author the additional meshes and icons. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.6.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.5.0"
+$package = ".\dist\Skybox-0.6.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package
+& $python tests\canoe.py $package
+& $python tests\venice.py $package
 & $python tests\foliage.py $package
 & $python tests\world_admin.py $package
 & $python tests\console.py $package
@@ -417,7 +436,7 @@ The integration test exercises player movement, inventory, building, multiplayer
 - `src/world.*` defines planet sampling, tangent frames, spawning, motion, collision and ray casting. Sharing this code allows the client to predict movement at 60 simulation steps per second. The server validates inputs, simulates movement and acknowledges poses.
 - `src/net.*` implements a small versioned TCP protocol with bounded buffers. `src/server/` owns the authoritative world, saves and Python bridge.
 - `src/client/` contains the Win32 window, raw mouse input, inventory, equipment, map, editing controls, XAudio2 playback, OpenGL loader, background terrain meshing and GLSL shaders. The renderer draws concentric terrain rings, shadow maps, a procedural sunset sky and contact shading.
-- `server/` contains default settings, the Python host, the three starter packs. `tests/` contains the unit and integration checks.
+- `server/` contains default settings, the Python host and starter packs. `tests/` contains the unit and integration checks.
 
 The connection screen and this guide share the [Skybox wordmark](https://www.zipfx.net/images/skybox/wordmark.webp). The Windows build includes it in `engine/assets`.
 

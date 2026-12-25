@@ -19,7 +19,10 @@ public:
     void clear() { for (auto& model : models) model.reset(); }
     void erase(int slot) { models[slot].reset(); }
     bool load(int slot, const std::string& bytes);
-    void add(Mesh&, const Chart&, const Block&, double distance = 0) const;
+    static bool distant(int slot, double metres) {
+        return foliage(slot) && metres > (assets[slot].half.y > 1. ? 48. : 24.);
+    }
+    void add(Mesh&, const Chart&, const Block&, bool distantPlant = false) const;
     Vec lightAt(int slot, double seconds) const;
     void bind(const gl::Program&, double seconds, int slot = -1) const;
 };

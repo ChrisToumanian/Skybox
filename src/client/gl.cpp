@@ -68,19 +68,18 @@ void Program::init(const char* vertex, const char* fragment) {
         throw std::runtime_error(std::string("Link: ") + log);
     }
 }
-void Geometry::upload(const Mesh& mesh) {
-    count = GLsizei(mesh.indices.size());
-    if (!count)
-        return;
-    if (!vao) {
+constexpr GLenum arrayBuffer = 0x8892, elementBuffer = 0x8893;
+
+void Geometry::bind() {
+    const bool init = !vao;
+    if (init) {
         GenVertexArrays(1, &vao);
         GenBuffers(2, buffers);
     }
     BindVertexArray(vao);
-    BindBuffer(0x8892, buffers[0]);
-    BindBuffer(0x8893, buffers[1]);
-    BufferData(0x8892, mesh.vertices.size() * sizeof(Vertex), mesh.vertices.data(), 0x88E4);
-    BufferData(0x8893, mesh.indices.size() * 4, mesh.indices.data(), 0x88E4);
+    BindBuffer(arrayBuffer, buffers[0]);
+    if (!init) return;
+    BindBuffer(elementBuffer, buffers[1]);
     for (int i = 0; i < 4; ++i) {
         EnableVertexAttribArray(i);
         VertexAttribPointer(i, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
@@ -89,7 +88,42 @@ void Geometry::upload(const Mesh& mesh) {
     EnableVertexAttribArray(4);
     VertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex),
                         reinterpret_cast<void*>(offsetof(Vertex, paint)));
+}
+
+void Geometry::upload(const Mesh& mesh) {
+    count = GLsizei(mesh.indices.size());
+    if (!count) return;
+    bind();
+    capacity[0] = mesh.vertices.size() * sizeof(Vertex);
+    capacity[1] = mesh.indices.size() * sizeof(uint32_t);
+    BufferData(arrayBuffer, capacity[0], mesh.vertices.data(), 0x88E4);
+    BufferData(elementBuffer, capacity[1], mesh.indices.data(), 0x88E4);
     BindVertexArray(0);
+}
+
+bool Geometry::stream(const Mesh& mesh, size_t& offset, size_t budget) {
+    const size_t vertices = mesh.vertices.size() * sizeof(Vertex);
+    const size_t indices = mesh.indices.size() * sizeof(uint32_t);
+    bind();
+    // Keep both allocations across terrain rings. Grow with headroom so small
+    // changes in the number of leaves don't cause repeated driver allocations.
+    auto write = [&](unsigned i, GLenum target, const void* src, size_t bytes, size_t base) {
+        if (offset < base || offset >= base + bytes || !budget) return;
+        if (capacity[i] < bytes) {
+            capacity[i] = bytes + bytes/4;
+            BufferData(target, capacity[i], nullptr, 0x88E8); // GL_DYNAMIC_DRAW
+        }
+        size_t pos = offset - base, n = std::min(bytes-pos, budget);
+        BufferSubData(target, pos, n, static_cast<const unsigned char*>(src)+pos);
+        offset += n;
+        budget -= n;
+    };
+    write(0, arrayBuffer, mesh.vertices.data(), vertices, 0);
+    write(1, elementBuffer, mesh.indices.data(), indices, vertices);
+    BindVertexArray(0);
+    if (offset != vertices + indices) return false;
+    count = GLsizei(mesh.indices.size());
+    return true;
 }
 void Geometry::hide(const PlantRange& range) {
     // Degenerate just this plant's triangles. No vertex re-upload, GPU readback
@@ -97,7 +131,7 @@ void Geometry::hide(const PlantRange& range) {
     if (!vao || size_t(range.first)+range.count>size_t(count)) return;
     std::vector<uint32_t> empty(range.count,0);
     BindVertexArray(vao);
-    BufferSubData(0x8893,range.first*sizeof(uint32_t),empty.size()*sizeof(uint32_t),empty.data());
+    BufferSubData(elementBuffer,range.first*sizeof(uint32_t),empty.size()*sizeof(uint32_t),empty.data());
     BindVertexArray(0);
 }
 void Geometry::draw() const {

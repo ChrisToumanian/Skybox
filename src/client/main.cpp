@@ -178,9 +178,10 @@ class Game {
     double epoch = now(), lastLook = 0;
     bool showPlayers = true, checkFloor = true;
     bool jumpPressed = false;
+    uint32_t boatId = 0;
     int restGoal = 0;
     void rest(int goal,uint32_t seat=0) {
-        if (goal==restGoal) return;
+        if (boatId || goal==restGoal) return;
         if (goal) {
             if (ui.flying || view.body.swimming(planet) || view.body.velocity.length2()>.001) return;
             setFlashlight(false);
@@ -281,7 +282,7 @@ class Game {
     void updateOutfitPose(double dt) {
         auto& v=view.self;
         const auto& b=view.body;
-        const bool onLand=!ui.flying && !b.swimming(planet);
+        const bool onLand=!boatId && !ui.flying && !b.swimming(planet);
         const bool inAir=onLand && b.velocity.length2()>.001;
         const double w=1.-exp(-14.*dt);
         Vec slope=footing(b);
@@ -407,13 +408,16 @@ class Game {
                 return;
         }
         ui.bindings = loaded;
-        if (file >> format && (format == "actions" || format == "actions2")) {
+        if (file >> format && (format == "actions" || format == "actions2" || format == "actions3")) {
             auto slots = ui.shortcuts;
             for (auto& item : slots)
                 if (!(file >> item) || item < 0 || item > lastItem) return;
-            // In v0.4 the flashlight and clothing started after material 64.
-            if (format == "actions")
-                for (auto& item : slots) if (item > 64) item += materialCount - 64;
+            // Inventory shortcuts follow the last material slot in each release.
+            const int previous = format=="actions" ? 64 : format=="actions2" ? 96 : materialCount;
+            for (auto& item : slots) {
+                if (item>previous) item+=materialCount-previous;
+                if (item>lastItem) return;
+            }
             ui.shortcuts = slots;
         }
     }
@@ -427,7 +431,7 @@ class Game {
         file << " keys3";
         for (auto code : ui.bindings)
             file << ' ' << code;
-        file << "\nactions2";
+        file << "\nactions3";
         for (auto item : ui.shortcuts) file << ' ' << item;
         file << '\n';
         file.close();
@@ -448,6 +452,7 @@ class Game {
         pending.clear();
         sequence = 0;
         view = {};
+        boatId = 0;
         restGoal = 0;
         resetStorm();
         planet = {};
@@ -535,7 +540,7 @@ class Game {
             clearPreview();
         }
         if (ui.inWorld)
-            renderer->changed(blocks);
+            renderer->changed(blocks, slot);
     }
     uint32_t transition = 0;
     bool updatingTools = false;
@@ -640,6 +645,7 @@ class Game {
             nearby.clear();
             blocks.clear();
             view = {};
+            boatId = 0;
             restGoal = 0;
             resetStorm();
             view.body = {orient(unit(foot), east), foot};
@@ -812,6 +818,7 @@ class Game {
             view.visitors.clear();
             orbit = view.yaw = 0;
             view.self = {};
+            boatId = 0;
             restGoal = 0;
             lastStance = supportNormal = {};
             view.pitch = zoomSteps ? -.32 : -.125;
@@ -865,7 +872,7 @@ class Game {
                 blocks.push_back(b);
             } else
                 return false;
-            if (ui.page != Page::Connecting)
+            if (ui.page != Page::Connecting && !canoe(b.finish/2))
                 renderer->changed(blocks);
         } else if (key == "CLEARED" && ui.page == Page::Connecting) {
             uint64_t id;
@@ -938,6 +945,35 @@ class Game {
             data >> std::ws;
             if (!data.eof() && (!(data >> buffered) || buffered<0 || buffered>Body::bufferTicks)) return false;
             view.body = {orient(unit(foot), east), foot, velocity, grace, buffered};
+            uint32_t riding=0;
+            data >> std::ws;
+            if (!data.eof() && (!(data >> riding) || !riding)) return false;
+            if (boatId!=riding) {
+                boatId=riding;
+                previousFoot=foot;
+                finishMiddleWalk();
+                keyTurn={};
+                jumpPressed=false;
+                restGoal=riding ? 1 : 0;
+                view.self.seatId=riding;
+                if (riding) {
+                    view.yaw=orbit=0.;
+                    view.pitch=-.22;
+                    ui.flash=false;
+                    checkFloor=false;
+                } else {
+                    view.self.posture=0;
+                    view.self.restAmount=0.;
+                    view.self.sitOn({});
+                    checkFloor=true;
+                }
+            }
+            if (riding) {
+                auto* boat=hull(blocks,riding);
+                if (!boat) return false;
+                boat->center=foot;
+                boat->axes=orient(view.body.axes.y,east*(-1.));
+            }
             for (auto& input : pending)
                 predict(input);
         } else if (key == "ERROR") {
@@ -1043,6 +1079,10 @@ class Game {
         thunderQueue.erase(end,thunderQueue.end());
     }
     void predict(const Motion& m) {
+        if (boatId) {
+            if (auto* boat=hull(blocks,boatId)) paddle(view.body,*boat,m,planet,blocks);
+            return;
+        }
         std::vector<Body> copies;
         if (planet.avatars && !m.flying && (m.forward || m.strafe)) {
             for (const auto& pair : nearby) {
@@ -1080,6 +1120,7 @@ class Game {
                 auto& dest = remote.target;
                 sample.clock=view.seconds;
                 sample.useLight(dest.lightOn,dt);
+                sample.seatId=dest.seatId;
                 sample.restToward(dest.posture,dt);
                 if (sample.posture==1 && dest.posture==1)
                     sample.sitOn(dest.seatId ? nearbySeat(dest.foot,blocks,dest.seatId) : BenchSeat{});
@@ -1115,7 +1156,7 @@ class Game {
         const int sideInput = keys[ui.physical('D')] - keys[ui.physical('A')];
         // Approaching the seat usually leaves the camera pointing into the
         // bench. Walk out on the seated side and let follow mode catch up.
-        if (restGoal==1 && view.self.bench && view.self.restAmount>.65 && walkInput>0 &&
+        if (!boatId && restGoal==1 && view.self.bench && view.self.restAmount>.65 && walkInput>0 &&
             zoomSteps && !strafing()) {
             Vec exitDir=view.body.axes.local(view.self.seatFront);
             orbit=remainder(view.yaw-atan2(exitDir.x,-exitDir.z),6.28318530718);
@@ -1134,7 +1175,7 @@ class Game {
         if (!view.self.posture) view.self.sitOn({});
         // Stand up in place before spending movement ticks. Keep a jump
         // press buffered and let gravity take over if support disappears.
-        if (view.self.restAmount>0. && !swimming && !ui.flying &&
+        if (!boatId && view.self.restAmount>0. && !swimming && !ui.flying &&
             !checkFloor && view.body.velocity.length2()<=.001) {
             previousFoot=view.body.foot;
             walking=0.;
@@ -1144,7 +1185,7 @@ class Game {
             updateCamera(dt);
             return;
         }
-        const int strafeInput = strafing() ? sideInput : 0;
+        const int strafeInput = (boatId || strafing()) ? sideInput : 0;
         // Using right-click to sidestep is camera control, never a delete click.
         if (cameraButton == WM_RBUTTONDOWN && strafeInput) turning = true;
         elapsed += dt;
@@ -1159,7 +1200,7 @@ class Game {
             // Turn on the fixed movement tick so prediction and the server
             // both follow the same arc at any render rate. A held left drag
             // orbits independently, so let the player turn beneath it.
-            const double angle = keyTurn.step(strafing() ? 0 : sideInput);
+            const double angle = keyTurn.step((boatId || strafing()) ? 0 : sideInput);
             if (angle != 0.) {
                 if (cameraButton == WM_LBUTTONDOWN)
                     orbit = remainder(orbit - angle, 6.28318530718);
@@ -1186,17 +1227,18 @@ class Game {
             m.yaw = facing();
             Body before = view.body;
             predict(m);
-            if (!ui.flying && !swimming && (m.forward || m.strafe)) {
+            if (!boatId && !ui.flying && !swimming && (m.forward || m.strafe)) {
                 Vec delta = view.body.foot-before.foot;
                 double distance = (delta-before.axes.y*dot(delta,before.axes.y)).length();
                 stride = std::remainder(stride+distance*2.73,6.28318530718);
             }
-            if (!ui.flying)
+            if (!boatId && !ui.flying)
                 sound.movement(before, view.body, planet, blocks, m.sprint != 0);
             pending.push_back(m);
             net->sendLine("MOVE", m.seq, m.yaw, m.forward, m.strafe, m.sprint, m.vertical, m.pitch);
         }
-        bool onFoot = !ui.flying && !swimming && view.body.velocity.length2() < .001;
+        if (boatId) view.self.sitOn(nearbySeat(view.body.foot,blocks,boatId));
+        bool onFoot = !boatId && !ui.flying && !swimming && view.body.velocity.length2() < .001;
         bool moving = walkInput || strafeInput;
         walking = mix(walking, onFoot && moving ? 1. : 0., 1-std::exp(-15*dt));
         updateCamera(dt);
@@ -1209,7 +1251,7 @@ class Game {
             return;
         }
         double yaw, pitch;
-        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.)) {
+        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,nullptr,canoe(ui.material))) {
             view.fade = std::max(0., view.fade - dt * 4.7);
             if (!view.fade) view.hit = {};
             return;
@@ -1260,7 +1302,22 @@ class Game {
             shown.body.foot = previousFoot + (view.body.foot - previousFoot) * (elapsed / tick);
         shown.self.foot = shown.body.foot;
         shown.self.outfit = ui.outfit;
+        // Draw each hull at the same interpolated pose as its passenger.
+        // Never feed presentation interpolation back into prediction.
+        std::vector<std::pair<Block*,Block>> poses;
+        auto alignHull=[&](uint32_t id,Vec foot,Vec bow) {
+            if (auto* boat=hull(blocks,id)) {
+                poses.emplace_back(boat,*boat);
+                boat->center=foot;
+                boat->axes=orient(unit(foot),cross(unit(foot),bow));
+            }
+        };
+        if (boatId) alignHull(boatId,shown.body.foot,shown.body.axes.forward(0.));
+        for (const auto& other:shown.visitors)
+            if (other.seatId && other.seatId!=boatId && other.bench)
+                alignHull(other.seatId,other.foot,other.seatFront);
         renderer->draw(shown, blocks, win.w, win.h, ui);
+        for (auto& pose:poses) *pose.first=pose.second;
     }
     // Build-only picking, previews and edits.
     bool canPoint(bool clearing=false) const {
@@ -1285,11 +1342,12 @@ class Game {
         return unit(f + r * ((2 * ui.mx - win.w) * viewScale / win.h) +
                     u * ((win.h - 2 * ui.my) * viewScale / win.h));
     }
-    bool pointerAim(double& yaw, double& pitch, double limit, uint32_t* playTarget=nullptr) const {
+    bool pointerAim(double& yaw, double& pitch, double limit, uint32_t* playTarget=nullptr,
+                    bool water=false) const {
         const auto& axes = view.body.axes;
         Vec ray = axes.local(cursorRay());
         Hit contact = aim(camera(), atan2(ray.x, -ray.z), asin(std::clamp(ray.y, -1., 1.)),
-                          planet, blocks, cell, zoom + limit);
+                          planet, blocks, cell, zoom + limit,water ? ui.material : 0);
         if (!contact.valid) return false;
         if (playTarget) {
             if (!contact.target) return false;
@@ -1300,7 +1358,7 @@ class Game {
         ray = axes.local(unit(delta));
         yaw = atan2(ray.x, -ray.z);
         pitch = asin(std::clamp(ray.y, -1., 1.));
-        auto hit = aim(view.body, yaw, pitch, planet, blocks, cell, limit);
+        auto hit = aim(view.body, yaw, pitch, planet, blocks, cell, limit,water ? ui.material : 0);
         // Play interactions use the whole object. An orbiting camera and
         // the player's eye may see different sides of the same object.
         return hit.valid && hit.target == contact.target &&
@@ -1309,13 +1367,14 @@ class Game {
     uint32_t objectAtPointer(uint32_t pressed = 0) {
         if (ui.page!=Page::Play || !zoomSteps || ui.menu() || ui.chatting || ui.help ||
             cameraButton || middleWalk.held || ui.drag>=0 || restGoal || view.self.posture ||
-            ui.flying || view.body.velocity.length2()>.001 || view.body.swimming(planet) ||
+            ui.flying || (view.body.velocity.length2()>.001 && !view.body.swimming(planet)) ||
             ui.mx<0 || ui.my<0 || ui.mx>=win.w || ui.my>=win.h ||
             (!testing && GetForegroundWindow()!=win.hwnd)) return 0;
         if (hitButton(win.w,win.h,ui.mx,ui.my,ui)!=None) return 0;
-        auto interactive = [](const Block& b) {
+        auto interactive = [&](const Block& b) {
             int type = b.finish / 2;
-            return assets[type].ready && (bench(type) || display(type));
+            return assets[type].ready && (canoe(type) ||
+                   (!view.body.swimming(planet) && (bench(type) || display(type))));
         };
         if (std::none_of(blocks.begin(), blocks.end(), [&](const Block& b) {
                 return interactive(b) && b.withinReach(view.body.eye(), 3.);
@@ -1325,7 +1384,12 @@ class Game {
         if (!pointerAim(yaw,pitch,3.,&id)) return 0;
         auto it = std::find_if(blocks.begin(),blocks.end(),[&](const Block& b){ return b.id == id; });
         if (it == blocks.end() || !interactive(*it)) return 0;
-        if (display(it->finish / 2)) {
+        if (canoe(it->finish/2)) {
+            if (!planet.ocean || fabs(it->center.length()-planet.radius-canoeFreeboard)>.15) return 0;
+            for (const auto& peer:nearby)
+                if (peer.second.target.seatId==id) return 0;
+            if (pressed==id && net) net->sendLine("BOARD",id,yaw,pitch);
+        } else if (display(it->finish / 2)) {
             if (pressed == id && net) net->sendLine("POWER", id, yaw, pitch);
         } else {
             if (!nearbySeat(view.body.foot,blocks,id).id) return 0;
@@ -1362,7 +1426,8 @@ class Game {
             }
         }
         double yaw, pitch;
-        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.)) return;
+        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,
+                        nullptr,key==0 && canoe(ui.material))) return;
         if (key == 0 && joining())
             net->sendLine("ACT", key, yaw, pitch, ui.material, "JOIN");
         else if (key == 0 && ui.material == 2 && ui.canWood)
@@ -2124,6 +2189,7 @@ class Game {
             return;
         }
         if (key == VK_SPACE && (ui.page == Page::Play || ui.page == Page::Build)) {
+            if (boatId && net) { net->sendLine("ASHORE"); return; }
             if (!ui.flying && !view.body.swimming(planet)) jumpPressed = true;
             return;
         }
@@ -3929,6 +3995,7 @@ class Game {
         auto localSky = [&](double time) {
             planet.hour = wrapHour(time + atan2(view.body.foot.z,view.body.foot.x)/solarRad);
         };
+#include "canal.inl"
         planet.weather = 1;
         for (int i = 0; i < 6; ++i) {
             view.body = destination(planet, Region(i));

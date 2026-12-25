@@ -25,7 +25,7 @@ foliage = frozenset("""
     sagebrush flowering-brush desert-grass meadow-grass sedge wild-oats buttercups white-daisies
     poppies violet-meadow kelp seagrass
 """.split())
-limit = 96
+limit = 128
 mib = 1024 * 1024
 active = {}
 blocks = None
@@ -146,8 +146,8 @@ def extents(mesh, kind):
     bounds = [.01] * 3
     parts = set()
     for row in struct.iter_unpack("<8fI", mesh[12:12+36*nv]):
-        check(max(map(abs, row[:3])) <= 1 and all(abs(t) < 1e6 for t in row[:-1])
-              and .5 < math.hypot(*row[3:6]) < 1.4 and row[-1] <= 4, "invalid OWM1 vertex")
+        check(max(map(abs, row[:3])) <= (6 if kind >= 19 else 1) and all(abs(t) < 1e6 for t in row[:-1])
+              and .5 < math.hypot(*row[3:6]) < 1.4 and row[-1] <= (65535 if kind >= 19 else 4), "invalid OWM1 vertex")
         bounds = [max(a, abs(b)) for a, b in zip(bounds, row)]
         parts.add(row[-1])
     check(max(struct.unpack_from(f"<{ni}H", mesh, 12+36*nv)) < nv, "invalid mesh index")
@@ -205,7 +205,8 @@ def read(path):
             kind = surfaces[m["surface"]]
         else:
             kind = {"prop": 0, "tv": 1, "table": 2, "bench": 13, "deck": 14,
-                    "rail": 15, "post": 16, "lumber": 17}[m["kind"]]
+                    "rail": 15, "post": 16, "lumber": 17, "architecture": 19, "canoe": 20,
+                    "decor": 21, "planter": 22, "parasol": 23}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
         color = m.get("color", "67B3AD")
         check(re.fullmatch("[a-fA-F0-9]{6}", color), "expected RRGGBB")
@@ -249,8 +250,8 @@ def scan():
         ids = [row[0] for row in slots.values()]
         check(len(ids) == len(set(ids)) and all(reserved.get(k, v[0]) == v[0]
               and (k in reserved or v[0] >= 8) and v[0] < limit
-              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18) or v[1] in surfaces.values())
-              and len(v[2]) == 3 and all(.01 <= d <= (5 if v[1] == 18 and i == 1 else 1) for i, d in enumerate(v[2]))
+              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23) or v[1] in surfaces.values())
+              and len(v[2]) == 3 and all(.01 <= d <= (6 if v[1] >= 19 else 5 if v[1] == 18 and i == 1 else 1) for i, d in enumerate(v[2]))
               for k, v in slots.items()), "bad asset ID registry")
     files = sorted(folder.glob("*.skypack"))
     current = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in files]

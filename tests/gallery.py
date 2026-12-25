@@ -36,7 +36,10 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
                  ("profile","drawing"), ("drawing","lantern"), ("torch-first","torch-off")):
         assert (folder / f"{a}.png").read_bytes() != (folder / f"{b}.png").read_bytes()
     print((folder / "landscapes.txt").read_text())
-    (folder/'harbour.txt').replace(dest/'harbour.txt')
+    city = (folder / "harbour.txt").read_text()
+    print(city)
+    assert "PASS: city streaming and edits" in city
+    (folder / "harbour.txt").replace(dest / "harbour.txt")
     for screenshot in folder.glob("*.png"):
         screenshot.replace(dest / screenshot.name)
 print(f"PASS: gallery, GIF animation and lighting in {dest}")

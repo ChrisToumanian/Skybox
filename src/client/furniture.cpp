@@ -34,11 +34,18 @@ bool readModel(Mesh& mesh, const Asset& asset, std::istream& file, uint32_t leng
         file.read(reinterpret_cast<char*>(&v.normal), 12);
         file.read(reinterpret_cast<char*>(&v.uv), 8);
         file.read(reinterpret_cast<char*>(&part), 4);
-        if (!file || part > 4 || !(fabs(v.pos.x) <= 1 && fabs(v.pos.y) <= 1 && fabs(v.pos.z) <= 1 &&
+        const double limit = asset.kind>=19 ? 6. : 1.;
+        if (!file || part > (asset.kind>=19 ? 65535u : 4u) ||
+            !(fabs(v.pos.x) <= limit && fabs(v.pos.y) <= limit && fabs(v.pos.z) <= limit &&
             Vec(v.normal).length2() > .24 && Vec(v.normal).length2() < 2 &&
             fabs(v.uv.x) < 1e6 && fabs(v.uv.y) < 1e6))
             return false;
-        if (asset.kind>=13) {
+        if (asset.kind>=19) {
+            // The low byte selects a finish. The upper byte specifies the
+            // protected moulding at both ends, in centimetres.
+            v.material={4.6,double(part&255),0.};
+            v.uv.z = float((part>>8)*.01);
+        } else if (asset.kind>=13) {
             v.material={4.75,double(part),0.};
         } else if (asset.kind == 0) {
             auto rgb = asset.color;
@@ -190,7 +197,7 @@ void Furniture::bind(const gl::Program& program, double seconds, int slot) const
         glBindTexture(i == 1 ? array2D : GL_TEXTURE_2D, model.maps[i]);
     }
 }
-void Furniture::add(Mesh& into, const Chart& chart, const Block& b, double distance) const {
+void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distantPlant) const {
     int slot = b.finish / 2;
     if (!models[slot]) {
         // Preserve the saved object and its bounds when the pack is offline.
@@ -200,15 +207,32 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, double dista
         addBlock(into, chart, placeholder);
         return;
     }
-    const auto& model = foliage(slot) && distance > (assets[slot].half.y>1. ? 48. : 24.)
+    const auto& model = distantPlant
                       ? models[slot]->distant : models[slot]->mesh;
     uint32_t start = uint32_t(into.vertices.size());
     Vec s=b.stretch;
-    auto resize=[&](Vec p){ return Vec{p.x*s.x,p.y*s.y,p.z*s.z}; };
+    auto resize=[&](const Vertex& v,double* derivative=nullptr){
+        Vec p = v.pos;
+        double y = p.y*s.y;
+        if (architecture(slot) && v.uv.z>0) {
+            double extent=assets[slot].half.y, scaled=extent*s.y;
+            double cap=std::min(double(v.uv.z),extent*.95);
+            double end=std::min(cap,scaled*.95);
+            double h=fabs(p.y);
+            if (derivative) *derivative=h<extent-cap ? (scaled-end)/(extent-cap) : end/cap;
+            y=std::copysign(h<extent-cap ? h*(scaled-end)/(extent-cap)
+                                        : scaled-(extent-h)*end/cap,p.y);
+        }
+        return Vec{p.x*s.x,y,p.z*s.z};
+    };
     for (auto v : model.vertices) {
-        v.pos = chart.toLocal(b.center + b.axes.world(resize(v.pos)) * b.size);
-        Vec n{v.normal.x/s.x,v.normal.y/s.y,v.normal.z/s.z};
+        // Use the local derivative of the piecewise stretch. A carved
+        // capital keeps its original light response when the shaft grows.
+        double sy=s.y;
+        v.pos = chart.toLocal(b.center + b.axes.world(resize(v,&sy)) * b.size);
+        Vec n{v.normal.x/s.x,v.normal.y/sy,v.normal.z/s.z};
         v.normal = chart.axes.local(b.axes.world(unit(n)));
+        if (canoe(slot)) v.material.z=1.f;
         if (b.furniture())
             v.material.z = b.finish % 2 ? 0.f : 1.f;
         into.vertices.push_back(v);
@@ -222,15 +246,32 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, double dista
             const Vertex& d=model.vertices[model.indices[j+2]];
             Vec e1=Vec(c.pos)-a.pos,e2=Vec(d.pos)-a.pos;
             Vec u1=Vec(c.uv)-a.uv,u2=Vec(d.uv)-a.uv;
-            auto factor=[&](Vec t) {
-                return t.length2()>1.e-18 ? sqrt(resize(t).length2()/t.length2()) : 1.;
+            Vec r1=resize(c)-resize(a),r2=resize(d)-resize(a);
+            auto factor=[](Vec t, Vec r) {
+                return t.length2()>1.e-18 ? sqrt(r.length2()/t.length2()) : 1.;
             };
-            double along=factor(e1*u2.y-e2*u1.y), across=factor(e2*u1.x-e1*u2.x);
+            double along=factor(e1*u2.y-e2*u1.y,r1*u2.y-r2*u1.y);
+            double across=factor(e2*u1.x-e1*u2.x,r2*u1.x-r1*u2.x);
             for (size_t i=j;i<j+3;++i) {
                 auto id=model.indices[i];
                 auto uv=model.vertices[id].uv;
                 into.vertices[start+id].uv={uv.x*along,uv.y*across,0};
             }
+        }
+    }
+    // Keep adjoining wall fragments in the same plaster and brick courses,
+    // independent of camera-relative origin changes. Work in metres here.
+    if (architecture(slot) && !model.vertices.empty() &&
+        model.vertices.front().material.y>=16 && model.vertices.front().material.y<=19) {
+        Vec anchor=b.axes.local(b.center);
+        anchor.y=std::remainder(anchor.y,256.);
+        anchor.x=std::remainder(anchor.x,256.);
+        anchor.z=std::remainder(anchor.z,256.);
+        for (size_t i=0;i<model.vertices.size();++i) {
+            const auto& v=model.vertices[i];
+            Vec p=anchor+resize(v)*b.size;
+            into.vertices[start+i].uv={fabs(v.normal.x)>.5 ? p.z : p.x,
+                                        fabs(v.normal.y)>.5 ? p.z : p.y,0};
         }
     }
     for (uint32_t i : model.indices)

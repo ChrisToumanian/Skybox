@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Skybox VERSION 0.5.0 LANGUAGES CXX)
+project(Skybox VERSION 0.6.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The first build targets 64-bit Windows.")
 endif()
@@ -47,6 +47,12 @@ install(FILES src/client/assets/skybox.png DESTINATION engine/assets)
 install(DIRECTORY src/client/audio DESTINATION engine)
 install(FILES LICENSE DESTINATION engine)
 install(DIRECTORY DESTINATION worlds)
+# Even a full install into a previously used directory must leave builds alone.
+install(CODE "
+    if(NOT EXISTS \"\${CMAKE_INSTALL_PREFIX}/worlds/Venice\")
+        file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/worlds/Venice\" TYPE DIRECTORY
+             FILES \"${CMAKE_CURRENT_SOURCE_DIR}/examples/venice/data\")
+    endif()" COMPONENT Example)
 # The same artwork is available to the in-game menu and the offline README.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS README.md)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/README.md" guide)

@@ -66,10 +66,18 @@ struct Program {
 struct Geometry {
     GLuint vao = 0, buffers[2]{};
     GLsizei count = 0;
+    Geometry() = default;
+    Geometry(const Geometry&) = delete;
+    Geometry& operator=(const Geometry&) = delete;
     void upload(const Mesh&);
+    // Write only to an inactive terrain buffer. The caller publishes it when complete.
+    bool stream(const Mesh&, size_t& offset, size_t budget);
     void hide(const PlantRange&);
     void draw() const;
     ~Geometry();
+private:
+    size_t capacity[2]{};
+    void bind();
 };
 struct Shadow {
     GLuint fbo = 0, depth = 0;

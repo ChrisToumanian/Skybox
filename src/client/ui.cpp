@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include <map>
 #include "forms.hpp"
 #include "environment.hpp"
 #include <objidl.h>
@@ -466,7 +467,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.5.0", W - L - 36, H - 43, 13, ivory,
+        label("0.6.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1109,7 +1110,7 @@ struct Paint : Layout {
         poly({{x-5,y},{x,y-4},{x+5,y},{x+5,y+6},{x+1.6f,y+6},{x+1.6f,y+1},
               {x-1.6f,y+1},{x-1.6f,y+6},{x-5,y+6}},tint);
     }
-    void map(const UiState& a, cartography::RegionImage& globe, cartography::RegionImage& detail, Planet planet) {
+    void map(const UiState& a, cartography::RegionImage& globe, cartography::RegionImage& detail, Planet planet, const Blocks& blocks) {
         panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "Map");
         label(a.worldName, W*.5f-329, H*.5f-234, 15, muted, L"Segoe UI Semibold");
         auto toggle=rect(Radar,a);
@@ -1198,6 +1199,45 @@ struct Paint : Layout {
                 Bitmap layerImage(cols,rows,4*cols,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(radar.data()));
                 g.DrawImage(&layerImage,r);
             }
+            // A greyscale occupancy overlay. Count pieces per 24 m region,
+            // then rasterize their projected footprints at the current zoom.
+            // This runs only on a map repaint. A single loose prop stays hidden.
+            using Cell = std::array<int,3>;
+            auto cell = [](Vec p) { return Cell{int(floor(p.x/24)),int(floor(p.y/24)),int(floor(p.z/24))}; };
+            std::map<Cell,unsigned> density;
+            for (const auto& b : blocks) if (!b.prop()) ++density[cell(b.center)];
+            SolidBrush built(Color(232,141,143,146));
+            auto mode=g.GetSmoothingMode();
+            g.SetSmoothingMode(SmoothingModeNone);
+            for (const auto& b : blocks) {
+                if (b.prop()) continue;
+                Vec n=unit(b.center), east=unit(Vec{-n.z,0,n.x}), north=cross(east,n);
+                double dx=w/(2.*3.141592653589793*planet.radius*std::max(.001,hypot(n.x,n.z)));
+                double dy=h/(3.141592653589793*planet.radius);
+                double rx=b.support(east), ry=b.support(north);
+                if (rx*ry<16 && density[cell(b.center)]<6) continue;
+                float x=cx+w*float(std::remainder(.5+atan2(n.z,n.x)/(24*solarRad)-a.mapX,1.));
+                float y=cy+h*float(acos(std::clamp(n.y,-1.,1.))/(12*solarRad)-a.mapY);
+                if (x<r.X-rx*dx-1 || x>r.GetRight()+rx*dx+1 ||
+                    y<r.Y-ry*dy-1 || y>r.GetBottom()+ry*dy+1) continue;
+                if (rx*dx<.75 && ry*dy<.75) {
+                    g.FillRectangle(&built,floorf(x),floorf(y),1.f,1.f);
+                } else {
+                    Vec size=b.halfExtents();
+                    Vec ax[]={b.axes.x*size.x,b.axes.y*size.y,b.axes.z*size.z};
+                    // Three upward faces form the silhouette of a tilted box.
+                    for (int i=0;i<3;++i) {
+                        Vec off=ax[i]*(dot(ax[i],n)<0?-1.:1.);
+                        PointF corners[4];
+                        for(int j=0;j<4;++j) {
+                            Vec v=off+ax[(i+1)%3]*(j==1||j==2?1.:-1.)+ax[(i+2)%3]*(j>1?1.:-1.);
+                            corners[j]={roundf(x+float(dot(v,east)*dx)),roundf(y-float(dot(v,north)*dy))};
+                        }
+                        g.FillPolygon(&built,corners,4);
+                    }
+                }
+            }
+            g.SetSmoothingMode(mode);
             for (int sign : {-1,1}) {
                 double lon=atan2(sign*sun.z,sign*sun.x)/(24*solarRad);
                 float sx=cx+w*float(std::remainder(.5+lon-a.mapX,1.));
@@ -1515,7 +1555,7 @@ Ui::~Ui() {
     brand.reset();
     GdiplusShutdown(gdip);
 }
-void Ui::draw(int w, int h, const UiState& a) {
+void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     glBindTexture(GL_TEXTURE_2D, texture);
     std::ostringstream key;
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
@@ -1560,7 +1600,7 @@ void Ui::draw(int w, int h, const UiState& a) {
             << d.typing << d.confirm << d.waiting << d.name << d.naming;
     }
     if (a.page == Page::Map) {
-        key << '|' << a.targetMap << '|' << a.mapDownX << '|' << a.mapDownY;
+        key << '|' << buildRevision << '|' << a.targetMap << '|' << a.mapDownX << '|' << a.mapDownY;
         if (pendingMap.valid() &&
             pendingMap.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
             atlas = pendingMap.get();
@@ -1600,7 +1640,7 @@ void Ui::draw(int w, int h, const UiState& a) {
             else paint.actionBar(a);
             paint.utilities(a);
         }
-        if (a.page == Page::Map) paint.map(a,atlas,detail,mapPlanet);
+        if (a.page == Page::Map) paint.map(a,atlas,detail,mapPlanet,blocks);
         else if (a.page == Page::Settings) paint.settings(a);
         else if (a.page == Page::Paused) paint.pause(a);
         else if (a.page == Page::Welcome || a.page == Page::Connecting) paint.menu(a,*brand);

@@ -146,7 +146,7 @@ void main(){
     sky+=vec3(.167,.109,.046)*warmth*exp(-2.*y);
     sky+=vec3(.157,.137,.096)*exp(-angle*3.6);
     sky=mix(sky,vec3(1.,.657,.385),.36*warmth*(1.-smoothstep(.0,.12,y)));
-    vec3 day=mix(vec3(.845,.905,.966),vec3(.124,.385,.692),1.-exp(-3.12*y));
+    vec3 day=mix(vec3(.983,.942,.883),vec3(.156,.564,.737),1.-exp(-3.12*y));
     day+=vec3(.42,.34,.2)*exp(-angle*4.);
     sky=mix(sky,day,climate.y);
     // A higher veil crosses the gaps in the lower cloud, at a slower pace.

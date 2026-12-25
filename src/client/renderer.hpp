@@ -2,10 +2,15 @@
 #include "ui.hpp"
 #include "environment.hpp"
 #include "furniture.hpp"
+#include <map>
+#include <optional>
+#include <tuple>
 namespace skybox {
 struct View {
     Body body;
     double yaw = 0, pitch = -.105;
+    double lens = 1.;
+    bool studio = false;
     Vec cameraOffset{};
     Vec pivot() const { return body.eye()-body.axes.y*self.eyeDrop(); }
     Vec eye() const { return pivot() + cameraOffset; }
@@ -16,6 +21,10 @@ struct View {
     double fade = 0, seconds = 0;
     std::vector<Visitor> visitors;
 };
+struct StreamStats {
+    size_t landscapes = 0, batches = 0, objects = 0;
+    size_t drawn = 0, deferred = 0;
+};
 class Renderer {
     gl::Program sky, scene, depth, overlay, finish, tags, particles, bolt;
     GLuint target = 0, screen[2]{};
@@ -25,12 +34,54 @@ class Renderer {
     int shadowIndex = 0;
     bool shadowBlend = false;
     Vec shadowDirs[2];
-    gl::Geometry terrain, objects, preview, people, arcs;
+    gl::Geometry terrain[2], preview, people, arcs;
+    int active = 0;
+    std::optional<Landscape> incoming;
+    // Free completed CPU staging memory outside the frame that shows the ring.
+    std::future<void> retired;
+    size_t uploaded = 0;
+    bool rebasing = false;
     Mesh avatars;
+    gl::Geometry boats;
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
     double clock = 0, lastLight = -1;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
-    std::array<gl::Geometry, materialCount> screens;
+    struct Instance {
+        Block block;
+        bool distant;
+        bool operator==(const Instance&) const;
+    };
+    std::vector<Instance> boatCache;
+    struct Bounds {
+        Vec lo{1.e20,1.e20,1.e20}, hi{-1.e20,-1.e20,-1.e20};
+        void include(Vec point, double margin);
+        double distance2(Vec p) const;
+    };
+    struct Clip {
+        Vec origin, front, right, up;
+        double aspect = 0, span = 0, lens = 1.;
+        bool sees(const Bounds&) const;
+        static Clip camera(const View&, const Chart&, double aspect);
+    };
+    struct Batch {
+        Bounds bounds, desired;
+        gl::Geometry geometry, glass;
+        std::vector<Instance> visible, next;
+    };
+    // Zero for the shared scene material, otherwise the TV texture slot.
+    // Keep ID pages spatially compact even when builders alternate between sites.
+    using Key = std::tuple<int, uint32_t, int, int, int>;
+    using Batches = std::map<Key, Batch>;
+    Batches batches, staged;
+    bool stageDirty = false, activePending = false;
+    double frameSeconds = 1./60.;
+    StreamStats stats;
+    void group(Batches&, const Chart&, Vec, const Blocks&, int refreshedSlot,
+               std::vector<const Block*>* lights);
+    void buildBatch(Batch&, const Chart&);
+    bool stageObjects(const Blocks&, const View&, double aspect);
+    bool service(Batches&, const Chart&, const View&, double aspect, bool staging);
+    void drawObjects(const Clip&);
     std::array<int, 8> screenLights{};
     Chart chart{};
     Vec lastCenter{}, shadowFocus{};
@@ -55,10 +106,11 @@ public:
     WildHit pickPlant(Vec eye, Vec camera, Vec ray, double range) const {
         return wildPlant(planet,chart,eye,camera,ray,range,*cleared);
     }
+    StreamStats streamStats() const { return stats; }
     Renderer();
     ~Renderer();
     void reset(const Planet&, const Body&, const Blocks&);
-    void changed(const Blocks&);
+    void changed(const Blocks&, int refreshedSlot = -1);
     void environment(const Planet& p) {
         planet.hour = p.hour;
         planet.dayMinutes = p.dayMinutes;

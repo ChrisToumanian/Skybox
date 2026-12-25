@@ -19,29 +19,47 @@ vec3 position(vec2 coord,vec2 slope){
 }
 vec3 lesser(vec3 a,vec3 b){return abs(a.z)<abs(b.z)?a:b;}
 
-// Short-range obscurance. Work in the camera frame so a half metre has
-// the same meaning next to a block, underneath a bush or along an arroyo.
-float contacts(vec2 dx,vec2 dy){
+// Reconstruct the local tangent plane from the nearer side of each edge.
+// Inner samples ground small props. A second, wider ring gathers obscurance
+// and a little diffuse colour from nearby visible surfaces as they move.
+vec3 contacts(vec2 dx,vec2 dy,vec3 base){
     vec2 slope=scale*vec2(dy.y/dx.x,1.);
     vec3 p=position(uv,slope);
-    if(p.z< -75.)return 1.;
+    if(p.z< -88.)return base;
     vec3 x=lesser(position(uv+dx,slope)-p,p-position(uv-dx,slope));
     vec3 y=lesser(position(uv+dy,slope)-p,p-position(uv-dy,slope));
     vec3 n=normalize(cross(x,y));
-    float radius=clamp(-p.z*.115,.24,3.1);
-    vec2 size=radius/(-2.*p.z*slope);
+    vec2 pixel=vec2(dx.x,dy.y);
+    vec2 proj=1./(-2.*p.z*slope);
+    float pixelSize=pixel.y/proj.y;
+    float nearRange=clamp(-p.z*.054,.19,1.2);
+    float farRange=clamp(-p.z*.23,1.14,4.5);
     vec2 dir=vec2(.8,.6);
-    float occlusion=0.;
-    for(int i=0;i<14;i++){
+    float occ=0.;
+    vec3 bounce=vec3(0.);
+    for(int i=0;i<20;i++){
         dir=mat2(-.73737,.67549,-.67549,-.73737)*dir;
-        float t=(float(i)+.6)/14.;
-        vec2 offset=dir*size*(.057+.94*t*t);
-        vec2 q=(floor((uv+offset)/vec2(dx.x,dy.y))+.5)*vec2(dx.x,dy.y);
+        bool wide=i>=10;
+        float t=(float(i%10)+.75)*.1;
+        float range=wide ? farRange : nearRange;
+        vec2 offset=dir*proj*max(1.5*pixelSize,range*(.048+.876*t*t));
+        vec2 q=(floor((uv+offset)/pixel)+.5)*pixel;
         vec3 v=position(q,slope)-p;
         float dist=max(.001,length(v));
-        occlusion+=max(0.,dot(n,v)/dist-.05)*(1.-smoothstep(.0,radius,dist));
+        float facing=max(0.,(dot(n,v)-pixelSize*.27)/dist-.055);
+        float weight=facing*(1.-smoothstep(0.,range,dist));
+        vec2 border=min(q,1.-q);
+        weight*=smoothstep(0.,.013,min(border.x,border.y));
+        occ+=weight*(wide?.83:1.17);
+        if(wide){
+            vec3 incoming=textureLod(sceneTex,clamp(q,.001,.999),0.).rgb;
+            bounce+=incoming*incoming*weight;
+        }
     }
-    return 1.-min(.57,occlusion*.113)*(1.-smoothstep(35.,74.,-p.z));
+    float fade=1.-smoothstep(36.,87.,-p.z);
+    float obscurance=1.-exp(-occ*.151);
+    vec3 indirect=min(.095*bounce,vec3(.143))*sqrt(max(base,vec3(0.)));
+    return base+fade*(indirect-base*obscurance*vec3(.89,.905,.91));
 }
 
 float noise(vec2 p){
@@ -119,10 +137,43 @@ vec3 ocean(vec3 base, vec3 ray, float d){
     sky=mix(sky,reflection,.38*valid);
     vec3 c=mix(sea,sky,clamp(fresnel+.05*ripple,0.,1.));
     c+=day*vec3(1.,.788,.47)*(1.12*pow(sunlit,760.)+.34*pow(sunlit,78.));
+    // Trace a short reflected ray against the scene depth. A reflected
+    // direction alone places nearby facades much too high in the water.
+    float reflectedBank=0.;
+    if(t<135. && dy>-.72) {
+        vec3 start=ray*t;
+        vec3 dir=reflect(ray,normalize(radial+.48*(n-vec3(0.,1.,0.))));
+        dir.y+=.042*(noise(p*vec2(2.7,8.)+phase*.68)-.5);
+        float last=0.;
+        for(int i=1;i<=11;++i){
+            float s=float(i)*(.8+.66*float(i));
+            vec3 at=start+dir*s;
+            float z=dot(at,front);
+            vec2 v=.5+.5*vec2(dot(at,rightDir)/aspect,dot(at,upDir))/(scale*max(.05,z));
+            if(z<.01||min(v.x,v.y)<0.||max(v.x,v.y)>1.)break;
+            float hit=depth(v);
+            if(hit<z && hit>dot(start,front)-.25 && z-hit<s-last+1.25) {
+                float w=clamp((hit-dot(start,front))/max(.01,dot(dir,front)),last,s);
+                at=start+dir*w;
+                v=.5+.5*vec2(dot(at,rightDir)/aspect,dot(at,upDir))/(scale*max(.05,dot(at,front)));
+                vec3 wall=textureLod(sceneTex,clamp(v,.001,.999),0.).rgb;
+                reflectedBank=(1.-smoothstep(90.,135.,t))*smoothstep(.05,1.,s);
+                wall=.5*wall+.25*(textureLod(sceneTex,clamp(v+vec2(.002,.006),.001,.999),0.).rgb+
+                                     textureLod(sceneTex,clamp(v-vec2(.002,.006),.001,.999),0.).rgb);
+                float intensity=(.30+.37*fresnel+.14*ripple)*reflectedBank;
+                c=mix(c,wall*vec3(.95,.936,.87),intensity);
+                break;
+            }
+            last=s;
+        }
+    }
+    c+=day*vec3(.024,.028,.027)*smoothstep(.62,.86,noise(p*vec2(4.,26.)+.48*phase));
     float crest=noise(p*1.29+phase*.29)*.58+noise(p*4.6-phase*.38)*.42;
     float edge=vertical+.133*sin(phase*1.48+noise(p*.47)*5.)-.165*crest;
     float foam=(1.-smoothstep(.02,.41,edge))*smoothstep(.20,.54,crest);
     foam+=.38*(1.-smoothstep(.005,.093,abs(edge-.42)))*crest;
+    // Narrow pilings and boats interrupt the water without a surf line.
+    foam*=mix(1.,.13,max(reflectedBank,smoothstep(16.,38.,t)));
     c=mix(c,vec3(.933,.983,.941)*(.23+.77*day),clamp(foam,0.,1.)*(.17+.81*(1.-smoothstep(18.,136.,t))));
     return mix(c,sky,smoothstep(135.,2100.,t)*.68);
 }
@@ -130,7 +181,8 @@ vec3 ocean(vec3 base, vec3 ray, float d){
 void main(){
     vec2 pixel=1./vec2(textureSize(sceneTex,0));
     vec2 dx=vec2(pixel.x,0.),dy=vec2(0.,pixel.y);
-    vec3 c=texture(sceneTex,uv).rgb;
+    vec4 surface=texture(sceneTex,uv);
+    vec3 c=surface.rgb;
     vec3 left=texture(sceneTex,uv-dx).rgb,right=texture(sceneTex,uv+dx).rgb;
     vec3 above=texture(sceneTex,uv+dy).rgb,below=texture(sceneTex,uv-dy).rgb;
     float l=luma(left),r=luma(right),a=luma(above),b=luma(below),mid=luma(c);
@@ -145,8 +197,8 @@ void main(){
     vec3 path=front+scale*((uv.x*2.-1.)*aspect*rightDir+(uv.y*2.-1.)*upDir);
     float distanceToScene=depth(uv)*length(path);
     vec3 ray=normalize(path);
-    c*=contacts(dx,dy);
-    if(radius>0.)c=ocean(c,ray,distanceToScene);
+    c=contacts(dx,dy,c);
+    if(radius>0. && (surface.a>.25 || altitude<0.))c=ocean(c,ray,distanceToScene);
     if(radius<=0.||altitude>swell(eye.xz)){
         float storm=weather.x,fog=weather.y,dust=weather.z;
         float airPath=distanceToScene;
@@ -163,6 +215,22 @@ void main(){
             float corona=exp(-length(normalize(strike+radial*130.)-ray)*4.);
             c+=climate.z*vec3(.68,.79,1.)*(.2+.7*f+1.8*splash+1.3*corona*f);
         }
+    }
+    if(radius>0.) {
+        // Split the daylight palette between warm sun and violet skylight.
+        // Soft highlight scatter samples the resolved scene, before UI.
+        float day=climate.x*(1.-.54*weather.x);
+        float value=luma(c);
+        vec3 grade=mix(vec3(.049,.03,.061),vec3(.052,.027,-.018),smoothstep(.17,.85,value));
+        vec3 halo=vec3(0.);
+        vec2 dir=vec2(.48,.877);
+        for(int i=0;i<8;i++) {
+            dir=mat2(-.73737,.67549,-.67549,-.73737)*dir;
+            vec2 delta=dir*vec2(1./aspect,1.)*(.0014+.00135*float(i));
+            vec3 sampleRGB=textureLod(sceneTex,uv+delta,0.).rgb;
+            halo+=sampleRGB*smoothstep(.686,.984,luma(sampleRGB));
+        }
+        c+=day*((grade-.026*c)*(.97-.39*value)+.012*halo*(1.-.75*c));
     }
     color=vec4(c,1.);
 }

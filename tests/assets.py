@@ -56,7 +56,14 @@ def fetch(client, row):
 
 def check_materials(a, b, packs):
     rows = {int(row[2]): row for row in a.assets.values() if 3 <= int(row[2]) <= 12}
-    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 44
+    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 44 + 32
+    collection = [r for r in a.assets.values() if 19 <= int(r[2]) <= 23]
+    assert len(collection) == 32
+    for row in collection:
+        assert row[1].isdigit() and int(row[1]) in a.icons
+        assert 0 < int(row[7]) < 1048576
+    assert sum(r[2]=="20" for r in collection) == 1
+    print("PASS: both clients received all 32 Venetian assets with icons")
     seeds = {fetch(a, r) for r in a.assets.values() if r[2]=="18"}
     assert len(seeds) == 44
     for species in seeds:
@@ -74,7 +81,7 @@ def check_materials(a, b, packs):
     with zipfile.ZipFile(packs/"Rustic-Bench.skypack") as z:
         assert a.icons[int(seat[1])]==z.read("icon.png")
     assert set(a.icons) == set(range(6)) | set(a.assets) and a.icons == b.icons
-    assert len(set(a.icons.values())) == len(materials) + 16 + 44
+    assert len(set(a.icons.values())) == len(materials) + 16 + 44 + 32
     pose = None
     for kind, name in enumerate(materials, start=3):
         row = rows[kind]

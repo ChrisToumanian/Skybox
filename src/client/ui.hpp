@@ -173,7 +173,7 @@ struct UiState {
     }
     static Button materialTab(int slot) {
         if (foliage(slot)) return FoliageTab;
-        if (bench(slot)) return FunctionalTab;
+        if (bench(slot) || canoe(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }
     int buildRow(int index) const {
@@ -282,7 +282,8 @@ struct Ui {
     float chatTop = 0;
     Ui();
     ~Ui();
-    void draw(int w, int h, const UiState& state);
+    uint64_t buildRevision = 0;
+    void draw(int w, int h, const UiState& state, const Blocks& blocks);
     void loadIcon(int slot, const std::string& png);
     void screenshot(int w, int h, const fs::path& path);
 };

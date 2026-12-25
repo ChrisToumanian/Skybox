@@ -8,6 +8,8 @@ __pycache__/
 *.owb
 *.tmp
 *.places
+!examples/venice/data/3081991-45000-continents.owb
+!examples/venice/data/3081991-45000-continents.places
 profile.txt
 profile-*.txt
 /dist-*/

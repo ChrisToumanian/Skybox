@@ -344,6 +344,7 @@ void addRucksack(Tailoring& model,const Basis& frame) {
     mesh.indices.resize(offset+pack.indices.size());
     for(auto k:pack.indices) mesh.indices[offset++]=first+k;
 }
+const Vec explorerSkin{.936,.696,.542};
 #include "explorer_head.inl"
 #include "explorer_posture.inl"
 #include "hand_light.inl"
@@ -493,7 +494,7 @@ HandLight traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDet
     const bool coat=peer.outfit&4, boots=peer.outfit&32, gloves=peer.outfit&8;
     const Vec leather{.352,.205,.144}, saddle{.543,.319,.193}, welt{.714,.454,.242};
     const Vec brass{.958,.723,.345}, rubber{.153,.133,.138}, lining{.224,.126,.106};
-    const Vec skin{.90,.58,.405}, flax{.881,.797,.652};
+    const Vec skin=explorerSkin, flax{.881,.797,.652};
     const Vec shirt=(peer.outfit&2) ? Vec{.873,.797,.677} : Vec{.484,.463,.439};
     const Vec shell=coat ? Vec{.797,.319,.179} : shirt;
     const Vec storm=coat ? Vec{.519,.168,.114} : shirt*.71;

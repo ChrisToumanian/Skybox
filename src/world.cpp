@@ -307,7 +307,7 @@ bool tiltedContact(const Block& o, Vec delta, Vec up, double width, double step,
         if (edge.length2() > 1.e-12 && !test(unit(edge))) return false;
     }
     // Round off the corners of the horizontal footprint.
-    Vec r = o.halfExtents();
+    Vec r = o.collisionHalf();
     for (double x : {-r.x, r.x})
         for (double y : {-r.y, r.y})
             for (double z : {-r.z, r.z}) {
@@ -327,7 +327,7 @@ Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, dou
     for (const auto& o : blocks) {
         if (foliage(o.finish / 2)) continue;
         Vec delta = up * height - o.center;
-        if (delta.length2() > 100. && delta.length2() > 2.*o.halfExtents().length2()+12.)
+        if (delta.length2() > 100. && delta.length2() > 2.*o.collisionHalf().length2()+12.)
             continue;
         double align = dot(o.axes.y, up);
         if (align < .99995) {
@@ -340,10 +340,10 @@ Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, dou
             continue;
         }
         Vec local = o.axes.local(delta);
-        if (separation(local, o.halfExtents()).length2() >= bodyWidth * bodyWidth)
+        if (separation(local, o.collisionHalf()).length2() >= bodyWidth * bodyWidth)
             continue;
-        double top = height + (o.halfExtents().y - local.y) / align;
-        double underside = height + (-o.halfExtents().y - local.y) / align;
+        double top = height + (o.collisionHalf().y - local.y) / align;
+        double underside = height + (-o.collisionHalf().y - local.y) / align;
         if (top <= height + step + .00001)
             result.bottom = std::max(result.bottom, top);
         else if (underside >= height + bodyHeight - .00001)
@@ -363,7 +363,7 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
         for (const auto& o : blocks) {
             if (foliage(o.finish / 2)) continue;
             Vec delta = target - o.center;
-            if (delta.length2() > 100. && delta.length2() > 2.*o.halfExtents().length2()+12.)
+            if (delta.length2() > 100. && delta.length2() > 2.*o.collisionHalf().length2()+12.)
                 continue;
             if (dot(o.axes.y, up) < .99995) {
                 Contact c;
@@ -375,10 +375,10 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
                 continue;
             }
             Vec a = o.axes.local(delta);
-            double half = o.halfExtents().y;
+            double half = o.collisionHalf().y;
             if (a.y >= half - step - .00001 || a.y + bodyHeight <= -half)
                 continue;
-            Vec offset = separation(a, o.halfExtents());
+            Vec offset = separation(a, o.collisionHalf());
             double d2 = offset.length2();
             if (d2 >= bodyWidth * bodyWidth)
                 continue;
@@ -400,15 +400,15 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
 bool Block::overlaps(Vec feet, double width) const {
     if (foliage(finish / 2)) return false;
     Vec delta = feet - center;
-    if (delta.length2() > 100. && delta.length2() > 2.*halfExtents().length2()+12.) return false;
+    if (delta.length2() > 100. && delta.length2() > 2.*collisionHalf().length2()+12.) return false;
     Vec up = unit(feet);
     if (dot(axes.y, up) < .99995) {
         Contact c;
         return tiltedContact(*this, delta, up, width, .035, c) && c.high > .035 && c.low < bodyHeight;
     }
     Vec a = axes.local(delta);
-    return a.y < halfExtents().y - .035 && a.y + bodyHeight > -halfExtents().y &&
-           separation(a, halfExtents()).length2() < width * width;
+    return a.y < collisionHalf().y - .035 && a.y + bodyHeight > -collisionHalf().y &&
+           separation(a, collisionHalf()).length2() < width * width;
 }
 static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& blocks,
                      const Vec* displacement) {
@@ -781,6 +781,80 @@ Block transformed(Block source, Vec offset, double angle, double tilt) {
         source.axes = orient(unit(turn(source.axes.y*cos(tilt)+source.axes.z*sin(tilt))), turn(source.axes.x));
     return source;
 }
+// The rider's foot tracks the hull origin and its negative local Z points
+// forward, so a normal authoritative body pose carries the entire boat state.
+bool afloat(const Planet& p, const Block& boat, const Blocks& blocks) {
+    if (!p.ocean || std::abs(boat.center.length()-p.radius-canoeFreeboard) > .15 ||
+        dot(boat.axes.y,unit(boat.center)) < .995) return false;
+    double end = boat.halfExtents().z;
+    for (double z : {-end,0.,end})
+        if (walkRadius(p,unit(boat.center+boat.axes.z*z)) > p.radius-.16) return false;
+    if (!canFit(boat,blocks,p)) return false;
+    for (const auto& other : blocks)
+        if (other.id != boat.id && other.overlaps(boat.center-boat.axes.y*.43)) return false;
+    return true;
+}
+
+void paddle(Body& rider, Block& boat, const Motion& m, const Planet& p, const Blocks& blocks) {
+    // Both peers integrate the same 60 Hz step. Preserve the component
+    // along the keel and damp sideways drift much more quickly.
+    const Frame axes=rider.axes;
+    Vec forward=axes.forward(m.strafe*1.68*tick);
+    double speed=dot(rider.velocity,forward);
+    double target=m.forward>0 ? 10.8 : m.forward<0 ? -4.5 : 0.;
+    double response=m.forward ? (speed*target<0 ? 4.2 : 1.58) : 1.12;
+    Vec side=rider.velocity-forward*speed;
+    Vec velocity=forward*mix(speed,target,1.-exp(-response*tick))+side*exp(-7.*tick);
+    if (velocity.length2()<.0009) velocity={};
+    auto attempt=[&](Vec travel, Vec heading) {
+        Vec up=unit(rider.foot+travel*tick);
+        Block next=boat;
+        next.center=up*(p.radius+canoeFreeboard);
+        next.axes=orient(up,cross(up,heading));
+        if (!afloat(p,next,blocks)) return false;
+        boat=next;
+        rider.foot=next.center;
+        rider.axes=orient(up,next.axes.x*(-1.));
+        rider.velocity=travel-up*dot(travel,up);
+        return true;
+    };
+    // Allow pivoting away from shore, or backing away from a blocked turn.
+    if (!attempt(velocity,forward) &&
+        !(m.strafe && (attempt({},forward) || attempt(velocity,axes.forward(0.)))))
+        rider.velocity={};
+}
+
+void land(Body& rider, const Block& boat, const Planet& p, const Blocks& blocks) {
+    rider.velocity={};
+    const double width=boat.halfExtents().x+.46;
+    const Vec start=boat.center;
+    double best=p.radius-.01;
+    for (double dx : {width,-width}) {
+        Vec up=unit(boat.center+boat.axes.x*dx);
+        double level=std::max(p.radius,walkRadius(p,up));
+        // Prefer a low dock to dropping the traveler between a pier and hull.
+        for (const auto& b : blocks) {
+            if (b.id==boat.id || foliage(b.finish/2) || dot(b.axes.y,up)<.998) continue;
+            Vec local=b.axes.local(up*p.radius-b.center);
+            Vec half=b.halfExtents();
+            if (fabs(local.x)<=half.x && fabs(local.z)<=half.z && half.y-local.y<1.12)
+                level=std::max(level,p.radius+half.y-local.y+.01);
+        }
+        if (level>p.radius+1.14 || level<=best) continue;
+        Vec foot=up*level;
+        Vec edge=start+boat.axes.x*std::copysign(boat.halfExtents().x+.16,dx);
+        edge=unit(edge)*level;
+        if (std::none_of(blocks.begin(),blocks.end(),[&](const Block& b){
+                return b.overlaps(foot) || (b.id!=boat.id && b.overlaps(edge));
+            })) {
+            best=level;
+            rider.foot=foot;
+        }
+    }
+    if (best<p.radius) rider.foot=start+boat.axes.y*(boat.halfExtents().y+.005);
+    rider.axes=orient(unit(rider.foot),rider.axes.x);
+}
+
 // The same support is resolved from the replicated feet and bench on
 // every client. Only the pose moves, never the player's collision body.
 BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested) {
@@ -788,6 +862,8 @@ BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested) {
     double nearest=.94*.94;
     for (auto& b:blocks) {
         if (requested && b.id!=requested) continue;
+        if (requested && canoe(b.finish/2) && (b.center-foot).length2()<4.)
+            return {b.id, b.axes.y*.08, b.axes.z, b.axes.y};
         if (!bench(b.finish/2) || (b.center-foot).length2()>2.6) continue;
         if (dot(b.axes.y,unit(foot))<.96) continue;
         Vec local=b.axes.local(foot-b.center), extent=b.halfExtents();
@@ -917,7 +993,11 @@ bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
         if (o.id == next.id || d.length2() > 2.*(o.halfExtents().length2() + next.halfExtents().length2()))
             continue;
         auto separates = [&](Vec n) {
-            return fabs(dot(d,n))+.002 >= o.support(n)+next.support(n);
+            // Seat mouldings and window frames in shallow wall reveals.
+            // A butt joint still uses the original tolerance for other kits.
+            const bool trim = architecture(slot) || architecture(o.finish/2);
+            double embed = trim ? std::min(.18,.9*std::min(o.support(n),next.support(n))) : .002;
+            return fabs(dot(d,n))+embed >= o.support(n)+next.support(n);
         };
         bool separate = separates(next.axes.x) || separates(next.axes.y) || separates(next.axes.z) ||
                         separates(o.axes.x) || separates(o.axes.y) || separates(o.axes.z);
@@ -1015,6 +1095,25 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
             terrain = true;
             end = t;
             break;
+        }
+    }
+    // A canoe placement ray stops on the sea surface, not the seabed.
+    if (canoe(material) && p.ocean && o.length()>p.radius) {
+        double a=dot(o,dir), discriminant=a*a-(o.length2()-p.radius*p.radius);
+        if (a<0 && discriminant>=0) {
+            double t=-a-sqrt(discriminant);
+            if (t>=0 && t<end) {
+                h.valid=true;
+                h.point=o+dir*t;
+                h.normal=unit(h.point);
+                auto& boat=h.preview;
+                boat.finish=material*2;
+                boat.size=size;
+                boat.center=h.normal*(p.radius+canoeFreeboard);
+                boat.axes=orient(h.normal,cross(h.normal,b.axes.forward(yaw)));
+                h.canPlace=!boat.overlaps(b.foot) && afloat(p,boat,blocks);
+                return h;
+            }
         }
     }
     if (!terrain && !found)

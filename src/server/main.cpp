@@ -122,7 +122,10 @@ struct Peer {
     bool flashCapable = false, flash = false;
     int posture = 0;
     uint32_t seatId = 0;
-    void stand() { posture=0; seatId=0; }
+    uint32_t boatId = 0;
+    bool hullMoved = false;
+    Clock::time_point lastHull{};
+    void stand() { posture=0; seatId=boatId=0; }
     bool watchesSpawn = false, wardrobe = false, admin = false, flying = false;
     double credit = 15;
     bool ready = false, checkFloor = true, pushed = false;
@@ -247,7 +250,46 @@ class Server {
         }
         arrive(p, site, name);
     }
+    bool boatsDirty = false;
+    bool saveBoats() {
+        if (boatsDirty && !world.save.write(world.blocks,world.nextObject)) {
+            console.log("Canoe checkpoint failed. Will retry.");
+            return false;
+        }
+        boatsDirty=false;
+        return true;
+    }
+    bool occupiedBoat(uint32_t id) const {
+        return id && std::any_of(players.begin(),players.end(),
+            [&](const Peer& peer){return peer.boatId==id;});
+    }
+    void sendHull(Peer& p) {
+        if (!p.hullMoved) return;
+        if (auto* boat=hull(world.blocks,p.boatId))
+            for (auto& other:players)
+                if (other.ready && &other!=&p) other.sendBlock(*boat);
+        p.hullMoved=false;
+        p.lastHull=Clock::now();
+    }
+    Body shorePosition(const Peer& p) {
+        Body result=p.body;
+        if (p.boatId)
+            if (auto* boat=hull(world.blocks,p.boatId))
+                land(result,*boat,world.planet,world.blocks);
+        return result;
+    }
+    void leaveBoat(Peer& p) {
+        if (!p.boatId) return;
+        sendHull(p);
+        if (auto* boat=hull(world.blocks,p.boatId)) p.sendBlock(*boat);
+        p.body=shorePosition(p);
+        p.body.velocity={};
+        p.stand();
+        p.checkFloor=true;
+        p.pushed=true;
+    }
     void arrive(Peer& p, Body site, const std::string& name) {
+        sendHull(p);
         site.velocity = {};
         site.jumpGrace = site.jumpBuffer = 0;
         p.body = site;
@@ -303,7 +345,7 @@ class Server {
             int slot;
             Asset a;
             if (!(fields >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-                slot < tv || slot >= materialCount || a.kind<0 || a.kind>18)
+                slot < tv || slot >= materialCount || a.kind<0 || a.kind>23)
                 throw std::runtime_error("Invalid object catalog");
             if (catalog[slot] == row)
                 continue;
@@ -312,6 +354,12 @@ class Server {
             if (payloads[slot].size() != a.bytes)
                 throw std::runtime_error("Missing object data");
             a.ready = a.bytes > 0;
+            if (canoe(slot))
+                for (auto& peer:players)
+                    if (peer.boatId) {
+                        auto* boat=hull(world.blocks,peer.boatId);
+                        if (boat && boat->finish/2==slot) leaveBoat(peer);
+                    }
             assets[slot] = a;
             catalog[slot] = row;
             for (auto& p : players) {
@@ -429,8 +477,8 @@ class Server {
             return;
         p.action = Clock::now();
         Hit h = aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
-                    key == 0 ? cfg.range(material) : std::max(7., cfg.reach), material, join);
-        if (!h.valid)
+                    key == 0 ? cfg.range(material) : std::max(7., cfg.reach), key==0 ? material : 0, join);
+        if (!h.valid || (key!=0 && occupiedBoat(h.target)))
             return;
         for (auto& other : players)
             if (other.ready && h.preview.overlaps(other.body.foot))
@@ -499,7 +547,7 @@ class Server {
             return false;
         p.action = Clock::now();
         Hit h = aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.size, std::max(7., cfg.reach));
-        if (!id || h.target != id)
+        if (!id || h.target != id || occupiedBoat(id))
             return false;
         auto it = std::find_if(world.blocks.begin(), world.blocks.end(), [&](auto& o) { return o.id == id; });
         if (it == world.blocks.end() ||
@@ -549,8 +597,8 @@ class Server {
     bool savePositions() {
         for (auto& peer : players)
             if (peer.ready)
-                world.journal.remember(peer.name, peer.body);
-        return world.journal.flush();
+                world.journal.remember(peer.name, shorePosition(peer));
+        return saveBoats() && world.journal.flush();
     }
     void sendEnvironment(Peer& p) {
         std::ostringstream zones;
@@ -625,6 +673,8 @@ class Server {
                 peer.sync = transition;
                 peer.watchesSpawn = false;
                 peer.body = arrivals.at(peer.id);
+                peer.stand();
+                peer.hullMoved=false;
                 peer.checkFloor = true;
                 peer.flying = false;
                 peer.seq = 0;
@@ -825,7 +875,34 @@ class Server {
             if (!p.flashCapable && (p.outfit&4)) p.outfit |= 64;
             return true;
         }
+        if (kind == "BOARD") {
+            uint32_t id;
+            double yaw,pitch;
+            if (!(s>>id>>yaw>>pitch) || !id || !(fabs(yaw)<=3.142 && fabs(pitch)<=1.571)
+                || !(s>>std::ws).eof()) return false;
+            if (p.boatId || p.flying || p.last-p.action<std::chrono::milliseconds(60)) return true;
+            p.action=p.last;
+            auto* boat=hull(world.blocks,id);
+            if (!boat || occupiedBoat(id) || !assets[boat->finish/2].ready ||
+                !boat->withinReach(p.body.eye(),3.) ||
+                aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,3.).target!=id ||
+                !afloat(world.planet,*boat,world.blocks)) return true;
+            Vec up=unit(boat->center);
+            p.body={orient(up,boat->axes.x*(-1.)),boat->center};
+            p.posture=1;
+            p.boatId=p.seatId=id;
+            p.flash=false;
+            p.yaw=p.pitch=p.stride=0.;
+            p.checkFloor=false;
+            moved=true;
+            return true;
+        }
+        if (kind == "ASHORE") {
+            leaveBoat(p);
+            return true;
+        }
         if (kind == "REST") {
+            if (p.boatId) return true;
             int pose;
             if (!(s >> pose) || pose<0 || pose>3) return false;
             uint32_t requested=0;
@@ -835,6 +912,7 @@ class Server {
                 if (pose!=1 || !(s >> requested) || !requested || s >> extra) return false;
             }
             // Never fall back to a neighboring bench on a stale click.
+            if (requested && hull(world.blocks,requested)) return true;
             p.posture=p.flying || p.body.swimming(world.planet) ? 0 : pose;
             p.seatId=p.posture==1 ? nearbySeat(p.body.foot,world.blocks,requested).id : 0;
             if (requested && !p.seatId) p.stand();
@@ -848,7 +926,7 @@ class Server {
             // format. Coalesce toggles into the normal nearby-player update.
             p.flashCapable = true;
             p.flash = state == "1";
-            if (p.flash) p.stand();
+            if (p.flash && !p.boatId) p.stand();
             return true;
         }
         if (kind == "FETCH") {
@@ -866,6 +944,7 @@ class Server {
         }
         if (kind == "FLY") {
             if (canFly(p)) {
+                leaveBoat(p);
                 p.flying = !p.flying;
                 p.stand();
                 p.body.velocity = {};
@@ -886,18 +965,29 @@ class Server {
                 !(fabs(m.pitch) <= 1.571))
                 return false;
             m.flying = p.flying;
-            if (m.forward || m.strafe || m.vertical) p.stand();
+            if (!p.boatId && (m.forward || m.strafe || m.vertical)) p.stand();
             p.seq = m.seq;
             moved = true;
             // The input clock can catch up after a network stall, but can never
             // buy more than one second of movement per second over time.
             if (p.credit >= 1) {
                 p.credit -= 1;
+                if (p.boatId) {
+                    auto* boat=hull(world.blocks,p.boatId);
+                    if (!boat) { leaveBoat(p); return true; }
+                    auto prior=*boat;
+                    paddle(p.body,*boat,m,world.planet,world.blocks);
+                    if ((prior.center-boat->center).length2()>1.e-14 ||
+                        (prior.axes.x-boat->axes.x).length2()>1.e-14)
+                        p.hullMoved=boatsDirty=true;
+                    p.yaw=p.pitch=0.;
+                    return true;
+                }
                 Vec before = p.body.foot;
                 std::vector<Body*> neighbors;
                 if (world.planet.avatars && !m.flying && (m.forward || m.strafe))
                     for (auto& peer : players)
-                        if (&peer != &p && peer.ready && !peer.flying && !peer.sync &&
+                        if (&peer != &p && peer.ready && !peer.flying && !peer.sync && !peer.boatId &&
                             (peer.body.foot-before).length2()<5.) neighbors.push_back(&peer.body);
                 if (neighbors.empty()) {
                     move(p.body, m, world.planet, world.blocks);
@@ -1009,7 +1099,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.5.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.6.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1057,7 +1147,7 @@ public:
             if (now - seen > std::chrono::milliseconds(112) && world.planet.avatars) {
                 seen = now;
                 for (auto& p : players)
-                    if (p.seatId && !nearbySeat(p.body.foot,world.blocks,p.seatId).id) p.stand();
+                    if (p.seatId && !p.boatId && !nearbySeat(p.body.foot,world.blocks,p.seatId).id) p.stand();
                 for (auto& player : players)
                     if (player.ready) {
                         for (auto& other : players)
@@ -1072,7 +1162,8 @@ public:
                                     if (other.seatId) gear += " " + std::to_string(other.seatId);
                                 }
                                 player.net.sendLine("VISITOR", other.id, other.body.foot,
-                                                    other.body.axes.forward(other.yaw, other.pitch), other.stride,
+                                                    other.boatId ? other.body.axes.forward(0.) :
+                                                        other.body.axes.forward(other.yaw, other.pitch), other.stride,
                                                     other.label, gear);
                             }
                     }
@@ -1080,7 +1171,8 @@ public:
             if (now - saved > std::chrono::seconds(3)) {
                 for (auto& player : players)
                     if (player.ready)
-                        world.journal.remember(player.name, player.body);
+                        world.journal.remember(player.name, shorePosition(player));
+                saveBoats();
                 world.journal.flush();
                 saved = now;
             }
@@ -1094,7 +1186,7 @@ public:
                 // Clients predict active ticks. Take over gravity if input stops,
                 // including while a menu is open or another player removes a floor.
                 p.idle = moved ? 0. : std::min(12., p.idle + steps);
-                if (ok && p.ready && !p.sync && !moved && !p.flying && !p.body.swimming(world.planet) &&
+                if (ok && p.ready && !p.sync && !moved && !p.flying && !p.boatId && !p.body.swimming(world.planet) &&
                     (p.checkFloor || p.body.jumpBuffer || p.body.velocity.length2() > 0)) {
                     while (p.idle >= 7. && p.credit >= 1.) {
                         Vec before = p.body.foot;
@@ -1109,18 +1201,23 @@ public:
                             break;
                     }
                 }
+                if (p.hullMoved && now-p.lastHull>=std::chrono::milliseconds(65)) sendHull(p);
                 if (ok && (moved || p.pushed)) {
-                    p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity,
-                                   p.body.jumpGrace, p.body.jumpBuffer);
+                    if (p.boatId)
+                        p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,p.boatId);
+                    else
+                        p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity,
+                                       p.body.jumpGrace, p.body.jumpBuffer);
                     p.pushed = false;
                 }
                 if (ok) {
                     sendVisuals(p);
                     // A full join may carry 16,384 transformed objects, 65,536
-                    // removals and a catalogue of up to 96 icons.
+                    // removals and a catalogue of up to 128 icons.
                     ok = p.net.pump(8 * 1024 * 1024) && !(p.refused && p.net.out.empty());
                 }
                 if (!ok && p.ready) {
+                    leaveBoat(p);
                     world.journal.remember(p.name, p.body);
                     world.journal.flush();
                     presence(p,false);

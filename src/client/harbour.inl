@@ -143,5 +143,78 @@
     shot("harbour-gold",{-28,19,39},{1,9,-5},17.58);
     shot("quayside",{5,4.1,18},{-8,7,1},16.9);
     shot("harbour-wide",{30,36,61},{-2,6,-6},15.9);
+
+    // Verify work counts instead of machine-dependent frame time thresholds.
+    // Keep this path offline so it never changes a player's world.
+    std::ofstream report(folder/"harbour.txt",std::ios::app);
+    auto renderCity = [&] { renderer->draw(view,blocks,win.w,win.h,ui); };
+    auto start = renderer->streamStats();
+    renderer->changed(blocks);
+    renderCity();
+    if (renderer->streamStats().objects != start.objects)
+        throw std::runtime_error("Unchanged city was rebuilt");
+    blocks.front().paint ^= 1;
+    renderer->changed(blocks);
+    renderCity();
+    auto edit = renderer->streamStats();
+    if (edit.batches != start.batches+1 || edit.objects <= start.objects ||
+        edit.objects-start.objects > 128)
+        throw std::runtime_error("Single edit did not stay in one batch");
+    blocks.front().paint ^= 1;
+    renderer->changed(blocks);
+    renderCity();
+    const auto home = view.body.foot;
+    auto travel = [&](double metres) {
+        view.body.foot = home + site.x*metres;
+        auto before = renderer->streamStats();
+        auto last = before;
+        size_t peak = 0;
+        double deadline = now()+12.;
+        glFinish();
+        while (last.landscapes == before.landscapes) {
+            renderer->draw(view,blocks,win.w,win.h,ui);
+            glFinish();
+            auto current = renderer->streamStats();
+            peak = std::max(peak,current.objects-last.objects);
+            last = current;
+            if (now()>deadline || glGetError()!=GL_NO_ERROR)
+                throw std::runtime_error("City streaming failed");
+        }
+        report << metres << " m, objects rebuilt " << last.objects-before.objects
+               << ", peak per frame " << peak << '\n';
+        if (peak >= blocks.size()/2)
+            throw std::runtime_error("City rebuilt in one frame");
+        return last.objects-before.objects;
+    };
+    if (travel(10.) >= 128)
+        throw std::runtime_error("Terrain update rebuilt buildings");
+    travel(900.);
+    if (travel(0.) != blocks.size())
+        throw std::runtime_error("Missing or redundant batches on return to town");
+    // Simulate low frame rate with the town behind the camera. An edit
+    // nearby still needs to appear, a distant one can wait for the turn.
+    const auto facing = view.yaw;
+    view.yaw += 3.141592653589793;
+    for (int i=0;i<6;++i) {
+        view.seconds += .04;
+        renderCity();
+    }
+    auto away = renderer->streamStats();
+    auto middle = blocks.size()/2;
+    blocks[middle].paint ^= 1;
+    put(1,{30,34,57},{1,1,1});
+    renderer->changed(blocks);
+    renderCity();
+    auto loaded = renderer->streamStats();
+    report << "Facing away, objects drawn " << away.drawn << ", deferred batches "
+           << loaded.deferred << '\n';
+    if (away.drawn || !loaded.deferred || loaded.objects != away.objects+1)
+        throw std::runtime_error("Near objects did not take priority under load");
+    view.yaw = facing;
+    renderCity();
+    auto back = renderer->streamStats();
+    if (back.deferred || !back.drawn || back.objects <= loaded.objects)
+        throw std::runtime_error("Turning toward the town did not refresh it");
+    report << "PASS: city streaming and edits\n";
     blocks.clear();
 }

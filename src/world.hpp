@@ -103,9 +103,9 @@ static_assert(sizeof(paints) / sizeof(*paints) == basicPaints + woodCount - 1);
 inline constexpr int tv = 6, litTable = 7;
 // Stable save IDs. The first six types use the original construction tools.
 // Slots 6 and 7 retain the original TV and table IDs across upgrades.
-inline constexpr int materialCount = 96;
+inline constexpr int materialCount = 128;
 struct Asset {
-    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage
+    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage, 19 architecture, 20 canoe, 21 decor, 22 tree, 23 parasol
     Vec half{.5, .5, .5};
     unsigned color = 0;
     size_t bytes = 0;
@@ -121,10 +121,12 @@ inline bool bridge(int slot) {
 }
 inline bool lumber(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==17; }
 inline bool foliage(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==18; }
-inline bool structural(int slot) { return bridge(slot) || lumber(slot); }
+inline bool architecture(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==19; }
+inline bool canoe(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==20; }
+inline bool structural(int slot) { return bridge(slot) || lumber(slot) || architecture(slot); }
 inline bool building(int slot) {
     return slot==0 || slot==1 || slot==2 || slot==5 ||
-           (slot>litTable && slot<materialCount && assets[slot].kind>=3 && !bench(slot) && !foliage(slot));
+           (slot>litTable && slot<materialCount && assets[slot].kind>=3 && assets[slot].kind<=19 && !bench(slot) && !foliage(slot) && !canoe(slot));
 }
 // The factors are continuous. Keep an upper bound for physics and vertex
 // precision, including when loading an untrusted server's object snapshot.
@@ -165,6 +167,19 @@ struct Block {
             return Vec{.5, .5, .5} * size;
         }
     }
+    // Crowns and fabric overhang the solid base. Selection still uses the full silhouette.
+    Vec collisionHalf() const {
+        Vec r=halfExtents();
+        if (finish/2>litTable) {
+            int kind=assets[finish/2].kind;
+            if (kind==22 || kind==23) {
+                double radius=(kind==22 ? 1.03 : .19)*size;
+                r.x=std::min(r.x,radius);
+                r.z=std::min(r.z,radius);
+            }
+        }
+        return r;
+    }
     double support(Vec n) const {
         Vec r = halfExtents();
         return r.x * fabs(dot(n, axes.x)) + r.y * fabs(dot(n, axes.y)) + r.z * fabs(dot(n, axes.z));
@@ -182,6 +197,15 @@ struct Block {
     bool overlaps(Vec feet, double width = .31) const;
 };
 using Blocks = std::vector<Block>;
+constexpr double canoeFreeboard = .12;
+inline Block* hull(Blocks& blocks, uint32_t id) {
+    for (auto& b : blocks)
+        if (b.id == id && canoe(b.finish/2)) return &b;
+    return nullptr;
+}
+bool afloat(const Planet&, const Block&, const Blocks&);
+void paddle(Body&, Block&, const Motion&, const Planet&, const Blocks&);
+void land(Body&, const Block&, const Planet&, const Blocks&);
 struct BenchSeat {
     uint32_t id=0;
     Vec offset,front,up;
