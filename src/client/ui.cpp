@@ -18,13 +18,17 @@ using std::min;
 using namespace Gdiplus;
 
 namespace skybox {
-// The two original illustrations stay intact. Each contains a wordmark with a
-// continuous white keyline. In the menu only, mask the area outside that line
-// so the live planet remains visible behind the lettering.
 struct Ui::Brand {
     std::array<std::unique_ptr<Bitmap>, materialCount> icons;
     int pictured = -1;
     std::unique_ptr<Bitmap> portrait;
+    std::unique_ptr<Bitmap> title;
+
+    Brand() {
+        auto logo = std::make_unique<Bitmap>((home() / "assets" / "skybox.png").c_str());
+        if (logo->GetLastStatus() == Ok && logo->GetWidth() && logo->GetHeight())
+            title = std::move(logo);
+    }
 
     // The equipment panel is a cached GDI+ overlay. Project the actual
     // traveler into it once per change of clothes, with fixed studio light.
@@ -84,54 +88,6 @@ struct Ui::Brand {
         portrait=std::move(image);
         return portrait.get();
     }
-    static std::unique_ptr<Bitmap> wordmark(const wchar_t* name, Rect crop) {
-        Bitmap source((home() / "assets" / name).c_str());
-        if (source.GetLastStatus() != Ok || int(source.GetWidth()) < crop.GetRight() ||
-            int(source.GetHeight()) < crop.GetBottom())
-            return {};
-        // Clone in source pixels. DrawImage's point overload rescales JPEGs
-        // tagged with a different DPI before the menu transform is applied.
-        std::unique_ptr<Bitmap> result(source.Clone(crop, PixelFormat32bppARGB));
-        if (!result || result->GetLastStatus() != Ok)
-            return {};
-        BitmapData data{};
-        Rect bounds(0, 0, crop.Width, crop.Height);
-        if (result->LockBits(&bounds, ImageLockModeRead | ImageLockModeWrite, PixelFormat32bppARGB,
-                             &data) != Ok)
-            return {};
-        // The white stars on the source illustration aren't part of the wordmark.
-        // First walk from the outside up to the white edge, then retain only
-        // the contiguous shape reached from the middle stroke of the S.
-        auto flood = [&](POINT seed, BYTE alpha) {
-            std::vector<POINT> pending{seed};
-            while (!pending.empty()) {
-                auto [x, y] = pending.back();
-                pending.pop_back();
-                if (x < 0 || y < 0 || x >= bounds.Width || y >= bounds.Height)
-                    continue;
-                auto p = static_cast<BYTE*>(data.Scan0) + y * data.Stride + 4 * x;
-                if (p[3] != 255 || (alpha == 0 && p[2] > 162 && p[1] > 177 && p[0] > 170))
-                    continue;
-                p[3] = alpha;
-                pending.push_back({x + 1, y});
-                pending.push_back({x - 1, y});
-                pending.push_back({x, y + 1});
-                pending.push_back({x, y - 1});
-            }
-        };
-        constexpr BYTE keep = 254;
-        flood({0, 0}, 0);
-        flood({bounds.Width / 10, bounds.Height * 2 / 5}, keep);
-        for (int y = 0; y < bounds.Height; ++y) {
-            auto row = static_cast<BYTE*>(data.Scan0) + y * data.Stride;
-            for (int x = 0; x < bounds.Width; ++x)
-                row[4 * x + 3] = row[4 * x + 3] == keep ? 255 : 0;
-        }
-        result->UnlockBits(&data);
-        return result;
-    }
-    std::unique_ptr<Bitmap> title = wordmark(L"skybox.jpg", {243, 144, 515, 160});
-    std::unique_ptr<Bitmap> compactLogo = wordmark(L"skybox-thumbnail.jpg", {13, 26, 197, 64});
 };
 namespace {
 constexpr DWORD ivory = 0xfff7f8f9, muted = 0xffc6cace, accent = 0xffffc283, dark = 0xff191b1e;
@@ -492,13 +448,15 @@ struct Paint : Layout {
         base.SetWrapMode(WrapModeTileFlipY);
         g.FillRectangle(&base, 0.f, 0.f, W, H);
         auto logo = brand.title.get();
-        float width = 328.f, center = Y - 106;
+        float center = Y - 106;
         if (logo) {
+            // The PNG has about 4% clear space at either side. Align its white edge with the form.
+            constexpr float width = 352.f;
             float height = width * logo->GetHeight() / logo->GetWidth();
             auto saved = g.Save();
             g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
             g.SetPixelOffsetMode(PixelOffsetModeHalf);
-            g.DrawImage(logo, RectF(L - 3, center - height * .5f, width, height));
+            g.DrawImage(logo, RectF(L - 14, center - height * .5f, width, height));
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");

@@ -42,7 +42,7 @@ install(FILES server/runtime/host.py server/runtime/objects.py DESTINATION engin
 install(DIRECTORY "${CMAKE_BINARY_DIR}/assets/" DESTINATION assets COMPONENT Example FILES_MATCHING PATTERN "*.skypack")
 install(FILES server/world.yaml server/admins.yaml DESTINATION . COMPONENT Example)
 install(DIRECTORY src/client/shaders DESTINATION engine)
-install(FILES src/client/assets/skybox.jpg src/client/assets/skybox-thumbnail.jpg src/client/assets/skybox.png DESTINATION engine/assets)
+install(FILES src/client/assets/skybox.png DESTINATION engine/assets)
 install(DIRECTORY src/client/audio DESTINATION engine)
 install(FILES LICENSE DESTINATION engine)
 install(DIRECTORY DESTINATION worlds)

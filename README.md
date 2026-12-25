@@ -408,7 +408,7 @@ The integration test exercises player movement, inventory, building, multiplayer
 - `src/client/` contains the Win32 window, raw mouse input, inventory, equipment, map, editing controls, XAudio2 playback, OpenGL loader, background terrain meshing and GLSL shaders. The renderer draws concentric terrain rings, shadow maps, a procedural sunset sky and contact shading.
 - `server/` contains default settings, the Python host, the three starter packs. `tests/` contains the unit and integration checks.
 
-The [Skybox wordmark](src/client/assets/skybox.png) ships in `engine/assets` for the offline guide.
+The connection screen and this guide share the [Skybox wordmark](src/client/assets/skybox.png). The Windows build includes it in `engine/assets`.
 
 The furniture exporter in `tools/furniture.py` runs offline in Blender. `tools/icons.ps1` rebuilds the Windows icon resources. Neither is required to run the game.
 

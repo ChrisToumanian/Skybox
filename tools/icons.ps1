@@ -10,6 +10,26 @@ function Add-Facet($canvas, $color, [int[]]$xy) {
     $canvas.FillPolygon($brush,[Drawing.Point[]]$points)
     $brush.Dispose()
 }
+function Add-SkyboxCube($g) {
+    # The upright O in skybox.png. Round the silhouette but keep the rim and
+    # center seam crisp, including at the smallest taskbar sizes.
+    $outline = [Drawing.Drawing2D.GraphicsPath]::new()
+    $outline.AddBezier(119,13,125,9,131,9,137,13)
+    $outline.AddBezier(220,62,226,66,229,71,229,78)
+    $outline.AddBezier(229,178,229,185,226,190,220,194)
+    $outline.AddBezier(137,243,131,247,125,247,119,243)
+    $outline.AddBezier(36,194,30,190,27,185,27,178)
+    $outline.AddBezier(27,78,27,71,30,66,36,62)
+    $outline.CloseFigure()
+    Add-Facet $g '012F4A' @(128,10,229,70,229,186,128,246,27,186,27,70)
+    Add-Facet $g '004963' @(128,128,229,70,229,186,128,246)
+    Add-Facet $g '00C7B9' @(128,10,229,70,128,130,27,70)
+    Add-Facet $g '012D48' @(128,38,184,71,128,104,72,71)
+    $border = [Drawing.Pen]::new([Drawing.Color]::White,16)
+    $g.DrawPath($border,$outline)
+    $border.Dispose()
+    $outline.Dispose()
+}
 function New-SkyboxIcon([string]$kind) {
     $sizes = @(16,20,24,32,40,48,64,96,128,256)
     $stream = [IO.File]::Create("$PSScriptRoot/../src/$kind/$kind.ico")
@@ -24,14 +44,9 @@ function New-SkyboxIcon([string]$kind) {
         $g = [Drawing.Graphics]::FromImage($canvas)
         $g.SmoothingMode = 'AntiAlias'
         $g.ScaleTransform(2,2)
-        # The tilted, open turquoise cube is the O in the Skybox wordmark.
-        Add-Facet $g 'FFFFFF' @(4,51,158,4,253,95,217,213,89,252,1,155)
-        Add-Facet $g '082E42' @(24,63,152,24,232,101,202,198,94,231,18,148)
-        Add-Facet $g '094660' @(24,63,112,147,94,231,18,148)
-        Add-Facet $g '08C5C0' @(24,63,152,24,232,101,112,147)
-        Add-Facet $g '042E40' @(67,71,144,47,193,94,120,121)
-        Add-Facet $g '00667A' @(67,71,144,47,139,62,81,81)
+        Add-SkyboxCube $g
         if($kind -eq 'server') {
+            $g.TranslateTransform(0,6)
             $edge = [Drawing.SolidBrush]::new((Get-Swatch '082E42'))
             $panel = [Drawing.SolidBrush]::new((Get-Swatch '124860'))
             $led = [Drawing.SolidBrush]::new((Get-Swatch '35FFE1'))
