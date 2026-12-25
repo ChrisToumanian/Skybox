@@ -874,6 +874,7 @@ public:
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     using namespace skybox;
+    if (std::wstring(args) == L"--console") return Console::viewer();
     bool headless = std::wstring(args) == L"--headless";
     try {
         Console console(headless);

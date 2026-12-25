@@ -21,6 +21,9 @@ u.FindWindowExW.restype = w.HWND
 u.GetWindowThreadProcessId.argtypes = w.HWND, c.POINTER(w.DWORD)
 kernel = c.windll.kernel32
 kernel.CreateFileW.restype = w.HANDLE
+kernel.GetConsoleWindow.restype = w.HWND
+u.GetPropW.argtypes = w.HWND, w.LPCWSTR
+u.GetPropW.restype = w.HANDLE
 
 
 class Key(c.Structure):
@@ -30,7 +33,17 @@ class Key(c.Structure):
 
 def command(pid, text):
     kernel.FreeConsole()
-    if not kernel.AttachConsole(pid): raise c.WinError()
+    for _ in range(60):
+        if kernel.AttachConsole(pid):
+            break
+        time.sleep(.025)
+    else:
+        raise c.WinError()
+    if text == "close-window":
+        hwnd = kernel.GetConsoleWindow()
+        kernel.FreeConsole()
+        assert hwnd and u.PostMessageW(w.HWND(hwnd), 0x10, 0, 0)
+        return
     try:
         handle = kernel.CreateFileW("CONIN$", 0xc0000000, 3, None, 3, 0, None)
         keys = [Key(1, 1, 1, ord(ch.upper()), 0, ch, 0) for ch in text+"\r"]
@@ -63,7 +76,9 @@ def check(folder):
         return "".join(path.read_text(encoding="utf8") for path in (folder/"world/logs").glob("*.log"))
 
     def issue(text):
-        subprocess.run([sys.executable, __file__, "--write", str(process.pid), text], check=True,
+        viewer = wait(lambda: u.GetPropW(h,"SkyboxViewer"))
+        assert viewer != process.pid
+        subprocess.run([sys.executable, __file__, "--write", str(viewer), text], check=True,
                        creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.PIPE, stderr=sys.stderr)
 
     def wait(fn):
@@ -85,8 +100,15 @@ def check(folder):
         wait(lambda: "players" in lines())
         with contextlib.closing(Client(port, "Scout")) as player:
             assert player.welcome[2] == "732"
+            old = u.GetPropW(h,"SkyboxViewer")
+            issue("close-window")
+            wait(lambda: not u.GetPropW(h,"SkyboxViewer"))
+            assert process.poll() is None
             player.send("CHAT Hello world")
             player.read("CHAT")
+            wait(lambda: "<Scout> Hello world" in lines())
+            u.PostMessageW(w.HWND(h), 0x8001, 1, 0x202)
+            assert wait(lambda: u.GetPropW(h,"SkyboxViewer")) != old
             issue("status")
             wait(lambda: "Seed 732" in lines() and "Online: Scout" in lines())
             config.write_text(config.read_text().replace("732", "733"))
@@ -100,7 +122,7 @@ def check(folder):
         assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", line) for line in lines().splitlines())
         issue("quit")
         assert process.wait(8) == 0
-        print("PASS: console, timestamps, join, chat, leave, tray callback, hide, help, status, restart, config reload, reconnect and clean quit")
+        print("PASS: window close with player connected, tray reopen, timestamps, join, chat, leave, tray callback, hide, help, status, restart, config reload, reconnect and clean quit")
     finally:
         if process.poll() is None:
             process.terminate()

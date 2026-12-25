@@ -168,7 +168,7 @@ The default server listens on all IPv4 interfaces. For local-only play, set `bin
 
 ### Server console
 
-The server opens a Windows command window. Its tray icon brings the console back. Type `help` for commands, `status` or `players` for the world and player list, and `hide` to minimize the window. Use `restart` to save, reload the server and let clients reconnect. Use `quit` to save and shut down. For unattended operation use `SkyboxServer.exe --headless`.
+The server opens a Windows command window. Closing that window leaves the server running in the system tray. Click the tray icon to open it again with recent log messages. The window runs in a second instance of the same executable. Only the host process runs the world. Type `help` for commands, `status` or `players` for the world and player list, and `hide` to minimize the window. Use `restart` to save, reload the server and let clients reconnect. Use `quit` to save and shut down. For unattended operation use `SkyboxServer.exe --headless`.
 
 The server records timestamps in local time for joins, departures, world chat, environment changes, asset loads and restarts. It appends to `world/logs/YYYY-MM-DD.log`. Keep the logs private.
 

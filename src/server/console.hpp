@@ -8,6 +8,7 @@ class Console {
     struct Window;
     std::unique_ptr<Window> window;
 public:
+    static int viewer();
     explicit Console(bool headless);
     ~Console();
     void log(const std::string& message);
