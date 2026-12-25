@@ -344,9 +344,10 @@ std::string Console::input() { return window->read(); }
 std::string Console::command() {
     auto cmd = input();
     CharLowerBuffA(cmd.data(),DWORD(cmd.size()));
-    if (cmd.empty() || cmd=="status" || cmd=="players" || cmd=="restart" || cmd=="quit")
+    if (cmd.empty() || cmd=="status" || cmd=="players" || cmd=="clock pause" || cmd=="clock resume" ||
+        cmd=="restart" || cmd=="quit")
         return cmd;
-    if (cmd=="help") log("status    players    restart    quit    hide    help");
+    if (cmd=="help") log("status    players    clock pause    clock resume    restart    quit    hide    help");
     else if (cmd=="hide") window->send("!hide");
     else log("Unknown command. Type help for commands.");
     return {};

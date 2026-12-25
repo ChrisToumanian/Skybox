@@ -16,9 +16,9 @@
   <a href="#build-and-test">Build from source</a>
 </p>
 
-In **Skybox**, every server hosts a single spherical planet. Pick a seed and a radius, then meet friends on the coast, swim out to an island or build a lookout above the sandstone ridges. The server saves your structures, landmarks and last position. The default planet measures **175.7 miles (282.7 km)** around the equator.
+In **Skybox**, every server hosts a single spherical planet. Pick a seed and a radius, then meet friends on the coast, swim out to an island or build a lookout above the sandstone ridges. The server saves your structures and last position. The default planet measures **175.7 miles (282.7 km)** around the equator.
 
-| Cove · <kbd>M</kbd> then <kbd>1</kbd> | Badlands · <kbd>M</kbd> then <kbd>2</kbd> | Meadow · <kbd>M</kbd> then <kbd>3</kbd> |
+| Cove | Badlands | Meadow |
 | :---: | :---: | :---: |
 | ![The starter pier in the turquoise waters of Cove](src/client/assets/guide/cove.jpg) | ![Morning light on layered sandstone in Badlands](src/client/assets/guide/badlands.jpg) | ![Golden trees on a hillside overlooking the sea in Meadow](src/client/assets/guide/meadow.jpg) |
 
@@ -28,8 +28,8 @@ Extract the portable ZIP into a writable folder. If you cloned the repository, [
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
-3. **Find the pier.** Press **M** then **1** for Cove. Walk with **WASD**, look with the mouse and hold **Shift** to sprint. Swim off the pier, hold **Ctrl** to dive and **Space** to surface.
-4. **Build something.** Press **E**, pick Wood Plank and click to place it. Press **B** to put the tools away. **Tab** opens the planet map.
+3. **Explore.** Walk with **WASD**, hold **Shift** to sprint and drag with the right mouse button to steer. In deep water, hold **Ctrl** to dive and **Space** to surface.
+4. **Build something.** Press **E**, pick Wood Plank and click in the world to place it. **E** closes the inventory, **Tab** toggles building and **M** opens the map.
 
 Press **Esc** for the menu. Closing the client leaves the server running. Use **quit** in the server console to save positions and stop hosting.
 
@@ -44,7 +44,11 @@ Press **Esc** for the menu. Closing the client leaves the server running. Use **
 
 ![A third-person view of two other players in Meadow](src/client/assets/guide/third-person.jpg)
 
-Scroll back to follow your character from up to 24 metres away. The camera pulls forward at walls and hills. Scroll forward to return to first person. Your character faces where you look and takes steps as you move. Building temporarily uses first person for accurate placement.
+You start in third person with a free pointer. Hold the left mouse button and drag to orbit your character. Right-drag to turn and steer. The wheel moves the camera up to 24 metres back. Walls and hills pull the camera closer.
+
+Zoom all the way in for first-person mouse-look. This puts building tools away. **E** frees the pointer for inventory. Choosing a building item or pressing **Tab** returns you to third person.
+
+Walking into another player nudges them slightly. Keep moving to slide around them. A short grace period lets you jump as you step down uneven terrain. Tap **Space** once per jump.
 
 Press **Enter** to open chat, type a message and press **Enter** again to send it to everyone. Use the wheel over the chat window to read up to 200 messages. **Esc** closes the draft. Joining and leaving produce short notices such as “Chris joined”. The server logs public messages, limited to 180 UTF-16 units.
 
@@ -60,7 +64,7 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 
 **On one PC**, open `Skybox.exe` twice. The first window uses `engine/profile.txt` and the second uses `engine/profile-2.txt`. Later windows take the next available profile. Each remembers its own username, bindings and equipment. To change names in the world, open **Esc → Settings** and choose **Save and rejoin**.
 
-**On different PCs**, connect to the same host and port. Press **M** then **3** for Meadow and take a few steps apart to see each other. **V** hides nearby travelers. To hide only their names, turn off **Show player names** in Settings.
+**On different PCs**, connect to the same host and port. Use **M** to find the shared spawn point once an admin sets one. **V** hides nearby travelers. To hide only their names, turn off **Show player names** in Settings.
 
 Each online player needs a distinct name. `Chris` and `chris` count as the same name while connected. Once a player leaves, the name becomes available. Use the same spelling to return to a saved position. Names accept 1–16 ASCII letters, digits, underscores or hyphens. Leave your name blank for a temporary guest session with a unique label.
 
@@ -113,23 +117,21 @@ After the first build, run the packer from the repository.
 
 | Input | Action |
 | --- | --- |
-| WASD, mouse, Shift | Walk, look, sprint |
+| WASD / Shift | Walk / sprint |
+| Left drag / right drag | Orbit in third-person play / turn and steer |
 | Space / Ctrl | Jump on land. Swim up / dive. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
-| M then 1–6 | Visit Cove, Badlands, Meadow, Pines, Islands or Summit |
-| M then F3 | Type a name and press Enter to save a shared landmark. Up and Down select saved places in the travel menu. Enter visits the selection. |
 | V | Show or hide nearby players and their names |
 | Wheel in play | Zoom between first person and third person |
 | Enter in play | Open world chat or send the current message |
 | / | Start a client command |
-| Tab | Open or close the world map |
-| E / B | Open or close Inventory / toggle build controls |
+| M | Open or close Map |
+| E / Tab | Open or close Inventory / toggle build controls |
 | P | Open the Player tab or close it |
 | F | Use the equipped flashlight |
-| 1–4 while building | Select, Move, Rotate, Paint |
-| 5 while building | Return to placing the attached item |
+| 1 while building | Place the selected item |
+| 2–5 while building | Select, Move, Rotate, Paint |
 | Left click in Building | Place the selected item or pick an existing object with a control |
-| Hold Shift in Building | Release mouse-look and use the pointer |
-| Wheel in Building | Cycle tools. In Inventory, the wheel scrolls the grid. |
+| Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
 | Right click in Building | Remove the targeted object |
 | R in Building | Toggle glow, change a finish or cycle wood colors |
 | Enter / Esc while editing | Save and end selection |
@@ -139,7 +141,7 @@ After the first build, run the packer from the repository.
 | F11 | Toggle borderless fullscreen |
 | Esc | Open or close the menu |
 
-A faint white grid fades in within a few cells of the aim point. It fades away when you turn toward the sky, aim out of reach or leave build mode. The outlined cube shows the next placement. Player overlap, occupied cells and obstructions can prevent placement.
+A faint white grid fades in within a few cells of the aim point. It fades away when you turn toward the sky, aim out of reach or leave build mode. A translucent model shows your next placement. A red tint marks a blocked spot. Player overlap, occupied cells and obstructions can prevent placement.
 
 ## Building and equipment
 
@@ -147,19 +149,23 @@ A faint white grid fades in within a few cells of the aim point. It fades away w
 | --- | --- |
 | ![Six-column inventory](src/client/assets/guide/workshop.jpg) | ![Player clothing, hand slots and accessory](src/client/assets/guide/player.jpg) |
 
-Press **E** for a centered inventory. The left icons open Building, Equipment and Clothing. Choose **Player** or press **P** to put your gear slots beside the grid. Click a building item to close the picker and attach it to the separate slot on the right of the build controls. Aim and click to place it.
+Press **E** to open the compact panel on the left. The category icons open Building, Equipment and Clothing. The **Player** tab puts gear slots below the grid for drag and drop. Admins also have an **Environment** tab. Selecting a building item keeps the panel open and attaches the item to the first slot on the left of the build bar. Close the panel with **E** whenever you want more space.
 
-- **Building** has concrete, travertine, Wood Plank, white glazed tile, a pier light, a ceramic pot, a CRT TV and a lit table. The grid fits six items across and three rows at a time. Scroll over it to see additional items. Pick an item to aim with the mouse and click to place it. Hold **Shift** for the pointer. Blocks snap to a local grid. The four props follow the point you aim at and sit slightly below the soil.
-- For **Wood Plank**, click a labeled finish while holding **Shift** or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
+- **Building** has concrete, travertine, Wood Plank, white glazed tile, a pier light, a ceramic pot, a CRT TV and a lit table. The grid fits six items across and three rows at a time. Scroll over it to see additional items. Pick an item to aim with the mouse and click to place it. Blocks snap to a local grid. The four props follow the point you aim at and sit slightly below the soil.
+- For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. Press **R** on the TV or table to switch its glow on or off. The table uses a single smooth orange shell with diffused internal lighting. The silent 25 fps screen keeps looping with glow off. Each client plays the same 126 frames against server time. The renderer limits local illumination to eight nearby sources shared with pier lights.
 - **Equipment** holds your flashlight. It starts in the accessory slot under the character. **F** switches it on or off. Drag it to Inventory to stow it and back to the accessory slot to use it again.
 - **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
 
 Drag a building item to Main hand or Off hand to save a shortcut. Click an occupied hand while Inventory is open to select that item. Drag between hands to swap them. Drag back to Inventory or right-click a slot to clear it. Loadouts and bindings are saved in the local client profile.
 
-The bottom bar contains **Select**, **Move**, **Rotate** and **Paint**. Choose Select and click an existing object to see all its handles. Drag an arrow to move along its axis, the center to move in the view plane or the ring to turn around the object's upright axis. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Changing tools with the wheel or the number keys saves your edits. **Esc** saves and ends the selection. **E** saves and opens Inventory. **B** saves and leaves build mode. If the last position is blocked, the last valid one is used. Normal play and the Player window alone have no object interaction.
+| Placement preview | Move and rotate |
+| --- | --- |
+| ![Concrete placement with the inventory open](src/client/assets/guide/placing.jpg) | ![Moving and rotating a concrete block](src/client/assets/guide/editor-drag.jpg) |
 
-**Tab** opens a map centered on you. Drag to pan and scroll to zoom from a local view to the whole globe. Use **My location** to recenter. The map shows daylight, night and the moving twilight boundary. Toggle **Weather radar** for clouds, light rain, rain and thunderstorms.
+The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate** and **5 Paint**. Choose Select and click an existing object to see all its handles. Drag an arrow to move along its axis, the center to move in the view plane or the ring to turn around the object's upright axis. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles Inventory and **Tab** closes the tools. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
+
+**M** opens Map centered on you. Drag to pan and use the wheel to zoom. The house marks the shared spawn. On worlds with random spawns, it marks your entry point for this session until an admin sets a spawn. The map shows daylight, night and the moving twilight boundary. Toggle the cloud in the lower right to see cloud cover, rain and thunderstorms.
 
 | Day and night | Weather radar |
 | --- | --- |
@@ -179,11 +185,11 @@ The sun follows one planet-wide orbit. Local solar time depends on longitude. St
 | --- | --- |
 | ![A branching strike reaching the hills](src/client/assets/guide/storm.jpg) | ![The night sky through the palms](src/client/assets/guide/night-stars.jpg) |
 
-In **Cove** (M then 1), look across the water to see the cloud banks catch the light. Turn uphill to see wind ripples and clusters of small stones in the sand. The client generates two small, repeating textures at startup. Cloud shading follows the sun, and the ground detail softens with distance. These effects leave the terrain shape, building grid and saved world unchanged.
+In **Cove**, look across the water to see the cloud banks catch the light. Turn uphill to see wind ripples and clusters of small stones in the sand. The client generates two small, repeating textures at startup. Cloud shading follows the sun, and the ground detail softens with distance. These effects leave the terrain shape, building grid and saved world unchanged.
 
 ## Groves and coastal details
 
-Visit **Meadow** (M then 3) and turn inland for gold and copper oaks, red wildflowers and tall grasses. **Pines** (M then 4) mixes white-barked aspens with evergreens. **Islands** (M then 5) has low green canopies, palms and ferns. **Cove** (M then 1) shows the new brass and enamel lamps and patterned ceramics on the starter pier. Turn back toward the dry hills to see branching Joshua trees with pale flower spikes.
+Visit **Meadow** and turn inland for gold and copper oaks, red wildflowers and tall grasses. **Pines** mixes white-barked aspens with evergreens. **Islands** has low green canopies, palms and ferns. **Cove** shows the new brass and enamel lamps and patterned ceramics on the starter pier. Turn back toward the dry hills to see branching Joshua trees with pale flower spikes.
 
 Tree shapes and leaf colors follow the world seed and climate. The client generates the foliage texture at startup, models curved branches and individual sprays up close, and simplifies distant crowns. Plant colors are fixed for each location. Plants are decorative. Boulders support your weight. The new scenery can appear beside or through existing builds.
 
@@ -195,7 +201,7 @@ The default server listens on all IPv4 interfaces. For local-only play, set `bin
 
 ### Server console
 
-The server opens a Windows command window. Closing that window leaves the server running in the system tray. Left-click the tray icon to open it again. Right-click for **Open console**, **Restart** or **Quit**. The window runs in a second instance of the same executable. Only the host process runs the world. Type `help` for commands, `status` or `players` for the world and player list, and `hide` to minimize the window. Use `restart` to save, reload the server and let clients reconnect. Use `quit` to save and shut down. For unattended operation use `SkyboxServer.exe --headless`. A blank name defaults to Skybox in headless mode.
+The server opens a Windows command window. Closing that window leaves the server running in the system tray. Left-click the tray icon to open it again. Right-click for **Open console**, **Restart** or **Quit**. The window runs in a second instance of the same executable. Only the host process runs the world. Type `help` for commands, `status` or `players` for the world and player list, and `hide` to minimize the window. Use `clock pause` or `clock resume` to control the sun from the host console. Use `restart` to save, reload the server and let clients reconnect. Use `quit` to save and shut down. For unattended operation use `SkyboxServer.exe --headless`. A blank name defaults to Skybox in headless mode.
 
 The server records timestamps in local time for joins, departures, world chat, environment changes, asset loads and restarts. It appends to `engine/logs/YYYY-MM-DD.log`. Keep the logs private.
 
@@ -209,17 +215,17 @@ admins:
   - PlayerTwo
 ```
 
-Names are case-sensitive. The server checks for changes every second. Admins see **Fly** enabled in **Settings → Key bindings**. Press **Y** to toggle flight. Use **WASD** to fly, **Space** to rise and **Shift** to descend. Admins can always fly and teleport. To teleport, press **Tab**, click a destination, then click **Teleport** next to the pointer. Dragging still pans. The server chooses a landing above the ground or at the sea surface.
+Names are case-sensitive. The server checks for changes every second. Admins see **Fly** enabled in **Settings → Key bindings**. Press **Y** to toggle flight. Use **WASD** to fly, **Space** to rise and **Shift** to descend. Admins can always fly and teleport. To teleport, press **M**, click a destination, then click **Teleport** next to the pointer. Dragging still pans. The server chooses a landing above the ground or at the sea surface.
 
-Open **E → Environment**, immediately to the right of **Player**. **Set Spawn** saves your position for new arrivals on this planet. Returning players keep their saved positions. If the spawn is blocked, the server chooses an open site.
+Open **E → Environment**, immediately to the right of **Player**. **Set Spawn** saves your position for new arrivals on this planet and moves the house marker for everyone. Returning players keep their saved positions. If the spawn is blocked, the server chooses an open site.
 
-Choose local time, freeze or resume the clock and click **Apply environment**. Changing time moves the shared sun to that hour at your position. A weather change affects a region around you, up to 1.8 km in radius. Weather can be changed independently of the clock. These settings last until restart. Edit `world.yaml` for permanent defaults.
+Drag the time slider, choose a preset or select local weather. Changes take effect immediately. Setting time moves the shared sun to that hour at your position. Rain and Storm create a local cloud bank up to 1.8 km in radius. It drifts, weakens and disperses over five minutes of real time, returning the area to its underlying weather. These settings last until restart. Edit `world.yaml` for permanent defaults.
 
-To change planets, enter a different seed or use **Random**. Choose **Regenerate**, optionally edit the world name, and confirm **Switch planet**. Renaming moves the server folder including the earlier seeds. An existing destination folder is never overwritten. The server saves everyone’s position and loads the selected planet for all connected players. It writes the seed to `world.yaml`. Entering an earlier seed restores that planet’s buildings, landmarks and positions.
+To change planets, enter a different seed or use **Random**. Choose **Regenerate**, optionally edit the world name, and confirm **Switch planet**. Renaming moves the server folder including the earlier seeds. An existing destination folder is never overwritten. The server saves everyone’s position and loads the selected planet for all connected players. It writes the seed to `world.yaml`. Entering an earlier seed restores that planet’s buildings, spawn and positions.
 
-| World controls | Map teleport |
-| --- | --- |
-| ![World controls for time, weather and seed](src/client/assets/guide/admin-world.jpg) | ![Teleport beside the selected location](src/client/assets/guide/map-teleport.jpg) |
+| Environment | Spawn | Map teleport |
+| --- | --- | --- |
+| ![World controls for time, weather and seed](src/client/assets/guide/admin-world.jpg) | ![A house marks the shared spawn](src/client/assets/guide/map-spawn.jpg) | ![Teleport beside the selected location](src/client/assets/guide/map-teleport.jpg) |
 
 ### World settings
 
@@ -243,7 +249,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Let all players teleport using the world map |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Named positions and up to 32 shared landmarks go to `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 5. Update both executables together. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 5. Update both executables together. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 

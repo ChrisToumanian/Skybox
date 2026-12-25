@@ -166,17 +166,14 @@ vec3 concrete(float dist){
     vec3 base=mix(vec3(.805,.79,.735),vec3(.50,.503,.51),mat.y);
     return base+(.119*mottling+.12*(speckle-.5)-pore*.29)*(1.-smoothstep(3.,12.,dist));
 }
-void main(){
+void shadeScene(){
     vec3 v=pos-eye;
     float d=length(v);
     vec3 ray=v/max(.0001,d);
     vec3 n=normalize(norm);
     vec3 face=normalize(cross(dFdx(pos),dFdy(pos)));
     if(dot(face,n)<0.)face=-face;
-    if(propAlpha>0.){
-        color=vec4(mix(vec3(fract(mat.x),mat.yz),vec3(1.,.94,.81),.63),propAlpha);
-        return;
-    }
+
     if(mat.x>3.5&&mat.x<4.5){
         vec2 border=(1.-abs(uv.xy))/max(fwidth(uv.xy),vec2(.0001));
         float edge=1.-smoothstep(.28,1.7,min(border.x,border.y));
@@ -526,4 +523,13 @@ void main(){
         rgb=mix(rgb,vec3(1.),thin*fade*gridAlpha*.64);
     }
     color=vec4(rgb,1.);
+}
+void main(){
+    shadeScene();
+    if(propAlpha!=0.){
+        float edge=pow(1.-abs(dot(normalize(norm),normalize(pos-eye))),3.);
+        vec3 tint=propAlpha<0. ? vec3(1.,.24,.12) : vec3(.68,.98,.96);
+        color.rgb=mix(color.rgb,tint,(propAlpha<0. ? .47 : .11)+.29*edge);
+        color.a=abs(propAlpha);
+    }
 }

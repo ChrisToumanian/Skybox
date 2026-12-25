@@ -22,6 +22,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.spawn_capable = self.world[-1] == "SPAWN"
+        if self.spawn_capable:
+            self.world.pop()
         self.blocks = []
         self.triangles = 0
         self.places = []

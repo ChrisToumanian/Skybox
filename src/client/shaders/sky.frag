@@ -4,14 +4,16 @@ uniform vec3 rightDir,upDir,front,sun;
 uniform float scale,aspect;
 uniform sampler2D grain,cloudMap;
 out vec4 color;
-uniform float phase,coverage;
+uniform float phase,coverage,baseRain;
+uniform vec3 rainBanks[10];
+uniform int bankCount;
 uniform vec3 climate,weather;
 
 // The red channel describes the height of each bank. Erode its sides
 // with the drifting smaller lobes in green, leaving a mostly level base.
-float bank(vec2 p, float lod){
+float bank(vec2 p, float lod, float shower){
     vec2 cells=textureLod(cloudMap,p,lod).rg;
-    return (cells.r-.482+.13*weather.x+.13*(coverage-.42))*2.72+(cells.g-.5)*.195;
+    return (cells.r-.482+.13*baseRain+.245*shower+.13*(coverage-.42))*2.72+(cells.g-.5)*.195;
 }
 
 vec4 cumulus(vec3 ray,float y,float facing,vec3 air){
@@ -24,6 +26,12 @@ vec4 cumulus(vec3 ray,float y,float facing,vec3 air){
     vec2 rolling=textureLod(cloudMap,base*1.48-wind*.62,0.).rg-.5;
     vec2 fray=textureLod(cloudMap,base*4.35+rolling*.038-wind*2.83,0.).rg-.5;
     base+=.018*rolling+.0068*fray;
+    float shower=0.;
+    for(int i=0;i<bankCount;i++){
+        vec3 cell=rainBanks[i];
+        vec2 offset=slope*.32-cell.xy+rolling*.28+fray*.12;
+        shower=max(shower,cell.z*(1.-smoothstep(.32,.98,length(offset))));
+    }
     float relief=dot(rolling,vec2(.106,.32))+dot(fray,vec2(.09,.138));
     // Filter over the projected step length so the layer stays smooth
     // even when looking almost parallel to its base.
@@ -39,18 +47,19 @@ vec4 cumulus(vec3 ray,float y,float facing,vec3 air){
     for(int i=0;i<16;++i){
         float z=(float(i)+.5+.39*jitter)/16.;
         vec2 p=base+slope*(.042*z);
-        float top=bank(p,lod)+relief;
+        float top=bank(p,lod,shower)+relief;
         float extent=top-max(z,.29-z*1.53);
         float density=smoothstep(-.156,.185,extent);
         if(density<=0.)continue;
 
         // Estimate the depth of cloud between this sample and the sun.
-        float blocker=bank(p+sun.xz*.024,lod+.21)+relief*.45;
+        float blocker=bank(p+sun.xz*.024,lod+.21,shower)+relief*.45;
         float shadow=blocker-z-.406*sun.y;
         float direct=1.-smoothstep(-.14,.63,shadow);
         float exposed=smoothstep(.03,.86,z);
         float lit=.105+.58*exposed+.438*direct+.21*relief;
         vec3 source=mix(shade,light,clamp(lit,0.,1.));
+        source=mix(source,vec3(.16,.207,.288),shower*(.8-.37*exposed));
         float alpha=density*(.39-.053*y);
         scattered+=(1.-cover)*alpha*source;
         cover+=(1.-cover)*alpha;
@@ -87,6 +96,27 @@ vec3 galaxy(vec3 dir){
                      +stars(dir*257.,.939,.21)*.38
                      +stars(dir*374.,.93-band*.19,.21)*(.19+.31*band);
 }
+// Coordinates anchored to the lunar disc, so the markings follow the
+// moon through the sky and never crawl as the camera turns.
+vec3 lunarSurface(vec3 ray){
+    vec3 east=normalize(cross(celestialY,sun));
+    vec3 north=cross(east,-sun);
+    vec2 p=vec2(dot(ray,east),dot(ray,north))/.0192;
+    float z=sqrt(max(0.,1.-dot(p,p)));
+    vec2 q=p*(1.12-.20*z);
+    vec2 rock=textureLod(cloudMap,q*.227+vec2(.14,.39),1.).rg;
+    float seas=smoothstep(.41,.64,rock.r+.23*(rock.g-.5));
+    float dust=textureLod(grain,(q*12.+83.)/256.,0.).r;
+    float stone=.97-.29*seas+.082*(dust-.5);
+    for(int i=0;i<11;i++){
+        vec3 seed=fract(vec3(7.13,17.71,3.59)*(float(i)+1.)*vec3(.363,.273,.732));
+        vec2 center=1.68*(seed.xy-.5);
+        float d=length(q-center)-(.045+.13*seed.z);
+        stone-=.16*(1.-smoothstep(-.062,.02,d));
+        stone+=.085*(1.-smoothstep(.0,.062,abs(d)));
+    }
+    return vec3(.913,.936,.966)*stone*(.71+.29*z-.067*p.x);
+}
 void main(){
     vec2 xy=(uv*2.-1.)*vec2(aspect,1.)*scale;
     vec3 ray=normalize(front+rightDir*xy.x+upDir*xy.y);
@@ -111,15 +141,17 @@ void main(){
     vec4 cloud=cumulus(ray,y,warmth,sky);
     sky=sky*(1.-cloud.a)+cloud.rgb;
     float visible=1.-cloud.a*.91;
-    sky+=visible*(vec3(.238,.20,.143)*exp(-angle*9.)+.58*exp(-angle*32.));
-    sky=mix(sky,vec3(1.,1.,.965),visible*(1.-smoothstep(.013,.018,angle)));
+    sky+=visible*(vec3(.238,.20,.143)*exp(-angle*9.)+.52*exp(-angle*38.));
+    sky=mix(sky,vec3(1.,1.,.965),visible*(1.-smoothstep(.0105,.0145,angle)));
     vec3 night=mix(vec3(.108,.164,.27),vec3(.015,.026,.086),smoothstep(0.,.55,y));
     if(climate.x<1. && y>0.){
         vec3 dir=vec3(dot(ray,celestialX),dot(ray,celestialY),dot(ray,celestialZ));
         night+=galaxy(dir)*smoothstep(.0,.22,y);
     }
     float moon=length(ray+sun);
-    night+=vec3(.73,.855,1.)*(.19*exp(-moon*9.)+1.-smoothstep(.023,.025,moon));
+    night+=vec3(.73,.855,1.)*.15*exp(-moon*11.);
+    if(moon<.0202 && climate.x<1.)
+        night=mix(night,lunarSurface(ray),1.-smoothstep(.0182,.0202,moon));
     sky=mix(mix(night,vec3(.066,.094,.167),cloud.a*.92),sky,climate.x);
     sky+=.005*(texture(grain,gl_FragCoord.xy/256.).r-.5);
     color=vec4(sky,1.);

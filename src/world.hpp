@@ -70,6 +70,8 @@ struct Body {
     Frame axes;
     Vec foot;
     Vec velocity{}; // Radial in air, full 3D while swimming. Zero when standing.
+    static constexpr int graceTicks = 6; // 100 ms after walking off support.
+    int jumpGrace = 0;
     bool swimming(const Planet& p) const { return p.ocean && foot.length() < p.radius - 1.12; }
     Vec eye() const { return foot + axes.y * 1.68; }
 };
@@ -166,6 +168,7 @@ Block transformed(Block source, Vec localOffset, double angle);
 bool canFit(const Block&, const Blocks&, const Planet&);
 double walkRadius(const Planet&, Vec up);
 void move(Body&, const Motion&, const Planet&, const Blocks&);
+void moveAmong(Body&, const Motion&, const Planet&, const Blocks&, const std::vector<Body*>& neighbors);
 Body spawn(const Planet&, uint32_t entropy, const Blocks&);
 Body destination(const Planet&, Region, uint32_t variant = 0);
 double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, double reach);

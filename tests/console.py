@@ -126,6 +126,12 @@ def check(folder):
         wait(lambda: "players" in lines())
         with contextlib.closing(Client(port, "Scout")) as player:
             assert player.welcome[2] == "732"
+            issue("clock pause")
+            paused = player.read("ENV")
+            assert float(paused[2]) == 0
+            issue("clock resume")
+            resumed = player.read("ENV")
+            assert float(resumed[2]) == float(player.world[3]) > 0
             old = u.GetPropW(h,"SkyboxViewer")
             issue("close-window")
             wait(lambda: not u.GetPropW(h,"SkyboxViewer"))

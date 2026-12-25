@@ -5,14 +5,14 @@
 #include "environment.hpp"
 namespace skybox {
 
-enum class Page { Welcome, Connecting, Play, Paused, Travel, Settings, Inventory, Map, Edit, Catalog, Player, World };
-using KeySet = std::array<int, 16>;
-inline constexpr KeySet defaultKeys = {'B', 'E', VK_TAB, 'F', VK_SPACE, 'R',        'M', 'V',
-                                       'W', 'S', 'A',    'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
-inline constexpr const char* actions[] = {"Building",    "Inventory", "World map",   "Accessory",
-                                          "Jump / Rise", "Finish",    "Travel",      "Show players",
-                                          "Forward",     "Back",      "Left",        "Right",
-                                          "Sprint",      "Dive",      "Player gear", "Fly"};
+enum class Page { Welcome, Connecting, Play, Paused, Settings, Build, Map, Edit };
+enum class Dock { Closed, Inventory, Player, Environment };
+using KeySet = std::array<int, 15>;
+inline constexpr KeySet defaultKeys = {'E', VK_TAB, 'F', VK_SPACE, 'R', 'M', 'V', 'W',
+                                       'S', 'A', 'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
+inline constexpr const char* actions[] = {"Inventory", "Building", "Accessory", "Jump / Rise",
+                                          "Finish", "Map", "Show players", "Forward",
+                                          "Back", "Left", "Right", "Sprint", "Dive", "Player gear", "Fly"};
 inline bool bindable(int code) {
     return (code >= 'A' && code <= 'Z') || code == VK_SPACE || code == VK_CONTROL || code == VK_SHIFT ||
            code == VK_TAB;
@@ -36,8 +36,8 @@ inline constexpr int presetMinutes[] = {390, 720, 1110, 1320};
 struct WorldControls {
     uint32_t seed = 0;
     int minute = 0, weather = 0;
-    bool weatherChanged = false;
-    bool paused = false, changed = false, sliding = false, typing = false, confirm = false, waiting = false;
+    bool weatherChanged = false, sent = false;
+    bool changed = false, sliding = false, typing = false, confirm = false, waiting = false;
     bool naming = false;
     std::string input, status, name;
     bool valid() const {
@@ -60,7 +60,14 @@ struct UiState {
     bool canFly = false, canTeleport = false, targetMap = false, mapDragged = false;
     int mapDownX = 0, mapDownY = 0;
     double targetX = 0, targetY = 0;
-    bool radar = false;
+    bool radar = false, spawnCapable = false, sharedSpawn = false;
+    double homeX = .5, homeY = .5;
+    void setHome(Vec point, bool shared) {
+        auto n = unit(point);
+        homeX = .5 + atan2(n.z, n.x)/(24.*solarRad);
+        homeY = acos(std::clamp(n.y,-1.,1.))/(12.*solarRad);
+        sharedSpawn = shared;
+    }
     int solarMinute = 0, weatherSecond = 0, climate = 0;
     Forecasts radarFronts;
     KeySet bindings = defaultKeys, draftKeys = defaultKeys;
@@ -80,24 +87,28 @@ struct UiState {
     }
 
     Page page = Page::Welcome;
-    bool catalog() const { return page == Page::Catalog || page == Page::Player; }
-    bool menu() const { return catalog() || page == Page::World; }
-    bool buildMode() const { return page == Page::Inventory || page == Page::Edit; }
+    Dock dock = Dock::Closed;
+    bool firstPerson = false;
+    bool buildMode() const { return page == Page::Build || page == Page::Edit; }
+    bool scene() const { return page == Page::Play || buildMode(); }
+    bool menu() const { return scene() && dock != Dock::Closed; }
+    bool catalog() const { return menu() && dock != Dock::Environment; }
+    bool environment() const { return menu() && dock == Dock::Environment; }
+    bool worldInput() const { return environment() && (world.typing || world.confirm); }
     std::string address = "127.0.0.1:25565", message;
     bool editing = false, selectAll = false, hasBlocks = true, tool = false, help = false;
     std::array<std::string, 4> labels{"Concrete", "Place", "Remove", "Change finish"};
-    int hover = 0, material = 0, selected = 0;
+    int hover = 0, material = 0;
     bool naming = false;
-    std::string player, landmark, draft, overlap;
+    std::string player, draft;
     bool showTags = true, draftTags = true, inWorld = false;
-    std::vector<std::string> marks;
     EditTool edit;
-    bool canFurnish = false, canEdit = false, canWood = false, looking = false;
+    bool canFurnish = false, canEdit = false, canWood = false;
     unsigned wood = 0;
     int scroll = 0;
     bool showPalette() const {
         return (page == Page::Edit && mode == 3) ||
-               (page == Page::Inventory && tool && material == 2 && canWood);
+               (page == Page::Build && tool && material == 2 && canWood);
     }
     bool woodPalette() const {
         return canWood && (page == Page::Edit ? edit.source.finish / 2 == 2 : material == 2);
@@ -158,14 +169,11 @@ enum Button {
     CancelSettings,
     ClosePanel,
     MapView,
-    Recenter,
-    ZoomIn,
-    ZoomOut,
     Radar,
     BuildingTab,
     EquipmentTab,
     ClothingTab,
-    ClosePlayer,
+    DockBody,
     Accessory,
     ScrollTrack,
     CatalogTab, PlayerTab, OpenWorld, AttachedItem,
@@ -183,7 +191,7 @@ enum Button {
     PlayerBody,
     Item = 130,
     Teleport = 210,
-    WorldBack, Freeze, TimeBar, ApplyWorld, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
+    WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
     TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn
 };
 // Item indices map to stable material IDs plus one. Player slots use the
@@ -216,6 +224,7 @@ inline bool accepts(int id, int item) {
 }
 void chooseMapSpot(UiState&, int w, int h);
 void changeTime(UiState&, int w, int h, int x);
+bool overDock(const UiState&, int w, int h, int x, int y);
 void scrollList(UiState&, int w, int h, int y);
 void panMap(UiState&, int w, int h, int dx, int dy);
 int hitButton(int w, int h, int x, int y, const UiState&);

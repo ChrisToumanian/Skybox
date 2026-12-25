@@ -317,7 +317,26 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     sky.set("celestialY",chart.axes.local({0,1,0}));
     sky.set("celestialZ",chart.axes.local({-sin(rotation),0,cos(rotation)}));
     texture(0, noiseMap);
-    sky.set("coverage",cloudCover(planet,v.fronts,v.body.foot,clock));
+    // A storm is a bank above its ground footprint, visible from outside
+    // the rain. Avoid changing the whole sky when the player crosses it.
+    Forecasts background;
+    const double radius = forecastRadius(planet);
+    int bankCount = 0;
+    for (const auto& front : v.fronts) {
+        if (!front.moving()) {
+            background.push_back(front);
+            continue;
+        }
+        const double strength = frontStrength(front,clock);
+        Vec delta = (frontCenter(planet,front,clock)-unit(v.body.foot))*(planet.radius/radius);
+        if (strength<=0 || delta.length2()>16.) continue;
+        Vec local = chart.axes.local(delta);
+        sky.set(("rainBanks["+std::to_string(bankCount++)+"]").c_str(),
+                Vec{local.x,local.z,strength*(front.kind==3 ? 1. : .65)});
+    }
+    sky.set("bankCount",bankCount);
+    sky.set("baseRain",weatherAt(planet,background,v.body.foot,clock).x);
+    sky.set("coverage",cloudCover(planet,background,v.body.foot,clock));
     sky.set("grain", 0);
     texture(4, cloudMap);
     sky.set("cloudMap", 4);
@@ -382,27 +401,31 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         people.draw();
     }
     glEnable(GL_BLEND);
-    if (v.fade > .002 && v.hit.canPlace) {
+    if (v.fade > .002 && v.hit.valid && b.center.length2()>1.) {
+        // Only the local view owns this mesh. Use the real material, paint
+        // and animated screen, even before the server receives a placement.
         Mesh m;
-        if (b.freePlaced()) {
-            if (b.finish / 2 >= tv)
-                furniture.add(m, chart, b);
-            else if (b.finish / 2 == 3)
-                addLight(m, chart, b);
-            else
-                addImported(m, chart, b, model, modelNormals);
-            scene.set("propAlpha", v.fade * .48);
-        } else {
-            addBlock(m, chart, b, true);
-            if (b.finish / 2 == 2)
-                for (auto& vertex : m.vertices)
-                    vertex.paint = woodColor(woodIndex(b.paint));
-        }
+        int type = b.finish/2;
+        if (type >= tv) {
+            furniture.add(m, chart, b);
+            if (display(type)) furniture.bind(scene,clock,type);
+        } else if (type == 3) addLight(m,chart,b);
+        else if (type == 4 && !model.empty()) addImported(m,chart,b,model,modelNormals);
+        else addBlock(m,chart,b);
+        if (b.paint)
+            for (auto& vertex : m.vertices) vertex.paint = paints[b.paint];
         preview.upload(m);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDepthMask(GL_FALSE);
+        scene.set("gridAlpha",0.);
+        // A depth prepass prevents back faces and internal parts from
+        // stacking opacity on a translucent preview.
+        glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
         preview.draw();
-        glDepthMask(GL_TRUE);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        scene.set("propAlpha", v.fade*(v.hit.canPlace ? .72 : -.52));
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthFunc(GL_EQUAL);
+        preview.draw();
+        glDepthFunc(GL_LESS);
     }
     // Blend projected drops and suspended motes into the geometry pass
     // with the scene depth test still enabled. Neither writes depth.

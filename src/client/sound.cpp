@@ -135,7 +135,7 @@ void Sound::movement(const Body& before, const Body& after, const Planet& p, con
     double v = dot(after.velocity, after.axes.y);
     double old = dot(before.velocity, before.axes.y);
     if (v != 0) {
-        if (v > 0 && old == 0)
+        if (v > 0 && old <= 0)
             play(Jump, .65f);
         stepPhase = 0;
         return;

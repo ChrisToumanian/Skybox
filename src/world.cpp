@@ -234,7 +234,8 @@ bool Block::overlaps(Vec feet, double width) const {
     return a.y < halfExtents().y - .035 && a.y + bodyHeight > -halfExtents().y &&
            separation(a, halfExtents()).length2() < width * width;
 }
-void move(Body& b, const Motion& m, const Planet& p, const Blocks& blocks) {
+static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& blocks,
+                     const Vec* displacement) {
     if (m.flying) {
         // Keep level flight tangent to the planet as the radial axis changes.
         const auto& a = b.axes;
@@ -306,7 +307,7 @@ void move(Body& b, const Motion& m, const Planet& p, const Blocks& blocks) {
     const double bare = p.radius + sample(p, up).height;
     const Floor here = clearance(up, start, walkRadius(p, up, bare), blocks, .035);
     const bool grounded = start <= here.bottom + .0001 && b.velocity.length2() < 1.e-10;
-    const bool jumping = grounded && m.vertical > 0;
+    const bool jumping = (grounded || b.jumpGrace > 0) && m.vertical > 0;
     const bool walking = grounded && !jumping;
     if (walking && !m.forward && !m.strafe && fabs(start - here.bottom) < .00001)
         return;
@@ -327,13 +328,14 @@ void move(Body& b, const Motion& m, const Planet& p, const Blocks& blocks) {
     double floor = here.bottom;
     if (m.forward || m.strafe) {
         Vec f = b.axes.forward(m.yaw);
-        Vec d = unit(f * m.forward + cross(f, up) * m.strafe) * ((m.sprint ? p.sprint : p.walk) * tick);
+        Vec d = displacement ? *displacement :
+            unit(f * m.forward + cross(f, up) * m.strafe) * ((m.sprint ? p.sprint : p.walk) * tick);
         // Measure the local grade across the direction of travel as well as
         // along it. Traversing diagonally must not bypass the 45 degree limit.
         double land = p.radius + sample(p, unit(b.foot + d)).height;
         const double run = d.length();
         constexpr double maxGrade = 1.; // tan(45 degrees)
-        if (land > bare + .000001 && (land > start - .045 || !walking)) {
+        if (run > 1.e-8 && land > bare + .000001 && (land > start - .045 || !walking)) {
             Vec across = unit(cross(up, d));
             Vec mid = b.foot + d * .5;
             double rise = (land - bare) / run;
@@ -381,7 +383,78 @@ void move(Body& b, const Motion& m, const Planet& p, const Blocks& blocks) {
         height = std::max(height, p.radius - 1.23);
         nextSpeed = 0.;
     }
-    b = {orient(nextUp, b.axes.x), nextUp * height, nextUp * nextSpeed};
+    // Only stepping off support starts grace. A jump consumes it, even
+    // if the player immediately hits a ceiling. Never refresh it in free fall.
+    int grace = 0;
+    if (!jumping && nextSpeed < 0.)
+        grace = walking ? Body::graceTicks : std::max(0,b.jumpGrace-1);
+    b = {orient(nextUp, b.axes.x), nextUp * height, nextUp * nextSpeed, grace};
+}
+
+void move(Body& b, const Motion& m, const Planet& p, const Blocks& blocks) {
+    stepBody(b,m,p,blocks,nullptr);
+}
+
+// Resolve horizontal contact in the local tangent plane. The same solver runs
+// on predicted copies and on the server's authoritative bodies.
+void moveAmong(Body& b, const Motion& m, const Planet& p, const Blocks& blocks,
+               const std::vector<Body*>& neighbors) {
+    if (neighbors.empty() || m.flying || b.swimming(p) || (!m.forward && !m.strafe))
+        return move(b,m,p,blocks);
+    constexpr double separation = .68;
+    const Vec up = b.axes.y, f = b.axes.forward(m.yaw);
+    const double speed = (m.sprint ? p.sprint : p.walk)*tick;
+    Vec step = unit(f*m.forward + cross(f,up)*m.strafe)*speed;
+    auto horizontal = [&](Vec d) { return d-up*dot(d,up); };
+    auto clear = [&](const Body& from, const Body& to) {
+        for (const auto* other : neighbors) {
+            if (other == &from || fabs(dot(other->foot-to.foot,up)) > 1.62) continue;
+            double before = horizontal(from.foot-other->foot).length2();
+            double after = horizontal(to.foot-other->foot).length2();
+            if (after + 1.e-6 < std::min(before,separation*separation)) return false;
+        }
+        return true;
+    };
+    for (Body* other : neighbors) {
+        Vec delta = other->foot-b.foot;
+        if (fabs(dot(delta,up)) > 1.62) continue;
+        Vec axis = horizontal(delta);
+        double gap = axis.length();
+        if (gap < 1.e-5 || gap >= separation+speed) continue;
+        Vec toward = axis/gap;
+        double normal = dot(step,toward);
+        double space = std::max(0.,gap-separation);
+        if (normal <= space) continue;
+        // A small, resisted shove. Use the regular terrain and block sweeps,
+        // and never displace a bystander off a ledge or into somebody else.
+        if (other->velocity.length2() < 1.e-10 && !other->swimming(p) && b.velocity.length2() < 1.e-10) {
+            Body pushed = *other;
+            Motion nudge;
+            nudge.forward = 1;
+            Vec push = toward*std::min(.30*tick,(normal-space)*.08);
+            stepBody(pushed,nudge,p,blocks,&push);
+            Vec shift = pushed.foot-other->foot;
+            if (shift.length2() < .0004 && pushed.velocity.length2() < 1.e-10 && clear(*other,pushed)) {
+                *other = pushed;
+                space += std::max(0.,dot(shift,toward));
+            }
+        }
+        // Keep tangential input. Break an exact head-on tie consistently
+        // toward the walker's right, then follow the clear side around.
+        Vec side = cross(toward,up);
+        double across = dot(step,side);
+        double glide = std::min(speed*.82, fabs(across)+.31*(normal-space));
+        step = toward*space + side*(across < -1.e-6 ? -glide : glide);
+        if (step.length2()>speed*speed) step = unit(step)*speed;
+    }
+    Body trial = b;
+    stepBody(trial,m,p,blocks,&step);
+    if (clear(b,trial)) b = trial;
+    else {
+        Motion vertical = m;
+        vertical.forward = vertical.strafe = 0;
+        move(b,vertical,p,blocks);
+    }
 }
 
 Body spawn(const Planet& p, uint32_t entropy, const Blocks& blocks) {

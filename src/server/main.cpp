@@ -93,9 +93,9 @@ struct Peer {
     uint32_t id = 0, seq = 0, sync = 0;
     Clock::time_point management{}, lastChat{};
     int outfit = 63;
-    bool wardrobe = false, admin = false, flying = false;
+    bool watchesSpawn = false, wardrobe = false, admin = false, flying = false;
     double credit = 15;
-    bool ready = false, checkFloor = true;
+    bool ready = false, checkFloor = true, pushed = false;
     double idle = 0;
     Clock::time_point last = Clock::now(), action{};
 };
@@ -130,6 +130,7 @@ struct WorldState {
             else body=spawn(planet,entropy,blocks);
         }
         body.velocity = {};
+        body.jumpGrace = 0;
         return body;
     }
     void starterPier(const AssetHost& cfg) {
@@ -207,6 +208,7 @@ class Server {
     }
     void arrive(Peer& p, Body site, const std::string& name) {
         site.velocity = {};
+        site.jumpGrace = 0;
         p.body = site;
         p.checkFloor = true;
         p.yaw = p.pitch = p.stride = 0;
@@ -338,7 +340,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label);
+                       "FURNITURE", p.label, "SPAWN");
         for (int slot=0; slot<materialCount; ++slot)
             if (!thumbnails[slot].empty()) sendIcon(p,slot);
         for (auto& row : catalog)
@@ -477,6 +479,12 @@ class Server {
         std::ostringstream zones;
         zones << std::setprecision(13) << world.fronts.size();
         for (auto& f : world.fronts) zones << ' ' << f.center << ' ' << f.kind;
+        // Appended for clients that animate local showers. Older clients
+        // read the original count and positions and ignore this suffix.
+        if (!world.fronts.empty()) {
+            zones << " START";
+            for (auto& f : world.fronts) zones << ' ' << f.started;
+        }
         p.net.sendLine("ENV", world.planet.hour, world.planet.dayMinutes, world.planet.weather, zones.str());
     }
     void snapshot(Peer& p) {
@@ -525,6 +533,7 @@ class Server {
                 if (!peer.ready)
                     continue;
                 peer.sync = transition;
+                peer.watchesSpawn = false;
                 peer.body = arrivals.at(peer.id);
                 peer.checkFloor = true;
                 peer.flying = false;
@@ -562,6 +571,8 @@ class Server {
                 return p.net.sendLine("WORLD_ERROR","Choose an unobstructed spawn.");
             if (!world.journal.setSpawn(site))
                 return p.net.sendLine("WORLD_ERROR","Could not save the spawn point.");
+            for (auto& peer : players)
+                if (peer.ready && peer.watchesSpawn) peer.net.sendLine("SPAWN",site.foot);
             return p.net.sendLine("SPAWN_OK");
         }
         if (command == "REGENERATE") {
@@ -594,13 +605,13 @@ class Server {
             planet.hour = 0.;
             planet.hour = wrapHour(hour-localHour(planet,elapsed,p.body.foot));
         }
-        if (weather >= 0) setWeather(planet,world.fronts,p.body.foot,weather);
+        if (weather >= 0) setWeather(planet,world.fronts,p.body.foot,weather,elapsed);
         for (auto& peer : players)
             if (peer.ready) sendEnvironment(peer);
         p.net.sendLine("WORLD_OK");
         console.log(p.label + " set time to " + std::to_string(int(hour)) +
                     (int(hour*60)%60 < 10 ? ":0" : ":") + std::to_string(int(hour*60)%60) +
-                    (paused ? " (frozen)" : " (running)") + ", local weather " + std::to_string(weatherChoice(planet,world.fronts,p.body.foot)) + ".");
+                    (paused ? " (frozen)" : " (running)") + ", local weather " + std::to_string(weatherChoice(planet,world.fronts,p.body.foot,elapsed)) + ".");
     }
     bool message(Peer& p, const std::string& line, bool& moved) {
         std::istringstream s(line);
@@ -712,6 +723,12 @@ class Server {
             s >> std::ws;
             return s.eof() || ((s >> p.pitch) && fabs(p.pitch) <= 1.571);
         }
+        if (kind == "WATCHSPAWN") {
+            if (!p.watchesSpawn && world.journal.spawnPoint)
+                p.net.sendLine("SPAWN",world.journal.spawnPoint->foot);
+            p.watchesSpawn = true;
+            return true;
+        }
         if (kind == "WEAR") {
             p.wardrobe = true;
             return bool(s >> p.outfit) && p.outfit >= 0 && p.outfit <= 63;
@@ -733,6 +750,7 @@ class Server {
             if (canFly(p)) {
                 p.flying = !p.flying;
                 p.body.velocity = {};
+                p.body.jumpGrace = 0;
                 p.checkFloor = true;
                 moved = true;
             }
@@ -756,7 +774,24 @@ class Server {
             if (p.credit >= 1) {
                 p.credit -= 1;
                 Vec before = p.body.foot;
-                move(p.body, m, world.planet, world.blocks);
+                std::vector<Body*> neighbors;
+                if (world.planet.avatars && !m.flying && (m.forward || m.strafe))
+                    for (auto& peer : players)
+                        if (&peer != &p && peer.ready && !peer.flying && !peer.sync &&
+                            (peer.body.foot-before).length2()<5.) neighbors.push_back(&peer.body);
+                if (neighbors.empty()) {
+                    move(p.body, m, world.planet, world.blocks);
+                } else {
+                    std::vector<Vec> positions;
+                    for (auto* body : neighbors) positions.push_back(body->foot);
+                    moveAmong(p.body,m,world.planet,world.blocks,neighbors);
+                    size_t i = 0;
+                    for (auto& peer : players)
+                        if (i<neighbors.size() && &peer.body==neighbors[i]) {
+                            if ((positions[i]-peer.body.foot).length2()>1.e-12) peer.pushed=true;
+                            ++i;
+                        }
+                }
                 p.checkFloor = false;
                 if (p.body.velocity.length2() == 0 || p.body.swimming(world.planet))
                     p.stride = fmod(p.stride + (p.body.foot - before).length() * 2.73, 6.2831853);
@@ -825,6 +860,14 @@ public:
             auto cmd = console.command();
             if (cmd == "status" || cmd == "players") {
                 status();
+            } else if (cmd == "clock pause" || cmd == "clock resume") {
+                auto& p = world.planet;
+                const double t = seconds(), current = hourAt(p,t);
+                p.dayMinutes = cmd == "clock pause" ? 0. : normalDay;
+                p.hour = 0.;
+                p.hour = wrapHour(current-hourAt(p,t));
+                for (auto& peer : players) if (peer.ready) sendEnvironment(peer);
+                console.log(p.dayMinutes ? "Clock running." : "Clock paused.");
             } else if (cmd == "quit" || cmd == "restart") {
                 if (savePositions()) {
                     restart = cmd == "restart";
@@ -834,6 +877,7 @@ public:
             }
             auto now = Clock::now();
             if (now - lastAdmins > std::chrono::seconds(1)) {
+                pruneForecasts(world.fronts,seconds());
                 refreshAdmins();
                 refreshAssets();
                 lastAdmins = now;
@@ -899,8 +943,10 @@ public:
                             break;
                     }
                 }
-                if (ok && moved)
-                    p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity);
+                if (ok && (moved || p.pushed)) {
+                    p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity, p.body.jumpGrace);
+                    p.pushed = false;
+                }
                 if (ok) {
                     sendVisuals(p);
                     ok = p.net.pump() && !(p.refused && p.net.out.empty());

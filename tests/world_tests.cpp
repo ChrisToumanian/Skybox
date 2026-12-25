@@ -40,6 +40,24 @@ static void checkMovement(const Planet& p) {
         for (int x = -1; x <= 1; ++x)
             floor.push_back(
                 {unsigned(floor.size() + 1), origin + f.world({double(x), -.5, double(z)}), f, 1, 4});
+    {
+        Body walker = b, bystander{f, origin-f.z*1.4};
+        bystander.axes = orient(unit(bystander.foot),f.x);
+        Motion walk;
+        walk.forward = 1;
+        Vec start = bystander.foot;
+        double nearest = 100.;
+        for (int i=0; i<65; ++i) {
+            moveAmong(walker,walk,p,floor,{&bystander});
+            nearest = std::min(nearest,(walker.foot-bystander.foot).length());
+        }
+        double pushed = (bystander.foot-start).length();
+        std::cout << "Closest approach " << nearest << " m, push " << pushed << " m.\n";
+        check(nearest>.67 && nearest<.72,"player collision distance");
+        check(pushed>.01 && pushed<.18,"resisted player shove");
+        check(dot(walker.foot-bystander.foot,f.z)<-.5,"slide around standing player");
+        std::cout << "Player collision, gentle shove and continuous slide passed.\n";
+    }
     Motion tap;
     tap.vertical = 1;
     double apex = 0;
@@ -49,6 +67,27 @@ static void checkMovement(const Planet& p) {
         check(!b.swimming(p), "air counted as swimming");
     }
     check(apex > 1.1 && apex < 1.22 && (origin - b.foot).length() < .0001, "one-block jump and landing");
+    for (int sprint : {0,1}) {
+        Body downhill{f,origin+f.y};
+        auto stairs=floor;
+        stairs.push_back({999,origin+f.y*.5,f});
+        Motion downhillStep;
+        downhillStep.forward=1;
+        downhillStep.sprint=sprint;
+        for (int i=0;i<25 && !downhill.jumpGrace;++i)
+            move(downhill,downhillStep,p,stairs);
+        check(downhill.jumpGrace==Body::graceTicks,"missing downhill grace");
+        Body late = downhill;
+        for (int i=0;i<Body::graceTicks-1;++i) move(downhill,downhillStep,p,stairs);
+        move(downhill,tap,p,stairs);
+        check(dot(downhill.velocity,f.y)>6 && !downhill.jumpGrace,"downhill jump lost");
+        move(downhill,tap,p,stairs);
+        check(dot(downhill.velocity,f.y)<6.4,"double jump during grace");
+        for (int i=0;i<Body::graceTicks;++i) move(late,downhillStep,p,stairs);
+        move(late,tap,p,stairs);
+        check(dot(late.velocity,f.y)<0,"jump allowed too late in fall");
+    }
+    std::cout << "Downhill jumps at walk and sprint speeds passed.\n";
     Blocks roof = floor;
     roof.push_back({100, origin + f.y * 2.65, f});
     for (int i = 0; i < 60; ++i) {
@@ -126,8 +165,8 @@ static void checkMovement(const Planet& p) {
 }
 static void checkSlopes(const Planet& p) {
     auto site = destination(p, Region::Desert);
-    bool steep = false, rock = false;
-    for (int i = 0; i < 12000 && (!steep || !rock); ++i) {
+    bool steep = false, rock = false, downhill = false;
+    for (int i = 0; i < 12000 && (!steep || !rock || !downhill); ++i) {
         Vec up = unit(site.foot + site.axes.x * (int(hash32(i) % 300) - 150) +
                       site.axes.z * (int(hash32(i + 1) % 270) - 135));
         auto f = northFrame(up);
@@ -140,6 +179,19 @@ static void checkSlopes(const Planet& p) {
         };
         Vec normal = f.x * derivative(f.x) + f.z * derivative(f.z);
         double ground = walkRadius(p, up);
+        if (!downhill && normal.length()>.35 && normal.length()<.85 && ground-q.length()<.001) {
+            Body walker{f,up*ground};
+            Motion m;
+            m.forward = 1;
+            m.yaw = atan2(-dot(normal,f.x),dot(normal,f.z));
+            for (int j=0; j<5; ++j) move(walker,m,p,{});
+            if (walker.foot.length()<ground-.06) {
+                m.vertical = 1;
+                move(walker,m,p,{});
+                check(dot(walker.velocity,walker.axes.y)>6.,"jump on descending terrain");
+                downhill = true;
+            }
+        }
         if (!steep && normal.length() > 1.7 && ground - q.length() < .001) {
             Body walker{f, q};
             Motion m;
@@ -164,7 +216,7 @@ static void checkSlopes(const Planet& p) {
             }
         }
     }
-    check(steep && rock, "failed to exercise slope and boulder traversal");
+    check(steep && rock && downhill, "failed to exercise slope and boulder traversal");
     std::cout << "Steep terrain and natural boulder traversal passed.\n";
 }
 static void checkEnvironment(Planet p) {
@@ -196,6 +248,16 @@ static void checkEnvironment(Planet p) {
         }
     }
     check(count>0,"no lightning in a storm");
+    auto w = weatherAt(p,weather,here,180).x;
+    check(w>0 && w<1 && (frontCenter(p,weather.front(),180)-unit(here)).length()>0,
+          "storm drifts and weakens");
+    check(weatherAt(p,weather,here,301).x==0 && weatherChoice(p,weather,here,301)==1 &&
+          cloudCover(p,weather,here,301)==cloudCover(p,{},here,301),"storm returns to local climate");
+    pruneForecasts(weather,301);
+    check(weather.size()==1 && weather.front().kind==4,"only spent shower removed");
+    setWeather(p,weather,here,2,305);
+    check(weatherAt(p,weather,here,304).x==0 && weatherAt(p,weather,here,305).x==.65 &&
+          weatherAt(p,weather,here,610).x==0,"rain uses server time");
     std::cout << "Regional sunlight, weather, lightning and thunder delay passed.\n";
 }
 int wmain() {

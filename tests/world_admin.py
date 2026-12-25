@@ -64,7 +64,7 @@ def check(stage, folder):
         time.sleep(.3)
         a.send("ENV 1110 1 3")
         env = a.read("ENV")
-        assert env == b.read("ENV") and env[2:5] == ["0","0","1"] and env[-1] == "3"
+        assert env == b.read("ENV") and env[2:5] == ["0","0","1"] and env[8:10] == ["3","START"] and float(env[10]) > 0
         lon = math.atan2(a.foot[2], a.foot[0])
         assert abs((float(env[1])-lon*12/math.pi)%24-18.5) < .001
         assert math.dist([x/math.hypot(*a.foot) for x in a.foot], list(map(float,env[5:8])))<.0001
@@ -74,7 +74,7 @@ def check(stage, folder):
         time.sleep(.3)
         a.send("ENV -1 1 2")
         rain=a.read("ENV")
-        assert rain == b.read("ENV") and rain[1]==env[1] and rain[-1]=="2"
+        assert rain == b.read("ENV") and rain[1]==env[1] and rain[8]=="2" and float(rain[10]) > float(env[10])
         a.read("WORLD_OK")
         time.sleep(.3)
         a.send("ENV 840 1 -1")
@@ -132,12 +132,20 @@ def check(stage, folder):
         a.send("SAVE Lookout")
         assert a.read("MARK") == b.read("MARK")
         a.read("NOTE")
+        assert a.spawn_capable and b.spawn_capable
+        for peer in (a,b):
+            peer.send("WATCHSPAWN\nPING")
+            peer.read("PONG")
         a.send("SETSPAWN")
+        home = a.read("SPAWN")
+        assert home == b.read("SPAWN") and math.dist(tuple(map(float,home[1:])),a.foot)<.01
         a.read("SPAWN_OK")
         b.send("PING")
         b.read("PONG")  # No command or confirmation leaked to a second player.
         with contextlib.closing(Client(port,"Newcomer")) as newcomer:
             assert math.dist(newcomer.foot, a.foot) < .01
+            newcomer.send("WATCHSPAWN")
+            assert newcomer.read("SPAWN") == home
         assert a.read("PRESENCE")[1:] == ["Newcomer","joined"]
         assert a.read("PRESENCE")[1:] == ["Newcomer","left"]
         time.sleep(.3)
@@ -168,6 +176,33 @@ def check(stage, folder):
         assert a.read("FLIGHT")[1] == "0"
         a.send("REGENERATE 4567 42")
         a.read("WORLD_ERROR")
+    with host(folder, port, "Dune") as (walker, bystander):
+        for peer in (walker,bystander):
+            peer.send("GO Meadow")
+            peer.read("ARRIVE")
+        def step(peer, seq):
+            peer.send(f"MOVE {seq} 0 1 0 0 0 0")
+            pose = peer.read("POSE")
+            assert int(pose[1]) == seq
+            time.sleep(.017)
+            return tuple(map(float,pose[2:5]))
+        for i in range(1,20):
+            start = step(bystander,i)
+        end = start
+        closest = 5.
+        for i in range(1,61):
+            here = step(walker,i)
+            bystander.send("PING")
+            while True:
+                msg = bystander.read()
+                if msg[0] == "PONG":
+                    break
+                assert msg[:2] == ["POSE","19"]
+                end = tuple(map(float,msg[2:5]))
+            closest = min(closest, math.dist(here,end))
+        assert .66 < closest < .73 and .005 < math.dist(start,end) < .2
+        assert math.dist(here,end)>1.5
+        print("PASS: two clients slide past each other and receive the small server-side shove")
     print("PASS: rejected corrupt world, two-client transition, stale command filtering, restored save and seed")
 
 

@@ -15,26 +15,58 @@ inline Vec sunlight(double referenceHour) {
 struct Forecast {
     Vec center;
     int kind;
+    double started = -1;
+    bool moving() const { return started >= 0 && (kind == 2 || kind == 3); }
 };
 using Forecasts = std::vector<Forecast>;
 constexpr size_t forecastLimit = 10;
 inline double forecastRadius(const Planet& p) { return std::min(1800.,p.radius*.16); }
-inline int regionAt(const Planet& p, const Forecasts& fronts, Vec at) {
-    double radius = forecastRadius(p);
+// Rain banks live on the server clock, independently of the solar clock.
+// Give the core time to pass overhead, then thin the edges and disperse.
+constexpr double showerLifetime = 300.;
+inline double frontStrength(const Forecast& f, double seconds) {
+    if (!f.moving()) return 1.;
+    double age = seconds - f.started;
+    return age < 0. ? 0. : 1. - smooth(.34,1.,age/showerLifetime);
+}
+inline Vec frontCenter(const Planet& p, const Forecast& f, double seconds) {
+    if (!f.moving()) return f.center;
+    auto axes = northFrame(f.center);
+    double drift = std::clamp((seconds-f.started)/showerLifetime,0.,1.)*forecastRadius(p)/p.radius;
+    return unit(f.center - (axes.x*.69 + axes.z*.29)*drift);
+}
+inline double frontWeight(const Planet& p, const Forecast& f, Vec at, double seconds) {
+    double strength = frontStrength(f,seconds);
+    if (!strength) return 0.;
+    auto n = unit(at);
+    double d = (n-frontCenter(p,f,seconds)).length()*p.radius/forecastRadius(p);
+    if (d >= 1.) return 0.;
+    if (!f.moving()) return 1.-smooth(.78,1.,d);
+    // Advect uneven lobes around the edge, retaining a dense centre.
+    double eddy = noise(n*(4.2*p.radius/forecastRadius(p))+Vec{seconds*.009,0,seconds*.004},p.seed+347);
+    return strength*(1.-smooth(.32,.94,d + .13*eddy + .13*(1.-strength)));
+}
+inline void pruneForecasts(Forecasts& fronts, double seconds) {
+    fronts.erase(std::remove_if(fronts.begin(), fronts.end(), [&](const Forecast& f) {
+        return f.moving() && seconds >= f.started + showerLifetime;
+    }),fronts.end());
+}
+inline int regionAt(const Planet& p, const Forecasts& fronts, Vec at, double seconds) {
     for (int i=int(fronts.size())-1; i>=0; --i)
-        if ((unit(at)-fronts[i].center).length()*p.radius < radius) return i;
+        if (frontWeight(p,fronts[i],at,seconds) > .03) return i;
     return -1;
 }
-inline int weatherChoice(const Planet& p, const Forecasts& fronts, Vec at) {
-    int i = regionAt(p,fronts,at);
+inline int weatherChoice(const Planet& p, const Forecasts& fronts, Vec at, double seconds) {
+    int i = regionAt(p,fronts,at,seconds);
     return i<0 ? p.weather : fronts[i].kind;
 }
-inline void setWeather(const Planet& p, Forecasts& fronts, Vec at, int kind) {
-    auto i = regionAt(p,fronts,at);
+inline void setWeather(const Planet& p, Forecasts& fronts, Vec at, int kind, double seconds = 0.) {
+    pruneForecasts(fronts,seconds);
+    auto i = regionAt(p,fronts,at,seconds);
     if (i>=0) fronts.erase(fronts.begin()+i);
-    if (kind==p.weather && regionAt(p,fronts,at)<0) return;
+    if (kind==p.weather && regionAt(p,fronts,at,seconds)<0) return;
     if (fronts.size()>=forecastLimit) fronts.erase(fronts.begin());
-    fronts.push_back({unit(at),kind});
+    fronts.push_back({unit(at),kind,seconds});
 }
 inline double pressure(const Planet& p,Vec at,double seconds) {
     double span=std::clamp(p.radius*.15,2100.,16000.);
@@ -50,8 +82,7 @@ inline double cloudCover(const Planet& p,const Forecasts& fronts,Vec at,double s
     };
     double result=cover(p.weather);
     for (const auto& f:fronts) {
-        double d=(unit(at)-f.center).length()*p.radius/forecastRadius(p);
-        result=mix(result,cover(f.kind),1.-smooth(.78,1.,d));
+        result=mix(result,cover(f.kind),frontWeight(p,f,at,seconds));
     }
     return result;
 }
@@ -69,8 +100,8 @@ inline Vec weatherAt(const Planet& p, const Forecasts& fronts, Vec at, double se
     };
     Vec result = conditions(p.weather);
     for (const auto& front : fronts) {
-        double d = (unit(at)-front.center).length()*p.radius/forecastRadius(p);
-        if (d<1.) result = result + (conditions(front.kind)-result)*(1.-smooth(.78,1.,d));
+        double weight = frontWeight(p,front,at,seconds);
+        if (weight>0.) result = result + (conditions(front.kind)-result)*weight;
     }
     return result;
 }

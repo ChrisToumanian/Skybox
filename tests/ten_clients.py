@@ -41,6 +41,10 @@ def receive(players, state, until):
                     p["updates"] += 1
                 elif f[0] == b"POSE":
                     seq = int(f[1])
+                    # A nudge can update an idle player's pose without
+                    # acknowledging a new movement input.
+                    if seq == p["ack"]:
+                        continue
                     assert p["ack"] < seq <= p["seq"]
                     p["ack"] = seq
                     p["delay"].append(time.perf_counter() - p["sent"][seq])

@@ -75,37 +75,46 @@ namespace {
 constexpr DWORD ivory = 0xfff7f8f9, muted = 0xffc6cace, accent = 0xffffc283, dark = 0xff191b1e;
 struct Layout {
     float s, W, H, L, Y;
-    Layout(int w, int h) {
+    Layout(int w, int h, bool compact = false) {
         s = float(uiScale(w, h));
+        if (compact) s = std::min(s * .86f, h / 926.f);
         W = w / s;
         H = h / s;
         L = std::max(38.f, W * .078f);
         Y = H * .69f;
     }
     RectF rect(int id, const UiState& a) const {
-        if (a.menu() && id >= CatalogTab && id <= OpenWorld) {
-            int n = a.admin ? 3 : 2;
-            if (id - CatalogTab >= n) return {};
-            return {W*.5f - 76*n + 152*(id-CatalogTab) + 2, H*.5f-233, 148, 40};
+        constexpr float left = 18;
+        const float top = std::clamp((H-866)*.5f, 16.f, 90.f);
+        if (a.menu()) {
+            if (id == DockBody)
+                return {left, top, 526, a.dock == Dock::Player ? 866.f : a.environment() ? 495.f : 457.f};
+            if (id == (a.environment() ? WorldBack : ClosePanel))
+                return {left + 481, top + 8, 34, 34};
+            if (id >= CatalogTab && id <= OpenWorld) {
+                int n = a.admin ? 3 : 2;
+                if (id - CatalogTab >= n) return {};
+                float width = 462.f/n;
+                return {left+10+width*(id-CatalogTab),top+7,width-4,36};
+            }
         }
-        if (a.page == Page::Player) {
-            float x = W*.5f + 88, y = H*.5f - 180;
+        if (a.catalog() && a.dock == Dock::Player) {
+            float x = left+81, y = top+457;
             if (id == PlayerBody)
                 return {x, y, 364, 409};
-            if (id == ClosePlayer)
-                return {x + 315, y + 17, 34, 34};
             if (id >= Garment && id < Garment + 6)
                 return {x + 18 + 250 * ((id - Garment) / 3), y + 73 + 79 * ((id - Garment) % 3), 78, 73};
             if (id == Accessory || id == Hand || id == Hand + 1)
                 return {x + 18 + 111 * (id == Accessory ? 2 : id - Hand), y + 316, 105, 74};
         }
         if (a.buildMode()) {
+            const float toolsCenter = W*.5f + (a.attached ? 24.5f : 0.f);
             if (id == AttachedItem && a.attached)
-                return {W*.5f + 94, H-56, 42, 42};
+                return {toolsCenter-136, H-56, 42, 42};
             if (id == BarBody)
-                return {W * .5f - 87, H - 56, 174, 42};
+                return {toolsCenter - 87, H - 56, 174, 42};
             if (id >= Control && id < Control + 4)
-                return {W * .5f - 83 + 42 * (id - Control), H - 52, 40, 34};
+                return {toolsCenter - 83 + 42 * (id - Control), H - 52, 40, 34};
             if (a.showPalette()) {
                 float cell = a.woodPalette() ? 54.f : 30.f, width = cell * a.colors();
                 if (id == PaletteBody)
@@ -113,14 +122,11 @@ struct Layout {
                 if (id >= Swatch && id < Swatch + a.colors())
                     return {W * .5f - width * .5f + cell * (id - Swatch), H - 109, cell, 42};
             }
-            return {};
         }
         if (a.catalog()) {
-            float x = W*.5f - (a.page == Page::Player ? 452 : 263), y = H*.5f - 180;
+            float x = left, y = top+48;
             if (id == PanelBody)
                 return {x, y, 526, 409};
-            if (id == ClosePanel)
-                return {x + 478, y + 11, 34, 34};
             if (id >= BuildingTab && id <= ClothingTab)
                 return {x + 10, y + 74 + 51 * (id - BuildingTab), 40, 42};
             if (id == ScrollTrack && a.overflow() > 0)
@@ -151,34 +157,25 @@ struct Layout {
                         std::clamp(py - 17, y + 61, y + 428), 110, 34};
             }
             if (id == Radar)
-                return {x+650,y+12,122,34};
+                return {x+774,y+475,46,37};
             if (id == MapView)
                 return {x + 16, y + 60, 808, 404};
-            if (id == Recenter)
-                return {x + 598, y + 475, 128, 37};
-            if (id == ZoomIn)
-                return {x + 787, y + 475, 37, 37};
-            if (id == ZoomOut)
-                return {x + 743, y + 475, 37, 37};
             return {};
         }
-        if (a.page == Page::World) {
-            float x = W * .5f - 213, y = H * .5f - 161;
-            if (id == WorldBack) return {x+396,y,30,30};
+        if (a.environment()) {
+            float x = left+50, y = top+64;
             if (a.world.confirm) {
                 if (id == WorldNameInput) return {x,y+95,426,38};
                 if (id == WorldCancel) return {x,y+343,202,40};
                 if (id == WorldConfirm) return {x+214,y+343,212,40};
                 return {};
             }
-            if (id == Freeze) return {x+304,y+58,122,30};
             if (id == TimeBar) return {x,y+90,426,28};
             if (id >= TimePreset && id < TimePreset+4)
                 return {x+108*(id-TimePreset),y+124,102,32};
             if (id >= WeatherChoice && id < WeatherChoice+6)
                 return {x+72*(id-WeatherChoice),y+199,66,33};
             if (id == SetSpawn) return {x,y+250,128,36};
-            if (id == ApplyWorld) return {x+244,y+250,182,36};
             if (id == SeedInput) return {x,y+347,182,36};
             if (id == RandomSeed) return {x+190,y+347,90,36};
             if (id == SwitchSeed) return {x+288,y+347,138,36};
@@ -235,7 +232,7 @@ struct Layout {
 struct Paint : Layout {
     Graphics& g;
     Ui::Brand* art = nullptr;
-    Paint(int w, int h, Graphics& graphics) : Layout(w, h), g(graphics) {
+    Paint(int w, int h, Graphics& graphics, bool compact = false) : Layout(w, h, compact), g(graphics) {
         g.ScaleTransform(s, s);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -463,24 +460,32 @@ struct Paint : Layout {
               muted);
     }
     void menuTabs(const UiState& a) {
-        SolidBrush dim(Color(64, 12, 14, 19));
-        g.FillRectangle(&dim,0.f,0.f,W,H);
-        int active = a.page == Page::Player ? PlayerTab : a.page == Page::World ? OpenWorld : CatalogTab;
+        auto bounds = rect(DockBody,a);
+        surface(bounds);
+        line(bounds.X+1,bounds.Y+49,bounds.GetRight()-1,bounds.Y+49,0xff141517,1);
+        line(bounds.X+1,bounds.Y+50,bounds.GetRight()-1,bounds.Y+50,0x18ffffff,1);
+        auto close = rect(a.environment() ? WorldBack : ClosePanel,a);
+        float cx = close.X + 17, cy = close.Y + 17;
+        if (a.hover == ClosePanel || a.hover == WorldBack)
+            circle(cx, cy, 16, 0x30ffffff);
+        line(cx - 5, cy - 5, cx + 5, cy + 5, ivory, 1.5f);
+        line(cx - 5, cy + 5, cx + 5, cy - 5, ivory, 1.5f);
+        int active = a.dock == Dock::Player ? PlayerTab : a.environment() ? OpenWorld : CatalogTab;
         for (int id : {CatalogTab,PlayerTab,OpenWorld}) {
             auto r = rect(id,a);
             if (!r.Width) continue;
             bool selected = id == active;
-            keycap(r, a.hover == id, selected);
+            if (a.hover == id || selected) keycap(r, a.hover == id, selected);
             label(id == CatalogTab ? "Inventory" : id == PlayerTab ? "Player" : "Environment",
-                  r.X+74,r.Y+20,15,selected ? 0xff80e6d7 : ivory,L"Segoe UI Semibold",true);
+                  r.X+r.Width/2,r.Y+18,15,selected ? 0xff80e6d7 : ivory,L"Segoe UI Semibold",true);
         }
     }
     void worldPanel(const UiState& a) {
         const auto& d = a.world;
         constexpr DWORD teal = 0xff60e0d1, soft = 0xffb2bac9;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
-        float x = W * .5f - 213, y = H * .5f - 161;
-        surface({x - 24, y - 20, 474, 451});
+        auto bounds = rect(DockBody, a);
+        float x = bounds.X+50, y = bounds.Y+64;
         auto button = [&](int id, const std::string& text, bool active = false, DWORD fill = 0) {
             auto r = rect(id, a);
             bool hover = id == a.hover;
@@ -488,13 +493,8 @@ struct Paint : Layout {
             else keycap(r,hover,active);
             label(text, r.X + r.Width/2, r.Y + r.Height/2, 13, fill ? dark : active ? teal : ivory, bold, true);
         };
-        label("Environment", x, y + 15, 26, ivory, bold);
-        label("ADMIN", x + 174, y + 19, 11, teal, bold);
-        auto close = rect(WorldBack, a);
-        float cx = close.X + 15, cy = close.Y + 15;
-        DWORD ink = a.hover == WorldBack ? teal : soft;
-        line(cx-5, cy-5, cx+5, cy+5, ink);
-        line(cx-5, cy+5, cx+5, cy-5, ink);
+        label(d.confirm ? "Switch planet" : a.worldName, x, y + 15, 18, ivory, bold);
+        label("ADMIN", x + 382, y + 15, 11, teal, bold);
         line(x, y + 47, x + 426, y + 47, 0x24ffffff, 1);
         if (d.confirm) {
             label("WORLD NAME", x, y+74,12,soft,bold);
@@ -510,7 +510,7 @@ struct Paint : Layout {
             label(d.input, x + 218, y + 179, 18, teal, L"Consolas");
             label("Everyone connected will move to the selected planet.", x, y + 233, 15);
             label("The current planet stays saved. A seed you have visited", x, y + 265, 14, soft);
-            label("will restore its buildings and landmarks.", x, y + 287, 14, soft);
+            label("will restore its buildings.", x, y + 287, 14, soft);
             button(WorldCancel, "Back");
             button(WorldConfirm, d.waiting ? "Switching..." : "Switch planet", false, accent);
             return;
@@ -518,7 +518,6 @@ struct Paint : Layout {
         auto two = [](int n) { return std::string(n < 10 ? "0" : "") + std::to_string(n); };
         label("LOCAL TIME", x, y + 73, 12, soft, bold);
         label(two(d.minute/60) + ":" + two(d.minute%60), x + 99, y + 72, 20, ivory, L"Consolas");
-        button(Freeze, d.paused ? "Clock frozen" : "Clock running", d.paused);
         auto r = rect(TimeBar, a);
         float mid = r.Y + r.Height/2;
         DWORD sky[] = {0xff565689,0xffcc8492,0xfff2b37c,0xff89cdda,0xff83dbef,
@@ -540,7 +539,6 @@ struct Paint : Layout {
         for (int i=0; i<6; ++i)
             button(WeatherChoice+i, weather[i], d.weather == i);
         button(SetSpawn,"Set Spawn");
-        button(ApplyWorld, d.waiting ? "Applying..." : "Apply environment", false, teal);
         line(x, y + 303, x + 426, y + 303, 0x24ffffff, 1);
         label("PLANET SEED", x, y + 327, 12, soft, bold);
         auto field = rect(SeedInput, a);
@@ -552,39 +550,6 @@ struct Paint : Layout {
         button(SwitchSeed, "Regenerate...", false, d.valid() ? accent : 0);
         label(d.status.empty() ? "Current seed   " + std::to_string(d.seed) : d.status,
               x, y+406, 13, d.status.empty() ? soft : teal);
-    }
-    void travel(const UiState& a) {
-        float y = H * .5f - 252;
-        surface({L - 30, y - 18, 405, 534});
-        label("Travel", L, y + 28, 36, ivory, L"Segoe UI Semibold");
-        label("M    Close", L + 274, y + 30, 14, muted);
-        for (int i = 0; i < 6; ++i) {
-            float x = L + (i % 2) * 177.f, b = y + 85 + (i / 2) * 58.f;
-            keycap({x, b - 21, 164, 44}, false);
-            label(std::to_string(i + 1), x + 15, b, 15, accent, L"Consolas");
-            label(locations[i], x + 42, b, 17);
-        }
-        label("SHARED LANDMARKS", L, y + 262, 12, muted, L"Segoe UI Semibold");
-        if (a.naming) {
-            label("Name this spot", L, y + 307, 17);
-            box({L, y + 339, 342, 45}, 7, 0x14ffffff, accent);
-            label(a.landmark + "|", L + 16, y + 360, 18, ivory, L"Consolas");
-            label("Enter   Save       Esc   Cancel", L, y + 463, 15, accent);
-        } else {
-            if (a.marks.empty())
-                label("Save a place to come back with friends.", L, y + 307, 16);
-            else {
-                int start = std::clamp(a.selected - 1, 0, std::max(0, int(a.marks.size()) - 4));
-                for (int i = start; i < std::min(int(a.marks.size()), start + 4); i++) {
-                    float b = y + 300 + 32.f * (i - start);
-                    if (a.selected == i)
-                        box({L - 6, b - 15, 347, 31}, 7, 0x21ffffff);
-                    label(a.marks[i], L + 8, b, 16, a.selected == i ? accent : ivory);
-                }
-                label("Up / Down   Select       Enter   Visit", L, y + 435, 14, muted);
-            }
-            label("F3    Save this location", L, y + 475, 16, accent, L"Segoe UI Semibold");
-        }
     }
     void clothingIcon(float cx, float cy, int i, float scale, bool worn) {
         auto saved = g.Save();
@@ -675,14 +640,16 @@ struct Paint : Layout {
             box(r,12,0xf2191923,0x99e6c397);
             box({r.X+4,r.Y+4,34,34},5,a.tool ? 0xff514339 : a.hover==AttachedItem ? 0xff464450 : 0x10ffffff,
                 a.tool ? accent : 0);
-            icon(r.X+21,r.Y+21,a.material+1,.62f);
+            icon(r.X+22,r.Y+22,a.material+1,.62f);
+            label("1", r.X+7,r.Y+10,10,0xffddd6c7,L"Segoe UI Semibold");
         }
         constexpr const char* names[] = {"Select", "Move", "Rotate", "Paint"};
         for (int i = 0; i < 4; ++i) {
             auto r = rect(Control + i, a);
             bool active = !a.tool && i == a.mode, over = a.hover == Control + i;
             box(r, 5, active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff, active ? accent : 0);
-            float x = r.X + 20, y = r.Y + 17;
+            label(std::to_string(i+2),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
+            float x = r.X + 21, y = r.Y + 18;
             constexpr DWORD ink = 0xffffffff;
             if (over && !a.showPalette()) {
                 box({x - 35, r.Y - 34, 70, 26}, 6, 0xf51a1922, 0x72eec99d);
@@ -739,7 +706,8 @@ struct Paint : Layout {
     }
     void wear(const UiState& a) {
         auto body = rect(PlayerBody, a);
-        panel(body, a, "Player", ClosePlayer);
+        line(body.X-80,body.Y,body.X+443,body.Y,0x26ffffff,1);
+        label("Equipped",body.X-62,body.Y+29,17,ivory,L"Segoe UI Semibold");
         // Same six layers and palette as the traveler in the world.
         float center = body.X + 182;
         auto pose = g.Save();
@@ -823,9 +791,8 @@ struct Paint : Layout {
         constexpr const char* categories[] = {"Building", "Equipment", "Clothing"};
         constexpr DWORD cyan = 0xff92ddea, grey = 0xffc3c8cc;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
-        panel(bounds, a, "Inventory");
-        label("/", x+129, y+28, 15, 0xff83888c);
-        label(categories[a.category], x+148, y+28, 15, grey, bold);
+        label(categories[a.category], x+18, y+28, 17, ivory, bold);
+        line(x+1,y+54,bounds.GetRight()-1,y+54,0x20ffffff,1);
         line(x+57,y+55,x+57,y+370,0xff151618,1);
         line(x+58,y+55,x+58,y+370,0x12ffffff,1);
         for (int id : {BuildingTab, EquipmentTab, ClothingTab}) {
@@ -900,10 +867,6 @@ struct Paint : Layout {
         }
     }
     void buildBar(const UiState& a) {
-        if (a.looking && a.page != Page::Edit) {
-            circle(W*.5f,H*.5f,3.4f,0xb91a1723);
-            circle(W*.5f,H*.5f,2.f,ivory);
-        }
         bar(a);
         if (a.showPalette()) {
             box(rect(PaletteBody, a), 9, 0xf7191923, 0x80e6c397);
@@ -931,7 +894,7 @@ struct Paint : Layout {
                 }
             }
         }
-        if (a.page == Page::Inventory && !a.message.empty()) {
+        if (a.page == Page::Build && !a.message.empty()) {
             float width = std::min(W - 32, 34 + float(a.message.size()) * 7.8f);
             box({W * .5f - width / 2, 25, width, 35}, 9, 0xbb17151d);
             label(a.message, W * .5f, 42, 14, ivory, L"Segoe UI Semibold", true);
@@ -991,12 +954,24 @@ struct Paint : Layout {
         label(e.valid ? title : "Position blocked", cx, 42, 15, e.valid ? ivory : gold,
               L"Segoe UI Semibold", true);
     }
+    void homeIcon(float x, float y) {
+        constexpr DWORD tint=0xffffe5ac;
+        line(x-7,y,x,y-6,tint,2.2f);
+        line(x,y-6,x+7,y,tint,2.2f);
+        poly({{x-5,y},{x,y-4},{x+5,y},{x+5,y+6},{x+1.6f,y+6},{x+1.6f,y+1},
+              {x-1.6f,y+1},{x-1.6f,y+6},{x-5,y+6}},tint);
+    }
     void map(const UiState& a, cartography::RegionImage& globe, cartography::RegionImage& detail, Planet planet) {
-        panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "World map");
-        label(a.worldName, W*.5f-261, H*.5f-234, 15, muted, L"Segoe UI Semibold");
+        panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "Map");
+        label(a.worldName, W*.5f-329, H*.5f-234, 15, muted, L"Segoe UI Semibold");
         auto toggle=rect(Radar,a);
         keycap(toggle,a.hover==Radar,a.radar);
-        label("Weather radar",toggle.X+61,toggle.Y+17,14,a.radar ? 0xff80e6d7 : ivory,L"Segoe UI Semibold",true);
+        float cloudX=toggle.X+23, cloudY=toggle.Y+18;
+        DWORD ink = a.radar ? 0xff80e6d7 : ivory;
+        circle(cloudX-7,cloudY+1,4.8f,ink);
+        circle(cloudX,cloudY-2,7.f,ink);
+        circle(cloudX+7,cloudY+1,5.f,ink);
+        line(cloudX-7,cloudY+3.5f,cloudX+7,cloudY+3.5f,ink,5.f);
         auto r = rect(MapView, a);
         box(r, 5, 0xff244157);
         if (!globe.pixels.empty() || !detail.pixels.empty()) {
@@ -1088,6 +1063,18 @@ struct Paint : Layout {
             circle(px, py, 13, 0x70ffffff);
             circle(px, py, 8, 0xff272534);
             circle(px, py, 5.5f, accent);
+            // Pin the tip at spawn. Lift the badge when the player is
+            // standing there so both markers remain legible.
+            float hx = cx + w * float(std::remainder(a.homeX-a.mapX,1.));
+            float hy = cy + h * float(a.homeY-a.mapY);
+            if (r.Contains(hx,hy)) {
+                float offset = std::hypot(hx-px,hy-py)<26.f ? 29.f : 17.f;
+                float by = hy-offset-12 < r.Y ? hy+offset : hy-offset;
+                line(hx,hy+(by<hy ? -3 : 3),hx,by,0xff1a2026,3);
+                circle(hx,by,13,0xff1a2026);
+                circle(hx,by,11.5f,0xff364148);
+                homeIcon(hx,by);
+            }
             g.Restore(saved);
         } else
             label("Drawing map...", W * .5f, H * .5f, 17, ivory, L"Segoe UI Semibold", true);
@@ -1115,15 +1102,8 @@ struct Paint : Layout {
             label(row.second, x + 11, y, 13);
             x += row.second[0] == 'G' ? 105 : 89;
         }
-        for (int id : {Recenter, ZoomOut, ZoomIn}) {
-            auto b = rect(id, a);
-            keycap(b,a.hover == id);
-            label(id == Recenter ? "My location"
-                  : id == ZoomIn ? "+"
-                                 : "-",
-                  b.X + b.Width / 2, b.Y + 18, id == Recenter ? 14.f : 20.f, ivory, L"Segoe UI Semibold",
-                  true);
-        }
+        homeIcon(r.X+505,y);
+        label(a.sharedSpawn ? "Spawn" : "Entry",r.X+519,y,13);
     }
     float chatTop=0;
     void chat(const UiState& a) {
@@ -1167,16 +1147,13 @@ struct Paint : Layout {
         }
     }
     void play(const UiState& a) {
-        chat(a);
+        if (!a.menu()) chat(a);
         float x = W * .5f, y = H * .5f;
-        circle(x, y, 3.05f, 0x7b231920);
-        circle(x, y, 1.95f, ivory);
-        if (!a.overlap.empty()) {
-            auto hint = a.overlap + "    /    Take a few steps apart";
-            float width = std::min(W - 24, 36 + float(hint.size()) * 7.8f);
-            box({x - width / 2, H - 170, width, 32}, 9, 0xd91c1c27);
-            label(hint, x, H - 154, 14, ivory, L"Segoe UI Semibold", true);
+        if (a.firstPerson && !a.menu() && !a.chatting) {
+            circle(x, y, 3.05f, 0x7b231920);
+            circle(x, y, 1.95f, ivory);
         }
+
         if (a.help) {
             surface({25, 25, 337, 496});
             label("Controls", 45, 51, 17, ivory, L"Segoe UI Semibold");
@@ -1188,8 +1165,9 @@ struct Paint : Layout {
             };
             for (int i = 0; i < int(a.bindings.size()); ++i)
                 hint(keyName(a.bindings[i]), actions[i]);
-            hint("1 - 4", "Build controls");
-            hint("Shift", "Hold for build pointer");
+            hint("1 / 2 - 5", "Place item / build tools");
+            hint("Left / right drag", "Orbit / turn");
+            hint("Wheel", "Zoom / first person");
             hint("Right click", "Remove while building");
             hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");
@@ -1210,8 +1188,12 @@ void upload(Bitmap& bitmap, int w, int h) {
     bitmap.UnlockBits(&bits);
 }
 } // namespace
+bool overDock(const UiState& a, int w, int h, int x, int y) {
+    Layout m(w, h, true);
+    return a.menu() && m.rect(DockBody, a).Contains(x / m.s, y / m.s);
+}
 void scrollList(UiState& a, int w, int h, int y) {
-    Layout m(w, h);
+    Layout m(w, h, true);
     auto r = m.rect(ScrollTrack, a);
     if (r.Height > 0)
         a.scroll = std::clamp(int((y / m.s - r.Y) * a.rows() / r.Height) - UiState::visibleRows / 2, 0, a.overflow());
@@ -1234,7 +1216,7 @@ void chooseMapSpot(UiState& a, int w, int h) {
     a.targetMap = true;
 }
 void changeTime(UiState& a, int w, int h, int x) {
-    Layout m(w,h);
+    Layout m(w,h,true);
     auto r = m.rect(TimeBar,a);
     a.world.minute = std::clamp(int(round((x / m.s - r.X) * 1439 / r.Width)),0,1439);
     a.world.changed = true;
@@ -1250,15 +1232,16 @@ void Ui::prepareMap(const Planet& p) {
     pendingMap = std::async(std::launch::async, cartography::make, p, .5, .5, 1.);
 }
 int hitButton(int w, int h, int x, int y, const UiState& a) {
-    Layout m(w, h);
+    const bool dock = overDock(a,w,h,x,y);
+    Layout m(w, h, dock);
     auto hit = [&](int id) { return m.rect(id, a).Contains(x / m.s, y / m.s); };
-    if (a.menu() && !a.world.confirm && !a.world.waiting)
+    if (dock && !a.world.confirm && !a.world.waiting)
         for (int id : {CatalogTab,PlayerTab,OpenWorld})
             if (hit(id)) return id;
-    if (a.page == Page::World) {
+    if (dock && a.environment()) {
         for (int id = WorldBack; id <= SetSpawn; ++id)
             if (hit(id)) return id;
-        return None;
+        return DockBody;
     }
     if (a.page == Page::Settings) {
         if (hit(KeyPanel))
@@ -1271,8 +1254,8 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                     return KeyButton + i;
         }
     }
-    if (a.page == Page::Player) {
-        for (int id : {int(ClosePlayer), int(Accessory), int(Hand), Hand + 1})
+    if (dock && a.dock == Dock::Player) {
+        for (int id : {int(Accessory), int(Hand), Hand + 1})
             if (hit(id))
                 return id;
         for (int i = 0; i < 6; i++)
@@ -1281,7 +1264,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         if (hit(PlayerBody))
             return PlayerBody;
     }
-    if (a.catalog()) {
+    if (dock && a.catalog()) {
         for (int i = BuildingTab; i <= ClothingTab; ++i)
             if (hit(i))
                 return i;
@@ -1294,7 +1277,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
             return ScrollTrack;
         if (hit(PanelBody))
             return PanelBody;
-        return None;
+        return DockBody;
     }
     if (a.buildMode()) {
         if (hit(AttachedItem)) return AttachedItem;
@@ -1377,17 +1360,15 @@ void Ui::draw(int w, int h, const UiState& a) {
     std::ostringstream key;
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
-    key << '|' << a.naming << a.player << '|' << a.material << '|' << a.selected << '|' << a.landmark;
-    key << '|' << a.draft << '|' << a.draftTags << a.inWorld << '|' << a.overlap;
-    for (auto& name : a.marks)
-        key << '|' << name;
+    key << '|' << a.naming << a.player << '|' << a.material << '|' << int(a.dock) << a.firstPerson;
+    key << '|' << a.draft << '|' << a.draftTags << a.inWorld;
     for (auto& l : a.labels)
         key << '|' << l;
     if (a.page == Page::Edit)
         key << '|' << a.edit.center.x << '|' << a.edit.center.y << '|' << a.edit.rotation << '|'
             << a.edit.handle << a.edit.valid << '|' << a.edit.preview.paint << '|'
             << a.edit.preview.finish << '|' << a.edit.source.id;
-    key << '|' << a.scroll << '|' << a.wood << a.looking << a.admin << a.flying << a.canWood
+    key << '|' << a.scroll << '|' << a.wood << a.admin << a.flying << a.canWood
         << a.canFurnish << a.edit.visible;
     key << '|' << a.category << '|' << a.outfit << '|' << a.flash << a.hasFlashlight;
     key << a.aa << a.draftAA << a.mode << a.hasModel << a.keyPage << '|' << a.picking;
@@ -1401,10 +1382,10 @@ void Ui::draw(int w, int h, const UiState& a) {
         key << '|' << a.drag << '|' << a.origin << '|' << a.mx << '|' << a.my;
     key << '|' << a.chatRevision << '|' << a.chatting << a.chatVisible << a.chatScroll;
     key << '|' << a.canFly << a.canTeleport << a.hasBlocks;
-    if (a.page == Page::World) {
+    if (a.environment()) {
         auto& d = a.world;
         key << '|' << d.input << '|' << d.status << '|' << d.minute << '|' << d.weather
-            << d.paused << d.typing << d.confirm << d.waiting << d.name << d.naming;
+            << d.typing << d.confirm << d.waiting << d.name << d.naming;
     }
     if (a.page == Page::Map) {
         key << '|' << a.targetMap << '|' << a.mapDownX << '|' << a.mapDownY;
@@ -1426,7 +1407,7 @@ void Ui::draw(int w, int h, const UiState& a) {
         key << '|' << detail.pixels.size() << '|' << detail.x << '|' << detail.y << '|' << detail.zoom;
         key << '|' << a.radar << '|' << (a.radar ? a.weatherSecond : 0) << '|' << a.climate;
         key << '|' << a.solarMinute << '|' << atlas.pixels.size() << '|' << a.mapX << '|' << a.mapY << '|' << a.mapZoom << '|'
-            << a.playerX << '|' << a.playerY;
+            << a.playerX << '|' << a.playerY << '|' << a.homeX << '|' << a.homeY << a.sharedSpawn;
     }
     if (key.str() == cached)
         return;
@@ -1436,31 +1417,33 @@ void Ui::draw(int w, int h, const UiState& a) {
         Graphics g(&bitmap);
         Paint paint(w, h, g);
         paint.art = brand.get();
-        if (a.menu()) paint.menuTabs(a);
-        if (a.buildMode() || a.catalog()) {
+        if (a.buildMode()) {
             if (a.page == Page::Edit)
                 paint.editor(a);
-            if (a.buildMode())
-                paint.buildBar(a);
-            else
-                paint.inventory(a);
-            if (a.page == Page::Player)
-                paint.wear(a);
-            paint.dragged(a);
+            paint.buildBar(a);
         } else if (a.page == Page::Map)
             paint.map(a, atlas, detail, mapPlanet);
-        else if (a.page == Page::World)
-            paint.worldPanel(a);
         else if (a.page == Page::Settings)
             paint.settings(a);
         else if (a.page == Page::Play) {
             paint.play(a);
             chatTop=paint.chatTop;
-        }
-        else if (a.page == Page::Travel)
-            paint.travel(a);
-        else
+        } else
             paint.menu(a, *brand);
+        if (a.menu()) {
+            auto saved = g.Save();
+            g.ResetTransform();
+            Paint dock(w,h,g,true);
+            dock.art = brand.get();
+            dock.menuTabs(a);
+            if (a.catalog()) {
+                dock.inventory(a);
+                if (a.dock == Dock::Player) dock.wear(a);
+            } else
+                dock.worldPanel(a);
+            g.Restore(saved);
+            paint.dragged(a);
+        }
     }
     upload(bitmap, w, h);
 }
