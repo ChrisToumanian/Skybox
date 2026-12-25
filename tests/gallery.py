@@ -1,0 +1,25 @@
+"""Create offline OpenGL screenshots using server pack visuals as test fixtures."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "server" / "runtime"))
+import objects
+
+stage = Path(sys.argv[1]).resolve()
+dest = root / "build" / "gallery"
+dest.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=dest) as tmp:
+    folder = Path(tmp)
+    for slot, name in ((6, "CRT-TV"), (7, "Lit-Table")):
+        item = objects.read(stage / "assets" / (name + ".skyasset"))
+        (folder / f"{slot}.visual").write_bytes(item.data)
+    subprocess.run([stage / "Skybox.exe", "--gallery", folder], check=True, timeout=90)
+    assert (folder / "screen-warm.png").read_bytes() != (folder / "screen-blue.png").read_bytes()
+    assert (folder / "studio-blue.png").read_bytes() != (folder / "studio-off.png").read_bytes()
+    for screenshot in folder.glob("*.png"):
+        screenshot.replace(dest / screenshot.name)
+print(f"PASS: gallery, GIF animation and lighting in {dest}")

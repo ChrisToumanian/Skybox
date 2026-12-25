@@ -12,6 +12,8 @@ struct Plugins {
     Plugins();
     ~Plugins();
     std::string adminNames();
+    std::string scanAssets();
+    std::string payload(int slot);
     std::string action(uint32_t player, int key, size_t count, const Hit& h, int material, int glow = -1);
 
 private:

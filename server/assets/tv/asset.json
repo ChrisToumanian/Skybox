@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.crt",
+  "name": "CRT TV",
+  "kind": "tv",
+  "model": "tv.owm",
+  "texture": "cabinet.jpg",
+  "screen": "screen.gif",
+  "script": "script.py"
+}

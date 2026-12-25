@@ -113,17 +113,8 @@ struct Layout {
                 return {x + 197, y + 89, 16, 196};
             if (isItem(id)) {
                 int index = id - Item, cell = -1;
-                if (a.category == 0 && a.plugin) {
-                    constexpr int order[] = {1, 2, 3, 6, 4, 5, 7, 8};
-                    int row = 0;
-                    for (int item : order) {
-                        if ((item == 5 && !a.hasModel) || (item > 6 && !a.canFurnish))
-                            continue;
-                        if (item == index)
-                            cell = row;
-                        ++row;
-                    }
-                }
+                if (a.category == 0 && a.plugin && index <= materialCount)
+                    cell = a.buildRow(index - 1);
                 if (a.category == 1 && index == flashlightItem)
                     cell = 0;
                 if (a.category == 2 && index >= firstClothing)
@@ -329,7 +320,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, paused ? 27.f : 60.f, ivory, L"Segoe UI Semibold");
-        label("0.2.7", paused ? L + 142 : W - L - 36, paused ? 54 : H - 43, 13, ivory,
+        label("0.3.0", paused ? L + 142 : W - L - 36, paused ? 54 : H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -483,7 +474,7 @@ struct Paint : Layout {
             poly({{-9, -10}, {9, -10}, {5, -3}, {-5, -3}}, 0xff919da2);
             box({-9, -14, 18, 7}, 2, 0xff54595d, 0xffb9bec7);
             line(-7, -13, 7, -13, 0xffffedbf, 3);
-        } else if (id == tv + 1) {
+        } else if (id > tv && display(id - 1)) {
             box({-13, 9, 4, 5}, 1, 0xff999080);
             box({9, 9, 4, 5}, 1, 0xff999080);
             box({-17, -12, 34, 23}, 3, 0xff82533d, 0xffecb07a, 1.4f);
@@ -494,7 +485,7 @@ struct Paint : Layout {
             circle(11, 0, 2.1f, 0xffe3ca9a);
             for (float y0 : {4.f, 6.f})
                 line(9, y0, 13, y0, 0xff91867c, 1.f);
-        } else if (id == litTable + 1) {
+        } else if (id > tv && diffuser(id - 1)) {
             GraphicsPath shell;
             shell.AddBezier(-12.f, 11.f, -19.f, -21.f, 18.f, -21.f, 13.f, 11.f);
             shell.AddBezier(13.f, 11.f, 12.f, 17.f, 8.f, 17.f, 7.f, 9.f);
@@ -505,6 +496,11 @@ struct Paint : Layout {
             g.FillPath(&amber, &shell);
             Pen edge(Color(0xffffca86), 1.2f);
             g.DrawPath(&edge, &shell);
+        } else if (id > litTable + 1) {
+            DWORD color = 0xff000000 | assets[id - 1].color;
+            poly({{0, -16}, {14, -4}, {0, 15}, {-14, -4}}, color);
+            poly({{0, -16}, {14, -4}, {0, 1}, {-14, -4}}, 0x50ffffff);
+            poly({{0, 1}, {14, -4}, {0, 15}}, 0x56000000);
         } else if (id == 4) {
             box({-7, 13, 14, 3}, 1, 0xffad7544);
             poly({{-5, 13}, {-3, 0}, {3, 0}, {5, 13}}, 0xff386166);
@@ -767,10 +763,10 @@ struct Paint : Layout {
             std::string name = i == 1                ? a.labels[0]
                                : i == flashlightItem ? "Flashlight"
                                : i >= firstClothing  ? garments[i - firstClothing]
-                                                     : materials[i - 1];
+                                                     : materialName(i - 1);
             label(name, r.X + 45, r.Y + 18, name.size() > 16 ? 10.f : 13.f, selected ? accent : ivory,
                   L"Segoe UI Semibold");
-            if (selected && (i == tv + 1 || i == litTable + 1))
+            if (selected && name.size() <= 11 && (display(i - 1) || diffuser(i - 1)))
                 label(keyName(a.physical('R')) + "   Glow", r.GetRight() - 54, r.Y + 18, 11, accent,
                       L"Segoe UI Semibold");
             else if (selected)
@@ -878,7 +874,7 @@ struct Paint : Layout {
         }
         float cx = W * .5f;
         box({cx - 179, 23, 358, 39}, 10, 0xde191824);
-        std::string title = materials[e.source.finish / 2];
+        std::string title = materialName(e.source.finish / 2);
         if (e.preview.furniture())
             title +=
                 "    " + keyName(a.physical('R')) + (e.preview.finish % 2 ? "  Glow off" : "  Glow on");

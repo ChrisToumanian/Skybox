@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "id": "skybox.table",
+  "name": "Lit Table",
+  "kind": "table",
+  "model": "table.owm",
+  "script": "script.py"
+}

@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "visuals.hpp"
 #include "sound.hpp"
 #include <windowsx.h>
 #include <shellapi.h>
@@ -125,6 +126,33 @@ struct Window {
     }
 };
 
+// Each running window owns a different profile. Windows releases the lock
+// even after a crash. The next launch reuses the lowest available number.
+class ProfileSlot {
+    HANDLE lock = INVALID_HANDLE_VALUE;
+
+public:
+    fs::path acquire() {
+        for (int i = 1; i <= 64; ++i) {
+            std::string name = i == 1 ? "profile" : "profile-" + std::to_string(i);
+            auto guard = home() / (name + ".lock");
+            lock = CreateFileW(guard.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY |
+                                   FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            if (lock != INVALID_HANDLE_VALUE)
+                return home() / (name + ".txt");
+            auto error = GetLastError();
+            if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED)
+                break;
+        }
+        throw std::runtime_error("Cannot reserve a player profile. Check that world is writable.");
+    }
+    ~ProfileSlot() {
+        if (lock != INVALID_HANDLE_VALUE)
+            CloseHandle(lock);
+    }
+};
+
 class Game {
     Window win;
     Sound sound;
@@ -134,6 +162,8 @@ class Game {
     View view;
     Vec previousFoot;
     UiState ui;
+    Visuals visuals;
+    std::string sessionName;
     std::unique_ptr<Channel> net;
     std::future<std::unique_ptr<Channel>> connecting;
     bool keys[256]{}, quit = false, snap = false, welcome = false, testing = false;
@@ -180,7 +210,8 @@ class Game {
         else
             ui.page = Page::Paused;
     }
-    fs::path profile = home() / "profile.txt";
+    ProfileSlot profileSlot;
+    fs::path profile;
     void loadProfile() {
         std::ifstream file(profile);
         std::string option;
@@ -234,6 +265,7 @@ class Game {
     }
     void menu(const std::string& problem = "") {
         clearInput();
+        SetWindowTextW(win.hwnd, L"Skybox");
         net.reset();
         blocks.clear();
         pending.clear();
@@ -243,6 +275,9 @@ class Game {
         epoch = now();
         nearby.clear();
         renderer->model.clear();
+        renderer->furniture.clear();
+        assets = {};
+        visuals = {};
         auto hands = ui.hands;
         bool flashlight = ui.hasFlashlight;
         auto bindings = ui.bindings;
@@ -306,6 +341,16 @@ class Game {
         ui.message = s;
         notice = now() + duration;
     }
+    void assetChanged(int slot) {
+        renderer->ui.cached.clear();
+        ui.scroll = std::min(ui.scroll, ui.overflow());
+        if (ui.tool && ui.material == slot && !assets[slot].ready) {
+            ui.tool = false;
+            clearPreview();
+        }
+        if (ui.inWorld)
+            renderer->changed(blocks);
+    }
     bool receive(const std::string& line) {
         std::istringstream data(line);
         std::string key;
@@ -358,10 +403,19 @@ class Game {
                 if (!(data >> ui.admin))
                     return false;
             ui.canFurnish = bool(data >> capability) && capability == "FURNITURE";
+            if (!(data >> sessionName) || !validName(sessionName))
+                return false;
             if (!ui.canFurnish)
                 for (auto& item : ui.hands)
                     if (item > 6)
                         item = -1;
+        } else if (key == "ASSET") {
+            int slot;
+            if (!visuals.announce(*net, renderer->furniture, data, slot))
+                return false;
+            assetChanged(slot);
+        } else if (key == "CHUNK") {
+            return visuals.begin(data);
         } else if (key == "TRI" && ui.page == Page::Connecting) {
             if (renderer->model.size() >= 3072)
                 return false;
@@ -449,7 +503,7 @@ class Game {
                 if (ui.page == Page::Edit && b.id == ui.edit.source.id)
                     endPreview();
                 if (b.furniture() && b.finish != it->finish && ui.buildMode())
-                    message(std::string(materials[b.finish / 2]) +
+                    message(materialName(b.finish / 2) +
                                 (b.finish % 2 ? "   Glow off" : "   Glow on"),
                             1.6);
                 *it = b;
@@ -494,6 +548,9 @@ class Game {
             checkFloor = true;
             ui.hasModel = !renderer->model.empty();
             ui.inWorld = true;
+            std::wstring title = L"Skybox  |  ";
+            title += std::wstring(sessionName.begin(), sessionName.end());
+            SetWindowTextW(win.hwnd, title.c_str());
             if (ui.canWear)
                 net->sendLine("WEAR", ui.outfit);
             play();
@@ -502,7 +559,7 @@ class Game {
                             "   Map      F1   Controls",
                         5);
             else
-                message("Could not save world/profile.txt.", 6);
+                message("Could not save the player profile.", 6);
         } else if (key == "POSE") {
             Vec foot, east;
             uint32_t ack;
@@ -543,10 +600,25 @@ class Game {
             return;
         }
         std::string line;
-        while (net->line(line)) {
+        for (;;) {
+            if (visuals.remaining) {
+                if (net->in.empty())
+                    break;
+                packetTime = now();
+                if (!visuals.consume(*net, renderer->furniture)) {
+                    menu("Invalid object download.");
+                    return;
+                }
+                if (!visuals.remaining && assets[visuals.chunk].ready)
+                    assetChanged(visuals.chunk);
+                continue;
+            }
+            if (!net->line(line))
+                break;
             packetTime = now();
             if ((line == "BUSY " || line == "BUSY") && ui.page == Page::Connecting) {
-                menu("Name in use. Press F3 to choose another.");
+                menu("Name already in use. Choose another username.");
+                ui.naming = ui.selectAll = true;
                 return;
             }
             if (!receive(line)) {
@@ -710,7 +782,7 @@ class Game {
             menu();
             connect(true);
         } else if (!saveProfile()) {
-            message("Could not save world/profile.txt.", 6);
+            message("Could not save the player profile.", 6);
         }
     }
     void beginEdit() {
@@ -1011,7 +1083,7 @@ class Game {
                 saveEdit();
                 ui.category = 0;
                 ui.material = id - Item - 1;
-                ui.tool = (ui.material != 4 || ui.hasModel) && (ui.material < tv || ui.canFurnish);
+                ui.tool = ui.available(ui.material);
                 if (!alt)
                     aimLock(true);
                 clearPreview();
@@ -1562,6 +1634,10 @@ class Game {
             }
         };
         waitFor([&]() { return ui.page == Page::Play; });
+        waitFor([&]() { return assets[tv].ready && assets[litTable].ready; });
+        if ((renderer->furniture.lightAt(tv, .14) - renderer->furniture.lightAt(tv, .76)).length() < .005)
+            throw std::runtime_error("TV animation is static");
+        report << "PASS: downloaded TV, animated light and table from the server" << std::endl;
         auto frame = [&]() {
             draw();
             glFinish();
@@ -2004,6 +2080,26 @@ class Game {
             pointer(int(round(marker.center.x * marker.scale)),
                     int(round(marker.center.y * marker.scale)));
         };
+        if (fs::exists(home() / "test-live")) {
+            std::ofstream(home() / "ready-for-pack") << "ready";
+            waitFor([&] { return assets[8].ready && assets[8].name == "Jade Cluster"; });
+            ui.scroll = ui.overflow();
+            mouseClick(Item + 9);
+            pointAt(lamp.center - lamp.axes.y * .43);
+            simulate(.03);
+            if (!view.hit.canPlace || view.hit.preview.finish != 16 || !view.hit.preview.freePlaced())
+                throw std::runtime_error("Missing downloaded prop");
+            Sleep(190);
+            action(0);
+            waitFor([&] { return blocks.size() == existing + 1; });
+            keyDown('1');
+            pointAt(blocks.back().center);
+            capture("live-jade");
+            Sleep(190);
+            action(1);
+            waitFor([&] { return blocks.size() == existing; });
+            report << "PASS: live OBJ added to inventory, placed, rendered and removed" << std::endl;
+        }
         mouseClick(Item + litTable + 1);
         pointAt(lamp.center - lamp.axes.y * .43);
         simulate(.03);
@@ -2224,6 +2320,18 @@ class Game {
         view.pitch = -.44;
         capture("flashlight");
         ui.flash = false;
+        // The offline gallery uses the same visual payloads as a remote
+        // player. The test harness supplies these without installing a server.
+        for (int slot : {tv, litTable}) {
+            std::ifstream stream(folder / (std::to_string(slot) + ".visual"), std::ios::binary);
+            if (stream) {
+                std::string bytes((std::istreambuf_iterator<char>(stream)), {});
+                assets[slot].kind = slot == tv ? 1 : 2;
+                assets[slot].ready = renderer->furniture.load(slot, bytes);
+                if (!assets[slot].ready)
+                    throw std::runtime_error("Invalid gallery fixture");
+            }
+        }
         // Compose a pair of free-placed props at dusk and compare identical
         // frames with and without their local lighting.
         planet.hour = 18.61;
@@ -2319,6 +2427,7 @@ public:
                 gallery(argv[2]);
             return 0;
         }
+        profile = profileSlot.acquire();
         loadProfile();
         menu();
         if (argc > 1) {

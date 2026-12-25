@@ -6,9 +6,9 @@ import math
 import struct
 from pathlib import Path
 
-out = Path(__file__).resolve().parents[1] / "src" / "client" / "assets"
-out.mkdir(exist_ok=True)
 table = "Seat" in bpy.context.scene.objects
+out = Path(__file__).resolve().parents[1] / "server" / "assets" / ("lit-table" if table else "tv")
+out.mkdir(exist_ok=True)
 vertices, indices = {}, []
 for obj in bpy.context.scene.objects:
     if obj.type != "MESH" or obj.name == "Plane":

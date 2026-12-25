@@ -10,7 +10,7 @@
 
 namespace skybox {
 namespace fs = std::filesystem;
-constexpr int protocol = 2;
+constexpr int protocol = 3;
 inline bool validName(const std::string& s) {
     return !s.empty() && s.size() <= 16 &&
            s.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") ==

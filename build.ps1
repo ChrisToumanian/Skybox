@@ -1,4 +1,4 @@
-param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.2.7", [switch]$SkipInstall)
+param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.3.0", [switch]$SkipInstall)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $cmake = (Get-Command cmake.exe -ErrorAction SilentlyContinue).Source
@@ -20,6 +20,10 @@ if ((Get-FileHash -Algorithm SHA256 "build\$file").Hash -ne '52b9775fe08eb734406
     throw "Python runtime checksum mismatch. Check build\$file."
 }
 Expand-Archive -LiteralPath "build\$file" -DestinationPath build\python -Force
+foreach ($pack in @(@('tv','CRT-TV'),@('lit-table','Lit-Table'))) {
+    & .\build\python\python.exe tools/pack.py "server/assets/$($pack[0])" "build/assets/$($pack[1]).skyasset"
+    if ($LASTEXITCODE) { throw 'Asset packaging failed.' }
+}
 Invoke-CheckedCMake -S . -B build -G 'Visual Studio 17 2022' -A x64
 Invoke-CheckedCMake --build build --config Release
 & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build -C Release --output-on-failure
@@ -27,8 +31,8 @@ if ($LASTEXITCODE) { throw 'Tests failed.' }
 if (!$SkipInstall) {
     Invoke-CheckedCMake --install build --config Release --prefix $Destination --component Unspecified
     # Keep edited settings, plugin files and intentionally removed plugins intact.
-    if (!(Test-Path "$Destination\Server\world.yaml")) {
+    if (!(Test-Path "$Destination\world.yaml")) {
         Invoke-CheckedCMake --install build --config Release --prefix $Destination --component Example
     }
-    Write-Host "Ready: $Destination\Play.cmd"
+    Write-Host "Ready: $Destination\Skybox.exe and SkyboxServer.exe"
 }

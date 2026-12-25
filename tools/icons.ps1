@@ -33,14 +33,21 @@ function New-SkyboxIcon([string]$kind) {
         Add-Facet $g '00667A' @(67,71,144,47,139,62,81,81)
         if($kind -eq 'server') {
             $edge = [Drawing.SolidBrush]::new((Get-Swatch '082E42'))
-            foreach($top in @(133,190)){
-                $g.FillRectangle($edge,105,$top,148,57)
-                $g.FillRectangle([Drawing.Brushes]::White,113,($top+8),132,41)
-                $g.FillRectangle($edge,125,($top+22),58,12)
-                $g.FillEllipse([Drawing.Brushes]::DarkCyan,201,($top+16),25,25)
+            $panel = [Drawing.SolidBrush]::new((Get-Swatch '124860'))
+            $led = [Drawing.SolidBrush]::new((Get-Swatch '35FFE1'))
+            $g.FillRectangle([Drawing.Brushes]::White,65,108,190,140)
+            $g.FillRectangle($edge,75,118,170,120)
+            foreach($top in @(118,181)){
+                $g.FillRectangle($panel,80,$top,160,54)
+                $g.FillRectangle([Drawing.Brushes]::White,95,($top+20),67,13)
+                $g.FillEllipse($led,191,($top+11),32,32)
             }
+            $g.FillRectangle([Drawing.Brushes]::White,75,173,170,10)
             $edge.Dispose()
+            $panel.Dispose()
+            $led.Dispose()
         }
+        $g.Dispose()
         $bmp = [Drawing.Bitmap]::new($size,$size)
         $g = [Drawing.Graphics]::FromImage($bmp)
         $g.InterpolationMode = 'HighQualityBicubic'

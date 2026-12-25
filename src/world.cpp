@@ -595,7 +595,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         }
         // The glass faces the viewer, including on rotated table tops.
         Vec east = cross(next.axes.y, o - h.point);
-        if (material == tv && east.length2() > .000001)
+        if (display(material) && east.length2() > .000001)
             next.axes = orient(next.axes.y, east);
         Vec r = next.halfExtents(), n = next.axes.local(h.normal);
         double depth = r.x * fabs(n.x) + r.y * fabs(n.y) + r.z * fabs(n.z);

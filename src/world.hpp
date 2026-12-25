@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -93,6 +94,20 @@ inline constexpr uint32_t woodColor(unsigned i) {
 }
 static_assert(sizeof(paints) / sizeof(*paints) == basicPaints + woodCount - 1);
 inline constexpr int tv = 6, litTable = 7;
+// Stable save IDs. The first six types use the original construction tools.
+// Slots 6 and 7 retain the original TV and table IDs across upgrades.
+inline constexpr int materialCount = 64;
+struct Asset {
+    int kind = 0; // 0 OBJ prop, 1 TV, 2 diffuser
+    Vec half{.5, .5, .5};
+    unsigned color = 0;
+    size_t bytes = 0;
+    std::string digest, name;
+    bool ready = false;
+};
+inline std::array<Asset, materialCount> assets;
+inline bool display(int slot) { return slot == tv || (slot > litTable && assets[slot].kind == 1); }
+inline bool diffuser(int slot) { return slot == litTable || (slot > litTable && assets[slot].kind == 2); }
 struct Block {
     uint32_t id = 0;
     Vec center;
@@ -100,9 +115,11 @@ struct Block {
     double size = 1;
     int finish = 0;
     unsigned paint = 0;
-    bool furniture() const { return finish / 2 == tv || finish / 2 == litTable; }
-    bool freePlaced() const { return finish / 2 == 3 || finish / 2 == 4 || furniture(); }
+    bool furniture() const { return display(finish / 2) || diffuser(finish / 2); }
+    bool freePlaced() const { return finish / 2 == 3 || finish / 2 == 4 || finish / 2 >= tv; }
     Vec halfExtents() const {
+        if (finish / 2 > litTable)
+            return assets[finish / 2].half * size;
         switch (finish / 2) {
         case 3:
             return Vec{.216, .5, .216} * size;
@@ -129,7 +146,11 @@ enum class Region { Coast, Desert, Meadow, Forest, Island, Alpine };
 inline constexpr const char* locations[] = {"Cove", "Badlands", "Meadow", "Pines", "Islands", "Summit"};
 inline constexpr const char* materials[] = {"Concrete",    "Travertine",  "Wood Plank", "Pier Lamp",
                                             "Ceramic Pot", "Glazed Tile", "CRT TV",     "Lit Table"};
-inline constexpr int materialCount = sizeof(materials) / sizeof(*materials);
+inline std::string materialName(int slot) {
+    if (slot >= tv && !assets[slot].name.empty())
+        return assets[slot].name;
+    return slot <= litTable ? materials[slot] : "Missing asset";
+}
 struct Hit {
     uint32_t target = 0;
     Vec point, normal;

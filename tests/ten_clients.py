@@ -128,7 +128,7 @@ def run(source, folder):
                 stack.enter_context(s)
                 s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 players[s] = f"Walker{i:05d}".encode()
-                s.sendall(b"HELLO 2 "+players[s]+b"\n")
+                s.sendall(b"HELLO 3 "+players[s]+b"\n")
                 stream = stack.enter_context(s.makefile("rb",buffering=0))
                 size=0
                 while True:
@@ -150,4 +150,4 @@ def run(source, folder):
 if __name__ == "__main__":
     stage = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
-        run(stage/"Server",Path(tmp)/"bench-server")
+        run(stage,Path(tmp)/"bench-server")

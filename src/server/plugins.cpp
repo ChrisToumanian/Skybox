@@ -13,6 +13,7 @@ PyObject* (*module)(const char*);
 PyObject* (*attr)(PyObject*, const char*);
 const char* (*asText)(PyObject*);
 void (*release)(PyObject*);
+int (*binary)(PyObject*, char**, intptr_t*);
 template <typename T> void load(HMODULE dll, T& fn, const char* name) {
     auto p = GetProcAddress(dll, name);
     if (!p)
@@ -25,7 +26,7 @@ Plugins::Plugins() {
     dll = LoadLibraryExW((home() / L"runtime/python314.dll").c_str(), nullptr,
                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!dll)
-        throw std::runtime_error("Missing runtime/python314.dll. Keep the Server folder together.");
+        throw std::runtime_error("Missing runtime/python314.dll. Keep the world folder beside SkyboxServer.exe.");
     load(dll, init, "Py_Initialize");
     load(dll, finish, "Py_FinalizeEx");
     load(dll, execute, "PyRun_SimpleString");
@@ -33,6 +34,7 @@ Plugins::Plugins() {
     load(dll, attr, "PyObject_GetAttrString");
     load(dll, release, "Py_DecRef");
     load(dll, asText, "PyUnicode_AsUTF8");
+    load(dll, binary, "PyBytes_AsStringAndSize");
     init();
     if (execute("import sys; sys.dont_write_bytecode=True; import host") != 0)
         throw std::runtime_error("Cannot import runtime/host.py");
@@ -64,6 +66,22 @@ std::string Plugins::run(const std::string& expr) {
     auto str = asText(item);
     std::string result = str ? str : "deny";
     release(item);
+    return result;
+}
+std::string Plugins::scanAssets() {
+    return run("host.objects.poll()");
+}
+std::string Plugins::payload(int slot) {
+    std::string expr = "_ow_result=host.objects.active[" + std::to_string(slot) + "].data";
+    if (execute(expr.c_str()) != 0)
+        throw std::runtime_error("Missing asset payload");
+    auto obj = attr(module("__main__"), "_ow_result");
+    char* data = nullptr;
+    intptr_t length = 0;
+    if (!obj || binary(obj, &data, &length) || length < 0 || length > 12 * 1024 * 1024)
+        throw std::runtime_error("Invalid asset payload");
+    std::string result(data, size_t(length));
+    release(obj);
     return result;
 }
 std::string Plugins::adminNames() {

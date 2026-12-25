@@ -71,6 +71,9 @@ public:
 };
 struct Peer {
     Channel net;
+    // A client requests only the visuals missing from its content cache.
+    std::array<size_t, materialCount> offsets{};
+    std::array<bool, materialCount> requested{};
     void sendBlock(const Block& b) {
         if (b.paint)
             net.sendLine("BLOCK", b, b.paint);
@@ -78,7 +81,8 @@ struct Peer {
             net.sendLine("BLOCK", b);
     }
     Body body;
-    std::string name;
+    std::string name, label;
+    bool refused = false;
     double yaw = 0, stride = 0;
     Clock::time_point lastTravel{};
     uint32_t id = 0, seq = 0;
@@ -177,6 +181,51 @@ class Server {
             throw std::runtime_error("Could not save starter pier");
     }
     std::unordered_set<std::string> admins;
+    std::array<std::string, materialCount> catalog, payloads;
+    void refreshAssets() {
+        std::istringstream rows(cfg.scanAssets());
+        std::string row;
+        while (std::getline(rows, row)) {
+            std::istringstream fields(row);
+            int slot;
+            Asset a;
+            if (!(fields >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
+                slot < tv || slot >= materialCount)
+                throw std::runtime_error("Invalid object catalog");
+            if (catalog[slot] == row)
+                continue;
+            std::getline(fields >> std::ws, a.name);
+            payloads[slot] = a.bytes ? cfg.payload(slot) : "";
+            if (payloads[slot].size() != a.bytes)
+                throw std::runtime_error("Missing object data");
+            a.ready = a.bytes > 0;
+            assets[slot] = a;
+            catalog[slot] = row;
+            for (auto& p : players) {
+                p.offsets[slot] = 0;
+                p.requested[slot] = false;
+                if (p.ready)
+                    p.net.sendLine("ASSET", row);
+            }
+        }
+    }
+    void sendVisuals(Peer& p) {
+        // Bound the queue for slow connections. Control messages and positions
+        // can be interleaved between these length-prefixed binary fragments.
+        if (!p.ready || p.net.out.size() > 65536)
+            return;
+        for (int slot = tv; slot < materialCount; ++slot) {
+            size_t& pos = p.offsets[slot];
+            const auto& bytes = payloads[slot];
+            if (!p.requested[slot] || pos >= bytes.size())
+                continue;
+            size_t length = std::min<size_t>(32768, bytes.size() - pos);
+            p.net.sendLine("CHUNK", slot, pos, length);
+            p.net.out.append(bytes, pos, length);
+            pos += length;
+            break;
+        }
+    }
     void refreshAdmins() {
         std::istringstream file(cfg.adminNames());
         admins.clear();
@@ -208,7 +257,10 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", planet.ocean, planet.hour, planet.dayMinutes, planet.weather,
                        planet.avatars, seconds(), cfg.palette, "EDIT", "WEAR", "WOOD", "FLY", p.admin,
-                       "FURNITURE");
+                       "FURNITURE", p.label);
+        for (auto& row : catalog)
+            if (!row.empty())
+                p.net.sendLine("ASSET", row);
         std::istringstream triangles(cfg.triangles);
         std::string tri;
         while (std::getline(triangles, tri))
@@ -234,7 +286,8 @@ class Server {
             for (auto& o : blocks)
                 if (o.id == h.target)
                     material = o.finish / 2;
-        if (key == 0 && material == 4 && cfg.triangles.empty())
+        if (key == 0 && ((material == 4 && cfg.triangles.empty()) ||
+                         (material >= tv && !assets[material].ready)))
             return;
         std::string cmd = cfg.action(p.id, key, blocks.size(), h, material);
         if (cmd == "deny")
@@ -337,14 +390,30 @@ class Server {
             int version;
             if (kind != "HELLO" || !(s >> version) || version != protocol)
                 return false;
-            if (s >> p.name) {
-                if (!validName(p.name))
-                    return false;
-                for (auto& other : players)
-                    if (other.ready && other.name == p.name) {
-                        p.net.sendLine("BUSY");
+            // Admission is serialized on the simulation thread. Preserve
+            // exact spelling for saves and admin rights, fold it only here.
+            auto occupied = [&](const std::string& label) {
+                for (const auto& other : players)
+                    if (other.ready && _stricmp(other.label.c_str(), label.c_str()) == 0)
                         return true;
-                    }
+                return false;
+            };
+            if (s >> p.name) {
+                std::string extra;
+                if (!validName(p.name) || s >> extra)
+                    return false;
+                if (occupied(p.name)) {
+                    p.net.sendLine("BUSY");
+                    p.refused = true;
+                    return true;
+                }
+                p.label = p.name;
+            } else {
+                // A generated display label never becomes an admin or save key.
+                int number = 0;
+                do {
+                    p.label = "Guest_" + std::to_string(++number);
+                } while (occupied(p.label));
             }
             join(p);
             return true;
@@ -362,6 +431,15 @@ class Server {
         if (kind == "WEAR") {
             p.wardrobe = true;
             return bool(s >> p.outfit) && p.outfit >= 0 && p.outfit <= 63;
+        }
+        if (kind == "FETCH") {
+            int slot;
+            std::string digest;
+            if (!(s >> slot >> digest) || slot < tv || slot >= materialCount)
+                return false;
+            if (assets[slot].ready && assets[slot].digest == digest)
+                p.requested[slot] = true;
+            return true;
         }
         if (kind == "PING") {
             p.net.sendLine("PONG", seconds());
@@ -443,12 +521,13 @@ public:
     void start() {
         listener.listenOn(cfg.bind, cfg.port);
         refreshAdmins();
+        refreshAssets();
         save.read(blocks, nextObject);
         journal.load(planet);
         for (int i = 0; i < 6; ++i)
             atlas[locations[i]] = destination(planet, Region(i));
         starterPier();
-        std::cout << "Skybox  /  server 0.2.7\nSeed " << planet.seed << "   Radius " << planet.radius
+        std::cout << "Skybox  /  server 0.3.0\nSeed " << planet.seed << "   Radius " << planet.radius
                   << " m   Objects " << blocks.size() << "   Blocks tool " << (cfg.enabled ? "on" : "off")
                   << "\nListening on " << cfg.bind << ":" << cfg.port << " (TCP)   Ctrl+C to stop\n"
                   << std::flush;
@@ -457,6 +536,7 @@ public:
             auto now = Clock::now();
             if (now - lastAdmins > std::chrono::seconds(1)) {
                 refreshAdmins();
+                refreshAssets();
                 lastAdmins = now;
             }
             double steps = std::chrono::duration<double>(now - previous).count() / tick;
@@ -483,7 +563,7 @@ public:
                                 (other.body.foot - player.body.foot).length2() < 180. * 180.) {
                                 player.net.sendLine("VISITOR", other.id, other.body.foot,
                                                     other.body.axes.forward(other.yaw), other.stride,
-                                                    other.name.empty() ? "Guest" : other.name,
+                                                    other.label,
                                                     player.wardrobe ? std::to_string(other.outfit) : "");
                             }
                     }
@@ -500,7 +580,7 @@ public:
                 bool moved = false;
                 bool ok = p.net.pump() && now - p.last < std::chrono::seconds(p.ready ? 30 : 6);
                 std::string line;
-                for (int n = 0; ok && p.net.line(line); ++n)
+                for (int n = 0; ok && !p.refused && p.net.line(line); ++n)
                     ok = n < 100 && message(p, line, moved);
                 // Clients predict active ticks. Take over gravity if input stops,
                 // including while a menu is open or another player removes a floor.
@@ -522,8 +602,10 @@ public:
                 }
                 if (ok && moved)
                     p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity);
-                if (ok)
-                    ok = p.net.pump();
+                if (ok) {
+                    sendVisuals(p);
+                    ok = p.net.pump() && !(p.refused && p.net.out.empty());
+                }
                 if (!ok && p.ready) {
                     journal.remember(p.name, p.body);
                     journal.flush();

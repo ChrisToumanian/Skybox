@@ -31,7 +31,6 @@ Renderer::Renderer() {
     overlay.init("screen.vert", "ui.frag");
     tags.init("tags.vert", "tags.frag");
     particles.init("particles.vert", "particles.frag");
-    furniture.load();
     shelter.init(512);
     for (auto& layer : shadows) {
         layer[0].init(2048);
@@ -98,7 +97,8 @@ void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     changed(blocks);
 }
 void Renderer::changed(const Blocks& blocks) {
-    Mesh m;
+    Mesh other;
+    std::array<Mesh, materialCount> sets;
     std::vector<const Block*> lights;
     for (const auto& item : blocks) {
         const auto& b = editing.id == item.id ? editing : item;
@@ -107,14 +107,16 @@ void Renderer::changed(const Blocks& blocks) {
             continue;
         if (b.freePlaced() && d > 180. * 180.)
             continue;
+        int type = b.finish / 2;
+        auto& m = display(type) && assets[type].ready ? sets[type] : other;
         auto first = m.vertices.size();
         if (b.finish / 2 == 3) {
             addLight(m, chart, b);
             if (d < 26. * 26.)
                 lights.push_back(&b);
-        } else if (b.furniture()) {
+        } else if (type >= tv) {
             furniture.add(m, chart, b);
-            if (b.finish % 2 == 0 && d < 26. * 26.)
+            if (b.furniture() && assets[type].ready && b.finish % 2 == 0 && d < 26. * 26.)
                 lights.push_back(&b);
         } else if (b.finish / 2 == 4 && !model.empty())
             addImported(m, chart, b, model, modelNormals);
@@ -130,21 +132,26 @@ void Renderer::changed(const Blocks& blocks) {
     });
     scene.use();
     int count = std::min(8, int(lights.size()));
+    screenLights.fill(0);
     scene.set("lampCount", count);
     for (int i = 0; i < count; ++i) {
         auto& b = *lights[i];
         auto slot = "[" + std::to_string(i) + "]";
-        bool screenLight = b.finish / 2 == tv;
+        bool screenLight = display(b.finish / 2);
+        if (screenLight)
+            screenLights[i] = b.finish / 2;
         Vec offset = screenLight                ? Vec{-.083, .045, .37}
-                     : b.finish / 2 == litTable ? Vec{0, .17, 0}
+                     : diffuser(b.finish / 2) ? Vec{0, .17, 0}
                                                 : Vec{0, .265, 0};
         scene.set(("lampPos" + slot).c_str(), chart.toLocal(b.center + b.axes.world(offset) * b.size));
         scene.set(("lampDir" + slot).c_str(), screenLight ? chart.axes.local(b.axes.z) : Vec{});
-        Vec tint = b.finish / 2 == litTable ? Vec{1.12, .448, .162}
+        Vec tint = diffuser(b.finish / 2) ? Vec{1.12, .448, .162}
                                             : (b.finish % 2 ? Vec{.34, .68, 1.} : Vec{1., .516, .172});
         scene.set(("lampRGB" + slot).c_str(), tint);
     }
-    objects.upload(m);
+    objects.upload(other);
+    for (int i = tv; i < materialCount; ++i)
+        screens[i].upload(sets[i]);
     dirty = true;
 }
 void Renderer::lighting(const Program& p) {
@@ -228,6 +235,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             depth.set("span", i == 0 ? 48. : 590.);
             terrain.draw();
             objects.draw();
+            for (auto& screenMesh : screens)
+                if (screenMesh.count) screenMesh.draw();
         }
     }
     if (dirty) {
@@ -241,6 +250,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         depth.set("sun", Vec{0, 1, 0});
         depth.set("span", 40.);
         objects.draw();
+        for (auto& screenMesh : screens)
+            if (screenMesh.count) screenMesh.draw();
         dirty = false;
     }
     BindFramebuffer(framebuffer, target);
@@ -277,6 +288,10 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         scene.set(j ? "currentY" : "previousY", cross(right, direction));
     }
     furniture.bind(scene, clock);
+    for (int i = 0; i < 8; ++i)
+        if (screenLights[i])
+            scene.set(("lampRGB[" + std::to_string(i) + "]").c_str(),
+                      furniture.lightAt(screenLights[i], clock));
     scene.set("grain", 0);
     scene.set("flashlight", int(state.flash));
     texture(5, groundMap);
@@ -296,6 +311,12 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("gridZ", chart.axes.local(b.axes.z));
     terrain.draw();
     objects.draw();
+    for (int i = tv; i < materialCount; ++i) {
+        if (!screens[i].count)
+            continue;
+        furniture.bind(scene, clock, i);
+        screens[i].draw();
+    }
     if (planet.avatars && !v.visitors.empty()) {
         Mesh avatars;
         for (auto& peer : v.visitors)
@@ -307,7 +328,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     if (v.fade > .002 && v.hit.canPlace) {
         Mesh m;
         if (b.freePlaced()) {
-            if (b.furniture())
+            if (b.finish / 2 >= tv)
                 furniture.add(m, chart, b);
             else if (b.finish / 2 == 3)
                 addLight(m, chart, b);

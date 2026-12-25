@@ -8,3 +8,5 @@
 *.ico binary
 *.wav binary
 *.jpg binary
+*.gif binary
+*.skyasset binary

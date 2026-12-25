@@ -22,7 +22,8 @@ class Renderer {
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
     double clock = 0, lastLight = -1;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0;
-    Furniture furniture;
+    std::array<gl::Geometry, materialCount> screens;
+    std::array<int, 8> screenLights{};
     Chart chart{};
     Vec lastCenter{}, shadowFocus{};
     std::vector<Vec> modelNormals;
@@ -35,6 +36,7 @@ class Renderer {
 
 public:
     Ui ui;
+    Furniture furniture;
     Block editing{};
     std::vector<Vec> model;
     Renderer();

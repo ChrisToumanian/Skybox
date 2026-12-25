@@ -14,7 +14,7 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 2 " + player)
+        self.send("HELLO 3 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
@@ -22,10 +22,14 @@ class Client:
         self.blocks = []
         self.triangles = 0
         self.places = []
+        self.assets = {}
         while True:
             line = self.read()
             if line[0] == "READY":
                 break
+            if line[0] == "ASSET":
+                self.assets[int(line[1])] = line
+                continue
             if line[0] == "TRI":
                 assert len(line) == 10 and all(abs(float(x)) <= .501 for x in line[1:])
                 self.triangles += 1
@@ -106,15 +110,31 @@ def check(source, path):
     xml = folder / "ui.xml"
     xml.write_text(xml.read_text().replace('name="Concrete"', 'name="Cast stone"'))
     with host(path, port) as (a, b):
-        assert a.world[-3:]==["FLY","0","FURNITURE"] and a.world[7:10]==["255","255","255"], a.world
+        assert a.world[-4:]==["FLY","0","FURNITURE","Scout"] and a.world[7:10]==["255","255","255"], a.world
         b.send("FLY")
         assert b.read("FLIGHT")[1:]==["0","0"]
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
         assert a.foot != b.foot
-        with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-            duplicate.sendall(b"HELLO 2 Scout\n")
-            assert duplicate.recv(256).strip() == b"BUSY"
+        def refused(name):
+            with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
+                duplicate.sendall(f"HELLO 3 {name}\n".encode())
+                with duplicate.makefile("rb") as incoming:
+                    assert incoming.readline().strip() == b"BUSY"
+                    assert incoming.read(1) == b""
+
+        refused("Scout")
+        refused("sCoUt")
+        refused(b.world[-1])
+        with contextlib.closing(Client(port)) as guest:
+            assert guest.world[-1] != b.world[-1]
+            assert guest.world[-1].startswith("Guest_")
+        time.sleep(.08)
+        with contextlib.closing(Client(port, guest.world[-1])) as replacement:
+            assert replacement.world[-1] == guest.world[-1]
+        a.send("PING")
+        a.read("PONG")
+        print("PASS: online name uniqueness, guest labels, original session and name release")
         assert 1.7 < a.walk(True) / a.walk(False) < 2.3
         a.send("ACT 0 0 1.25 0\nPING")
         a.read("PONG")  # Cannot place into the sky
@@ -255,11 +275,35 @@ def check(source, path):
                     player.read("POSE")
                     time.sleep(max(0, start + step / 60 - time.perf_counter()))
                 player.send(f"LOOK {yaw - math.pi}")
-            exe = source.parent / "Client" / "Skybox.exe"
-            result = subprocess.run([exe, "--probe", str(port), dest], timeout=70)
+            # The remote player has no local packs, scripts, runtime or cache.
+            client = path.parent / "remote player"
+            client.mkdir()
+            exe = client / "Skybox.exe"
+            shutil.copyfile(source / "Skybox.exe", exe)
+            for resources in ("assets", "shaders", "audio"):
+                shutil.copytree(source / "world" / resources, client / "world" / resources)
+            assert not (client / "assets").exists()
+            (client / "world" / "test-live").touch()
+            with subprocess.Popen([exe, "--probe", str(port), dest]) as result:
+                try:
+                    deadline = time.monotonic() + 70
+                    while result.poll() is None and time.monotonic() < deadline:
+                        if (client / "world" / "ready-for-pack").exists():
+                            sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skyasset"
+                            shutil.copyfile(sample, path / "assets" / sample.name)
+                            break
+                        time.sleep(.05)
+                    result.wait(timeout=40)
+                finally:
+                    if result.poll() is None:
+                        result.terminate()
             print((dest/"probe.txt").read_text())
             if result.returncode:
                 raise RuntimeError((exe.parent/"world"/"client.log").read_text())
+            for asset in (6, 7):
+                digest = a.assets[asset][8]
+                cached = client / "world" / "cache" / (digest + ".bin")
+                assert cached.stat().st_size == int(a.assets[asset][7])
             assert (dest/"players.png").read_bytes() != (dest/"without-tags.png").read_bytes()
     print("PASS: two clients, spawn, movement, XML, Python hot reload, replication, "
           "OBJ, wood, TV, table, glow, visitors, travel, named saves, restart, plugin removal, legacy world separation")
@@ -268,4 +312,4 @@ def check(source, path):
 if __name__ == "__main__":
     stage = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(dir=stage.parent) as temp:
-        check(stage / "Server", Path(temp) / "test-server")
+        check(stage, Path(temp) / "test-server")

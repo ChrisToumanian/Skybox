@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "example.jade",
+  "name": "Jade Cluster",
+  "kind": "prop",
+  "model": "cluster.obj",
+  "size": 0.82,
+  "color": "42AC91",
+  "script": "script.py"
+}

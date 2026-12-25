@@ -70,8 +70,26 @@ struct UiState {
         return canWood && (page == Page::Edit ? edit.source.finish / 2 == 2 : material == 2);
     }
     int colors() const { return woodPalette() ? int(woodCount) : int(basicPaints); }
+    bool available(int index) const {
+        if (index == 4)
+            return hasModel;
+        return index < tv || (canFurnish && assets[index].ready);
+    }
+    int buildRow(int index) const {
+        constexpr int first[] = {0, 1, 2, 5, 3, 4};
+        int row = 0;
+        for (int n = 0; n < materialCount; ++n) {
+            int slot = n < tv ? first[n] : n;
+            if (!available(slot))
+                continue;
+            if (slot == index)
+                return row;
+            ++row;
+        }
+        return index < 0 ? row : -1;
+    }
     int rows() const {
-        return category == 0   ? (plugin ? 5 + int(hasModel) + 2 * int(canFurnish) : 0)
+        return category == 0   ? (plugin ? buildRow(-1) : 0)
                : category == 1 ? 1
                                : 6;
     }
@@ -125,7 +143,7 @@ enum Button {
     PlayerBody,
     Item = 130
 };
-// Item indices 1..8 are the eight building types. Player slots use the
+// Item indices map to stable material IDs plus one. Player slots use the
 // same indices for drag and drop, independently of their screen positions.
 constexpr int flashlightItem = materialCount + 1, firstClothing = flashlightItem + 1,
               lastItem = firstClothing + 5;

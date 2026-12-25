@@ -9,4 +9,5 @@ __pycache__/
 *.tmp
 *.places
 profile.txt
+profile-*.txt
 /dist-*/

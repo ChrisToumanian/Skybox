@@ -1,5 +1,6 @@
 """Trusted server-side bridge. The network never supplies filenames or Python."""
 import pathlib
+import objects
 import re
 import traceback
 import xml.etree.ElementTree as ET
@@ -179,10 +180,11 @@ def action(player, key, count, target, valid, x, y, z, material, underwater, glo
     try:
         if script.stat().st_mtime_ns != modified:
             load_script()
-        result = plugin(dict(player=player, input=("left", "right", "use", "move")[key],
+        event = dict(player=player, input=("left", "right", "use", "move")[key],
                              count=count, target=target, can_place=bool(valid),
-                             position=(x, y, z), material=material, glow=glow, underwater=bool(underwater)), config.copy())
-        if result in ("place", "finish", "remove", "move"):
+                             position=(x, y, z), material=material, glow=glow, underwater=bool(underwater))
+        result = plugin(event.copy(), config.copy())
+        if result in ("place", "finish", "remove", "move") and objects.allows(event, result):
             return result
     except Exception:
         traceback.print_exc()

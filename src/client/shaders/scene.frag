@@ -459,7 +459,7 @@ void main(){
             if(diffuser && mat.z>.5) intensity*=.065;
             if(dot(lampDir[i],lampDir[i])>.5){
                 float forward=dot(-l,lampDir[i]);
-                tint=screenLight*3.3*smoothstep(-.42,.49,forward);
+                tint*=3.3*smoothstep(-.42,.49,forward);
             }
             rgb+=tint*intensity*(albedo*(.14+max(0.,dot(n,l)))+.162*highlight);
         }
