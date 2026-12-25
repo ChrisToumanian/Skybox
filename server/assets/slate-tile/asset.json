@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.slate-tile",
+  "name": "Slate Tile",
+  "kind": "building",
+  "surface": "slate-tile",
+  "color": "49627A",
+  "icon": "icon.png",
+  "script": "script.py"
+}

@@ -37,7 +37,9 @@ bool readModel(Mesh& mesh, const Asset& asset, std::istream& file, uint32_t leng
             Vec(v.normal).length2() > .24 && Vec(v.normal).length2() < 2 &&
             fabs(v.uv.x) < 1e6 && fabs(v.uv.y) < 1e6))
             return false;
-        if (asset.kind == 0) {
+        if (asset.kind>=13) {
+            v.material={4.75,double(part),0.};
+        } else if (asset.kind == 0) {
             auto rgb = asset.color;
             v.material = {5. + ((rgb >> 16) & 255) / 256., ((rgb >> 8) & 255) / 255., (rgb & 255) / 255.};
         } else {
@@ -196,12 +198,35 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b) const {
     }
     const auto& model = models[slot]->mesh;
     uint32_t start = uint32_t(into.vertices.size());
+    Vec s=b.stretch;
+    auto resize=[&](Vec p){ return Vec{p.x*s.x,p.y*s.y,p.z*s.z}; };
     for (auto v : model.vertices) {
-        v.pos = chart.toLocal(b.center + b.axes.world(v.pos) * b.size);
-        v.normal = chart.axes.local(b.axes.world(v.normal));
+        v.pos = chart.toLocal(b.center + b.axes.world(resize(v.pos)) * b.size);
+        Vec n{v.normal.x/s.x,v.normal.y/s.y,v.normal.z/s.z};
+        v.normal = chart.axes.local(b.axes.world(unit(n)));
         if (b.furniture())
             v.material.z = b.finish % 2 ? 0.f : 1.f;
         into.vertices.push_back(v);
+    }
+    // Measure the stretch along the plank grain and across it separately.
+    // The UV basis can be oblique, e.g. on the X braces of the rail.
+    if (structural(slot) && b.stretched()) {
+        for (size_t j=0;j<model.indices.size();j+=3) {
+            const Vertex& a=model.vertices[model.indices[j]];
+            const Vertex& c=model.vertices[model.indices[j+1]];
+            const Vertex& d=model.vertices[model.indices[j+2]];
+            Vec e1=Vec(c.pos)-a.pos,e2=Vec(d.pos)-a.pos;
+            Vec u1=Vec(c.uv)-a.uv,u2=Vec(d.uv)-a.uv;
+            auto factor=[&](Vec t) {
+                return t.length2()>1.e-18 ? sqrt(resize(t).length2()/t.length2()) : 1.;
+            };
+            double along=factor(e1*u2.y-e2*u1.y), across=factor(e2*u1.x-e1*u2.x);
+            for (size_t i=j;i<j+3;++i) {
+                auto id=model.indices[i];
+                auto uv=model.vertices[id].uv;
+                into.vertices[start+id].uv={uv.x*along,uv.y*across,0};
+            }
+        }
     }
     for (uint32_t i : model.indices)
         into.indices.push_back(start + i);

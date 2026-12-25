@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.rustic-bench",
+  "name": "Rustic Bench",
+  "kind": "bench",
+  "model": "bench.owm",
+  "color": "987051",
+  "icon": "icon.png",
+  "script": "script.py"
+}

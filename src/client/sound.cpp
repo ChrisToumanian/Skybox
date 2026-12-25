@@ -9,7 +9,7 @@ enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Re
 int ground(const Body& b, const Planet& p, const Blocks& blocks) {
     for (const auto& o : blocks) {
         Vec q = o.axes.local(b.foot - o.center);
-        if (fabs(q.y - o.size * .5) < .039 && o.overlaps(b.foot - o.axes.y * .08))
+        if (fabs(q.y - o.halfExtents().y) < .039 && o.overlaps(b.foot - o.axes.y * .08))
             return o.finish / 2 == 2 ? Wood : Stone;
     }
     Sample s = sample(p, b.axes.y);

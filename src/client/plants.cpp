@@ -19,15 +19,16 @@ Vec color(Species id, Vec c) {
 void quad(Mesh& m, uint32_t i) {
     m.indices.insert(m.indices.end(), {i, i + 1, i + 2, i + 2, i + 1, i + 3});
 }
+} // namespace
 // Folded and curved leaf surfaces remain in plant space as the camera turns.
 // The last coordinate stores how far the wind may displace each vertex.
 void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec arc, double flex,
-          int steps = 1, double fold = 0, double rootFlex = 0) {
+          int steps, double fold, double rootFlex) {
     Vec center = tip - root;
     Vec front = unit(cross(side, center));
     if (front.y < 0)
         front = front * -1;
-    bool card = kind < Blade;
+    bool card = kind < Blade || kind == Spray;
     for (int j = 0; j <= steps; j++) {
         double t = double(j) / steps;
         Vec spine = root + center * t + arc * (4. * t * (1. - t));
@@ -63,6 +64,7 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
         }
     }
 }
+namespace {
 // A tapered trunk or stem with continuous UVs. The two radii allow a swollen
 // root collar or a slim end to a live twig.
 void stem(Mesh& m, Species kind, Vec pigment, Vec a, Vec b, double r, double top, int sides, double y = 0,
@@ -343,7 +345,35 @@ void rosette(Mesh& m, Vec base, double h, Dice rng, double distance) {
         }
     }
 }
+#include "ground_flora.inl"
 } // namespace
+
+GroundKind groundKind(const Sample& site, uint32_t seed, double patch) {
+    // Keep most existing shrubs. Independent seed bits select the family and
+    // colour within a patch, so adding a detail tier cannot change a species.
+    const double odds = .28 + .08 * site.wash + .08 * std::clamp(patch, 0., 1.);
+    if (hash32(seed ^ 0x35cbf312u) / 4294967296. >= odds)
+        return GroundKind::Original;
+    const double local = .36 + .37 * std::clamp(patch, -.32, .95);
+    const bool first = hash32(seed ^ 0xb21898d3u) / 4294967296. < local;
+    if (site.heat < .33)
+        return first ? GroundKind::Gentian : GroundKind::Paintbrush;
+    if (site.moisture < .32)
+        return first ? GroundKind::BarrelCactus : GroundKind::Ocotillo;
+    if (site.heat > .71 && site.height < 22)
+        return first ? GroundKind::Heliconia : GroundKind::SpiderLily;
+    if (site.moisture > .61)
+        return first ? GroundKind::LilyOfTheValley : GroundKind::RedTrillium;
+    return first ? GroundKind::Lupine : GroundKind::BlackEyedSusan;
+}
+
+bool groundPlant(Mesh& m, Vec base, double size, uint32_t seed, double distance,
+                 const Sample& site, double patch) {
+    auto kind = groundKind(site, seed, patch);
+    if (kind == GroundKind::Original) return false;
+    GroundFlora{m, base, size, seed, distance}.grow(kind);
+    return true;
+}
 
 void tree(Mesh& m, Vec base, double h, uint32_t seed, double dist, bool palm) {
     if (palm)

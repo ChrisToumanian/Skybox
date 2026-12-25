@@ -54,6 +54,14 @@ struct Plain {
     void operator()(Vec&, double&, int, double, double) const {}
 };
 
+// All profile counts divide 96. Share one table across the different
+// procedural surfaces and both detail levels.
+const auto sectionsOfCircle=[] {
+    std::array<Vec,96> points;
+    for(int i=0;i<96;++i) points[i]=radial(tau*i/96.);
+    return points;
+}();
+
 struct Tailoring {
     Mesh& mesh;
     bool detail;
@@ -65,19 +73,14 @@ struct Tailoring {
     // seam, keeping its normal continuous with the rest of the section.
     template<class Ring>
     void sweep(Vec tint, int sides, int rows, double span, Ring ring) {
-        static const auto circle = [] {
-            std::array<Vec,96> points;
-            for (int i=0; i<96; ++i) points[i]=radial(tau*i/96.);
-            return points;
-        }();
         const auto first = uint32_t(mesh.vertices.size());
-        const bool seam=material>=1 && material<=3;
+        const bool seam=(material>=1 && material<=3) || material==5;
         const int pitch=sides+int(seam);
         double length=0.;
         for (int j=0; j<rows; ++j) {
             auto section = ring(j,length);
             for (int i=0; i<sides; ++i) {
-                auto s = circle[i*(96/sides)];
+                auto s = sectionsOfCircle[(i*96+sides/2)/sides];
                 double light = 1;
                 Vec dye=tint;
                 auto point = section(s.x,s.z,light,dye);
@@ -89,16 +92,21 @@ struct Tailoring {
                 mesh.vertices.push_back(end);
             }
         }
+        auto firstIndex=mesh.indices.size();
+        mesh.indices.resize(firstIndex+6*sides*(rows-1));
+        auto index=mesh.indices.data()+firstIndex;
         for (int j=0; j<rows; ++j) {
             auto start=first+j*pitch;
             for (int i=0; i<sides; ++i) {
-                auto a=start+i, next=start+(i+1)%sides, prev=start+(i+sides-1)%sides;
+                auto a=start+i, next=i+1<sides ? a+1 : start, prev=i ? a-1 : start+sides-1;
                 auto at=[&](uint32_t k){return Vec(mesh.vertices[k].pos);};
                 auto along=at(j+1<rows ? a+pitch : a)-at(j ? a-pitch : a);
                 mesh.vertices[a].normal=unit(cross(at(next)-at(prev),along));
                 if (seam) next=a+1;
-                if (j+1<rows)
-                    mesh.indices.insert(mesh.indices.end(),{a,next,a+pitch,a+pitch,next,next+pitch});
+                if (j+1<rows) {
+                    *index++=a; *index++=next; *index++=a+pitch;
+                    *index++=a+pitch; *index++=next; *index++=next+pitch;
+                }
             }
             if (seam) mesh.vertices[start+sides].normal=mesh.vertices[start].normal;
         }
@@ -153,7 +161,192 @@ struct Tailoring {
         });
     }
 };
+
+// The pack is a rigid load with a small amount of lag on its shoulder
+// straps. Generate it once per detail level in the same local frame as
+// the traveler. Only the shoulder harness needs to be cut for each pose.
+Mesh makeRucksack(bool detail) {
+    Mesh parts;
+    Tailoring bag{parts,detail};
+    const Basis sack{{},{1,0,0},{0,1,0},{0,0,-1}};
+    const Vec leather{.33,.181,.118}, canvas{.55,.341,.208}, boot{.256,.155,.12};
+    const Vec saddle{.646,.386,.214}, binding{.766,.524,.325}, dark{.185,.102,.087};
+    const Vec brass{.974,.744,.368}, jade{.185,.378,.378}, flax{.869,.772,.57};
+    auto at=[&](double x,double y,double z){return sack.at(x,y,z);};
+    // The base bulges slightly above its padded leather boot. Break up
+    // the canvas where the drawcord and compression straps pull it in.
+    bag.material=2;
+    bag.form(sack,canvas,{{-.19,.075,.036,.009,0,.51},{-.178,.116,.066},
+        {-.156,.134,.081},{-.136,.138,.089,-.006,0,.84},{-.106,.143,.092,-.007},
+        {-.081,.148,.097,-.008},{-.04,.145,.099,-.006,0,.86},
+        {-.022,.146,.097,-.003,0,1.1},{.011,.142,.087,0,0,.72},
+        {.055,.136,.085,.001},{.093,.14,.091},{.136,.122,.077,.004},
+        {.162,.094,.067,.008},{.173,.055,.043,.016,0,.7}},24,.285,
+        [](Vec& p,double& shade,int j,double a,double b) {
+            double crimp=sin(9.*a+6.*b+.71*j)*cos(.84*j-2.3*a);
+            p.x+=.004*crimp;
+            p.y+=.006*a+.008*b*crimp;
+            p.z+=.005*crimp;
+            shade*=.91+.168*crimp-.28*smooth(-.068,.013,p.y);
+        });
+    bag.material=3;
+    bag.form(sack,boot,{{-.196,.046,.034,.003,0,.5},{-.188,.103,.063},
+        {-.171,.132,.081,-.004},{-.15,.141,.091,-.005,0,1.22},
+        {-.132,.144,.093,-.005},{-.125,.145,.095,-.005,0,1.17},
+        {-.122,.139,.091,-.005}},24,.311,
+        [](Vec& p,double&,int j,double a,double b){if(j>3)p.y+=.023*a*a+.004*b;});
+    // Supple leather storm flap with a bowed lip, sunlight catching
+    // the edge of its turned seam. The top rolls under the hood.
+    bag.form(sack,leather,{{.006,.112,.057,-.049,0,.5},
+        {.014,.139,.077,-.041,0,.68},{.022,.15,.088,-.034,0,.9},
+        {.028,.15,.09,-.034,0,1.42},{.034,.149,.088,-.033,0,1.04},
+        {.063,.144,.094,-.022,0,1.22},{.122,.142,.096,-.005,0,1.27},
+        {.151,.134,.087,.004,0,1.43},{.169,.112,.071,.005,0,1.19},
+        {.18,.063,.046,.008},{.183,.012,.015,.012}},24,.351,
+        [](Vec& p,double& shade,int j,double a,double b){
+            double dip=(1.-smooth(3.,8.,j));
+            p.y+=dip*(.047*a*a+.014*b-.006*a);
+            p.z+=.005*a-.003*cos(6.*a);
+            shade*=.97-.22*smooth(.106,.17,p.y)+.073*cos(7.*a+2.*b);
+        });
+    if (detail) {
+        // Double-sided leather lash tab with a pair of punch slots.
+        Basis tab=sack.shifted(.003,.072,-.118);
+        bag.form(tab,dark,{{-.035,.006,.005},{-.003,.039,.008},
+            {.031,.008,.005}},12,.28);
+        bag.form(tab.shifted(0,0,-.006),saddle,{{-.031,.005,.004},
+            {-.004,.035,.005},{.027,.006,.004}},12,.36);
+        for(double side : {-1.,1.})
+            bag.cord(boot,sack.right,{{tab.at(side*.009,-.015,-.011),.0027},
+                {tab.at(side*.009,.009,-.011),.0027}},4);
+        // Front bellows pocket opens along a curved brass zip.
+        bag.material=2;
+        bag.form(sack.shifted(0,-.082,-.102),canvas,{{-.061,.069,.013,0,0,.58},
+            {-.051,.102,.024},{-.042,.112,.029,0,0,1.26},{-.013,.112,.031},
+            {.012,.111,.032,0,0,.93},{.028,.109,.026,0,0,.72},
+            {.039,.094,.019},{.051,.055,.009}},16,.39,
+            [](Vec& p,double& shade,int j,double a,double b){
+                double crease=sin(6.*a+1.6*j);
+                p.y+=.007*a-.008*a*a;
+                p.z+=.013*a*a+.003*crease;
+                shade+=.105*crease*b;
+            });
+        bag.material=3;
+        bag.cord(dark,sack.vertical,{{at(-.107,-.078,-.109),.005},
+            {at(-.076,-.069,-.126),.006},{at(-.037,-.065,-.135),.006},
+            {at(.021,-.059,-.135),.006},{at(.072,-.06,-.13),.006},
+            {at(.11,-.066,-.111),.004}});
+        bag.material=6;
+        bag.cord(brass,sack.vertical,{{at(-.073,-.067,-.129),.0018},
+            {at(-.037,-.063,-.141),.0018},{at(.021,-.057,-.141),.0018},
+            {at(.068,-.058,-.134),.0018}},4);
+        bag.cord(brass,sack.right,{{at(.036,-.057,-.141),.005},
+            {at(.039,-.071,-.145),.006},{at(.048,-.088,-.143),.003}},6);
+    }
+    for (double side:{-1.,1.}) {
+        // Retainers bend under the buckle, then come back up through
+        // the lip of the lid. Cast shadow under each strap is baked in.
+        auto point=[&](double x,double y,double z){return at(x*side,y-side*.004,z);};
+        bag.material=3;
+        bag.cord(dark,sack.right,{{point(.093,-.142,-.102),.017,.008},
+            {point(.092,-.107,-.123),.019,.009},{point(.089,-.064,-.122),.02,.01},
+            {point(.083,-.018,-.119),.019,.009},{point(.079,.061,-.115),.019,.009},
+            {point(.076,.112,-.105),.018,.008},{point(.076,.15,-.082),.018,.008},
+            {point(.079,.174,-.044),.017,.008},{point(.078,.164,.026),.017,.009}},8);
+        bag.cord(saddle,sack.right,{{point(.09,-.108,-.137),.009,.004,.64},
+            {point(.091,-.10,-.139),.014,.005},{point(.089,-.063,-.136),.014,.004},
+            {point(.083,-.013,-.13),.014,.005},{point(.08,.036,-.126),.014,.005},
+            {point(.078,.095,-.119),.014,.006},{point(.076,.133,-.102),.014,.006},
+            {point(.078,.167,-.077),.014,.005},{point(.077,.18,-.03),.014,.006},
+            {point(.079,.147,.028),.014,.004}},8,
+            [](Vec&,double& light,int,double a,double){light*=.82+.34*a*a;});
+        if (!detail) continue;
+        // Pressed metal frame, separate tongue and rivet.
+        Basis buckle=sack.shifted(.084*side,-.013-.004*side,-.136);
+        bag.material=6;
+        bag.cord(brass,sack.front,{{buckle.at(-.018,-.019,0),.0033},
+            {buckle.at(.017,-.019,0),.0037},{buckle.at(.021,-.014,0),.0037},
+            {buckle.at(.021,.014,0),.0037},{buckle.at(.017,.018,0),.0037},
+            {buckle.at(-.017,.018,0),.0037},{buckle.at(-.021,.014,0),.0037},
+            {buckle.at(-.021,-.014,0),.0037},{buckle.at(-.017,-.019,0),.0033}});
+        bag.cord(brass,sack.right,{{buckle.at(0,.014,-.001),.0026},
+            {buckle.at(0,-.011,-.006),.0026},{buckle.at(0,-.021,-.005),.0028}},4);
+        bag.form(buckle.shifted(.007*side,-.073,-.006),brass,
+            {{-.004,.002,.002},{0,.005,.004},{.004,.002,.002}},8);
+    }
+
+    // Carry the folded wool layer on one side and balance it with a
+    // bottle on the other. Compression straps draw in the rolled ends.
+    Vec rollUp=unit({.037,1.,-.092}), rollSide=unit({1.,-.037,0});
+    Basis roll{at(-.148,-.013,-.061),rollSide,rollUp,cross(rollUp,rollSide)};
+    bag.material=1;
+    bag.form(roll,jade,{{-.163,.007,.007,0,0,.44},{-.166,.035,.035,0,0,.74},
+        {-.162,.043,.045},{-.145,.046,.046,0,0,1.15},{-.108,.044,.046},
+        {-.087,.04,.041,0,0,.81},{-.065,.046,.047},{.004,.045,.048},
+        {.061,.045,.047},{.077,.039,.041,0,0,.81},{.093,.049,.047},
+        {.115,.047,.04},{.13,.047,.046,0,0,1.15},{.131,.036,.038,0,0,.71},
+        {.126,.03,.028},{.131,.019,.019,0,0,.83},{.127,.002,.002,0,0,.49}},16,.093,
+        [](Vec& p,double& shade,int,double a,double b){
+            double fold=cos(5.6*b-3.1*a+p.y*4.);
+            p.z+=.0027*fold;
+            p.y+=.005*b;
+            shade*=1.+.155*fold;
+        });
+    bag.material=3;
+    for (double y:{-.088,.079}) {
+        bag.form(roll.shifted(0,y,0),leather,{{-.012,.044,.045},{-.009,.047,.047,0,0,1.45},
+            {.008,.047,.047},{.012,.044,.044,0,0,1.32}},12);
+        bag.cord(leather,sack.vertical,{{at(-.156,y-.013,-.108),.011,.004},
+            {at(-.132,y-.014,-.103),.011,.004},{at(-.101,y-.019,-.086),.011,.004}});
+    }
+    if (detail) {
+        bag.material=1;
+        bag.form(roll.shifted(0,.107,0),flax*.84,{{-.003,.049,.046},{.003,.049,.046}},16);
+    }
+    Basis flask=sack.shifted(.149,-.064,-.024);
+    bag.material=2;
+    bag.form(flask,canvas,{{-.094,.016,.029},{-.081,.042,.052},
+        {-.056,.046,.054,0,0,1.19},{-.012,.042,.056},{.014,.043,.053,0,0,.74},
+        {.021,.048,.053,0,0,1.22},{.03,.046,.05}},16,.17,
+        [](Vec& p,double& light,int j,double a,double b){
+            p.y+=.009*a+.01*b-.007*a*b;
+            light+=.172*sin(7.*a+5.*b+1.54*j);
+        });
+    bag.material=6;
+    bag.form(flask,jade,{{-.042,.036,.04},{.086,.037,.041},
+        {.103,.035,.036},{.113,.026,.027},{.118,.018,.019}},16);
+    bag.form(flask,brass,{{.115,.018,.018},{.12,.024,.024},
+        {.137,.024,.024},{.139,.019,.019},{.14,.003,.003}},12);
+    if (detail) {
+        bag.cord(leather,sack.front,{{flask.at(-.02,.13,0),.004},
+            {flask.at(-.01,.15,0),.005},{flask.at(.018,.153,0),.005},
+            {flask.at(.031,.139,0),.005},{flask.at(.021,.126,0),.004}});
+        bag.material=3;
+        bag.cord(binding,sack.vertical,{{flask.at(-.026,.025,-.044),.005},
+            {flask.at(.002,.016,-.055),.005},{flask.at(.036,.022,-.04),.005},
+            {flask.at(.047,.033,.002),.005},{flask.at(.03,.042,.045),.005}});
+    }
+    return parts;
+}
+
+void addRucksack(Tailoring& model,const Basis& frame) {
+    static const Mesh nearPack=makeRucksack(true),farPack=makeRucksack(false);
+    const auto& pack=model.detail ? nearPack : farPack;
+    auto& mesh=model.mesh;
+    auto first=uint32_t(mesh.vertices.size());
+    for(auto v:pack.vertices) {
+        auto p=v.pos,n=v.normal;
+        v.pos=frame.at(p.x,p.y,-p.z);
+        v.normal=frame.right*n.x+frame.vertical*n.y-frame.front*n.z;
+        mesh.vertices.push_back(v);
+    }
+    auto offset=mesh.indices.size();
+    mesh.indices.resize(offset+pack.indices.size());
+    for(auto k:pack.indices) mesh.indices[offset++]=first+k;
+}
 #include "explorer_head.inl"
+#include "explorer_posture.inl"
+#include "hand_light.inl"
 } // namespace
 void addLight(Mesh& m, const Chart& chart, const Block& b) {
     Vec axis = chart.axes.local(b.axes.y), base = chart.toLocal(b.center) - axis * (.5 * b.size);
@@ -263,11 +456,40 @@ void addImported(Mesh& m, const Chart& chart, const Block& b, const std::vector<
         }
     }
 }
-void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) {
+HandLight firstPersonLight(Mesh& m,const Visitor& peer,Vec eye,Vec right,Vec front) {
+    if (peer.drawLight<=.24) return {};
+    Tailoring model{m,true};
+    const double lift=smooth(.24,.96,peer.drawLight);
+    Vec up=cross(right,front);
+    // Keep the same glove and torch in the peripheral view. Its position
+    // follows the look direction, so the sleeve never goes behind the eye.
+    double sway=peer.movement*sin(peer.stride);
+    Vec wrist=eye+right*(.201+.008*sway+.089*(1.-lift))
+                 +up*(-.177-.31*(1.-lift)+.004*cos(peer.clock*2.2)+.006*sway)
+                 +front*(.356-.132*(1.-lift));
+    Vec aim=unit(front-right*.031+up*(.024-.45*(1.-lift)));
+    Vec forearm=unit(front-right*.41+up*.33);
+    model.cord((peer.outfit&4) ? Vec{.773,.293,.159} : Vec{.811,.734,.639},right,
+        {{wrist-forearm*.224,.065},{wrist-forearm*.146,.058},
+         {wrist-forearm*.079,.055},{wrist-forearm*.065,.059},{wrist-forearm*.04,.049},
+         {wrist-forearm*.026,.047},{wrist-forearm*.022,.04},{wrist,.036}},16);
+    return torchGrip(model,peer,wrist,right,aim);
+}
+
+HandLight traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) {
+    HandLight light;
     Tailoring model{m,!lowDetail};
+    const size_t firstVertex=m.vertices.size();
     const Vec origin=chart.toLocal(peer.foot);
     const Vec u=chart.axes.local(unit(peer.foot)), look=chart.axes.local(peer.forward);
-    const Vec x=unit(cross(look,u)), f=cross(u,x);
+    Vec x=unit(cross(look,u)), f=cross(u,x);
+    bool atBench=peer.bench && peer.posture==1;
+    if (atBench) {
+        Vec outward=chart.axes.local(peer.seatFront);
+        double turn=atan2(dot(outward,x),dot(outward,f))*smooth(0.,.66,peer.restAmount);
+        f=f*cos(turn)+x*sin(turn);
+        x=unit(cross(f,u));
+    }
     const bool coat=peer.outfit&4, boots=peer.outfit&32, gloves=peer.outfit&8;
     const Vec leather{.352,.205,.144}, saddle{.543,.319,.193}, welt{.714,.454,.242};
     const Vec brass{.958,.723,.345}, rubber{.153,.133,.138}, lining{.224,.126,.106};
@@ -285,41 +507,70 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
     const double motion=std::clamp(peer.movement,0.,1.)*(1.-air);
     const double run=std::clamp(peer.sprint,0.,1.)*motion;
     const double rest=1.-motion-air;
+    // An easy breath, with a longer exhale. Offset remote players so a
+    // group standing still never appears to share the same idle cycle.
+    const double time=peer.clock+peer.id*.827;
+    const double breath=rest*(sin(time*1.59)-.18*sin(time*3.18));
+    const double balance=rest*(.68*sin(time*.51)+.32*sin(time*.94));
+    const double ease=rest+.49*balance;
     const double climb=std::clamp(peer.lift*.13,-1.,1.);
     const double strafe=std::clamp(peer.strafe,-1.,1.);
     const double advance=std::clamp(peer.advance,-1.,1.);
     Vec travel=f*advance+x*strafe;
     Vec n=unit(chart.axes.local(peer.groundNormal));
     Vec ground=dot(n,u)>.66 ? n : u;
+    if (atBench) ground=chart.axes.local(peer.seatUp);
+    GroundPose pose(peer,origin,ground,f,chart.axes.local(peer.seat));
     double grade=std::clamp(-dot(ground,travel),-.46,.52);
     const double stride=sin(peer.stride)*motion, weight=cos(peer.stride)*motion;
     const double reachPhase=stride*advance+.47*air;
     // The pelvis rises over a planted foot and dips on heel strike.
-    const double bob=-.025*motion+(.031+.012*run)*cos(2.*peer.stride)*motion-.024*air;
-    Vec sway=x*(-.026*weight+.024*rest)-f*(.014*rest+.024*run);
+    const double bob=-.027*motion+(.029+.014*run)*cos(2.*peer.stride)*motion-.03*air;
+    Vec sway=x*(-.033*weight+.037*ease)-f*(.022*rest+.024*run);
     Vec hips=origin+u*bob+sway;
-    Vec acrossHip=unit(x+f*(.124*reachPhase+.087*rest)+u*(.032*rest-.044*weight));
-    Vec shoulderLine=unit(x-f*(.171*reachPhase+.088*rest)-u*(.035*rest-.027*weight));
-    Vec spine=unit(u+f*(.053+.086*motion+.127*run+.107*motion*grade+.037*air)
-                     -x*(.025*rest-.028*weight-.081*strafe*motion));
+    Vec acrossHip=unit(x+f*(.156*reachPhase+.113*rest)+u*(.069*ease-.048*weight));
+    Vec shoulderLine=unit(x-f*(.196*reachPhase+.113*ease-.044*weight));
+    Vec spine=unit(u+f*(.083+.077*motion+.091*run+.133*motion*grade+.037*air-.012*breath)
+                     -x*(.046*ease-.039*weight-.081*strafe*motion));
     Vec forward=unit(cross(spine,shoulderLine));
     Vec lateral=cross(forward,spine);
-    Basis body{hips+(u-spine)*.953,lateral,spine,forward};
+    Basis body{hips+(u-spine)*.953+u*(.004*breath),lateral,spine,forward};
+    if (pose.down>0.) {
+        pose.torso(body,breath);
+        lateral=body.right;
+        spine=body.vertical;
+        forward=body.front;
+    }
     // Hip and shoulder rotations oppose each other. Let the hem lag
     // behind the waist and lift over the leading knee.
     auto drape=[&](double a,double y) {
-        return (.017*rest+.057*reachPhase)*std::clamp(a/.106,-1.,1.)*(1.-smooth(.795,1.029,y));
+        return (.017*rest+.057*reachPhase)*std::clamp(a/.106,-1.,1.)*(1.-smooth(.795,1.029,y))*(1.-pose.down);
     };
 
     for (int side : {-1,1}) {
         double s=double(side), swing=side*stride;
+        // While loaded, sweep the shoe back by exactly the distance
+        // traveled (2.73 radians per metre). Ease out at heel/toe roll,
+        // with zero velocity where the free leg takes over.
+        double phase=std::remainder(peer.stride-(side>0 ? tau*.5 : 0.),tau);
+        double progress=std::abs(phase), roll=.843+.079*run;
+        double quarter=tau*.25;
+        double transition=std::clamp((progress-roll)/(quarter-roll),0.,1.);
+        double maximum=(quarter+roll)*.5/2.73;
+        double covered=std::min(progress,roll)+(quarter-roll)*transition*(1.-.5*transition);
         double flight=std::max(0.,weight*side);
-        double arc=flight*(1.+.39*run);
-        double step=swing*(.356+.058*swing*swing+.048*run);
-        Vec offset=x*(s*(.105*rest+.071*motion+.106*air)) + travel*step
-                   +f*(s*(.071*rest+.222*air)-.018*rest-.16*air);
+        double step=progress<=quarter ? -std::copysign(covered/2.73,phase)*motion
+                               : maximum*swing*(1.+.15*flight*flight);
+        // A side shuffle widens, then closes to a boot-width gap. Keep
+        // each foot on its own side even through a diagonal reversal.
+        double stance=.119*rest+.083*motion+.115*air+.19*std::abs(strafe)*motion;
+        double slide=.171*std::tanh(step/.171)*strafe*motion;
+        double arc=flight*(1.+.38*run-.31*std::abs(strafe));
+        Vec offset=x*(s*stance+slide)
+                   +f*(step*advance+s*(.087*rest+.222*air)-.023*rest-.16*air);
         Vec footForward=unit(f+x*(.146*s+.156*motion*strafe));
-        double tilt=.10*rest*(1.-s)*.3+.187*swing*advance-.29*flight-.46*air;
+        double toeRoll=smooth(.59,quarter,progress);
+        double tilt=toeRoll*(.221+.082*run)*swing*advance-.31*flight-.46*air;
         Vec shoeAxis=unit(cross(footForward,ground));
         Vec toe=cross(ground,shoeAxis);
         Vec footUp=unit(ground-toe*tilt);
@@ -329,8 +580,13 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
         Basis foot{origin+offset+u*(level+clearance),shoeAxis,footUp,cross(footUp,shoeAxis)};
         Vec ankle=foot.at(0,.092,-.002);
         Vec hip=hips+u*.928+acrossHip*(s*.092);
-        Vec axis=unit(ankle-hip);
         Vec bend=unit(footForward+x*(.105*strafe+.018*s));
+        if(pose.down>0.) {
+            pose.boot(s,foot,ankle,hip,bend,body);
+            shoeAxis=foot.right;
+            footUp=foot.vertical;
+        }
+        Vec axis=unit(ankle-hip);
         bend=unit(bend-axis*dot(bend,axis));
         constexpr double thigh=.437,shin=.403;
         double span=std::max(.28,(ankle-hip).length());
@@ -343,18 +599,26 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
         // behind a flexed knee and over the top of the boot.
         model.material=2;
         Vec topCorrection=footUp*.054-(knee-ankle)*.135;
+        double calfAngle=dot(unit(knee-ankle),f), thighAngle=dot(unit(hip-knee),f);
+        double compression=smooth(.03,.27,flex);
+        std::array<Basis,24> planes;
+        int count=0;
         auto leg=[&](double t,double width,double depth,double fore,double light=1.) {
             Vec p=t<1. ? ankle+(knee-ankle)*t : knee+(hip-knee)*(t-1.);
             double aroundAnkle=smooth(.04,.24,t)*(1.-smooth(.265,.55,t));
             if (boots) p=p+topCorrection*aroundAnkle;
             // Allow for the horizontal slice through a diagonally
             // flexed limb without pinching the fabric in profile.
-            Vec segment=t<1.?unit(knee-ankle):unit(hip-knee);
-            depth*=1.+.46*dot(segment,f)*dot(segment,f);
+            double angle=t<1.?calfAngle:thighAngle;
+            depth*=1.+.46*angle*angle*(1.-pose.down);
+            if (pose.down>0.) {
+                planes[count++]=pose.legRing(p,t,ankle,knee,hip,lateral,u,x);
+                return Slice{.41*t,width,depth,fore,0,light};
+            }
             Vec local=p-origin;
             return Slice{dot(local,u),width,depth,dot(local,f)+fore,dot(local,x),light};
         };
-        model.form({origin,x,u,f},denim,{
+        const std::initializer_list<Slice> trousers={
             leg(-.03,.038,.044,0,.57),leg(.188,.046,.055,0,.67),
             leg(.224,.057,.058,-.003,.78),leg(.259,.065,.071,-.003,1.05),
             leg(.283,.059,.066,-.004,.84),leg(.338,.064,.071,-.007),
@@ -366,22 +630,30 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
             leg(1.141,.068,.072,0),leg(1.18,.071,.076,0),
             leg(1.275,.078,.089,-.002),leg(1.39,.082,.096,-.005),
             leg(1.56,.087,.101,-.009),leg(1.71,.095,.11,-.016),
-            leg(1.84,.098,.117,-.018,.87),leg(2.06,.098,.112,-.014,.59)},16,.063,
+            leg(1.84,.098,.117,-.018,.87),leg(2.06,.098,.112,-.014,.59)};
+        model.form({origin,x,u,f},denim,trousers,16,.063,
             [&](Vec& p,double& shade,int j,double a,double b,Vec& dye) {
                 double out=a*s;
-                double wrinkle=sin(5.3*b+2.84*a+3.6*j+side);
+                double wrinkle=sin(4.8*b+2.84*a+3.6*j+side+.55*compression);
                 if (j>=2 && j<=5) {
-                    p.y+=.012*out+.004*b;
+                    p.y+=.012*out+.004*b+.004*wrinkle;
                     p.z+=.006*wrinkle;
                     p.x+=.003*wrinkle;
                     shade*=.97+.125*wrinkle;
                 }
+                if (j>=4 && j<=8) {
+                    double fold=.004*sin(4.3*out+5.2*b+j);
+                    p.x+=a*fold;
+                    p.z+=b*fold;
+                    shade+=25.*fold;
+                }
                 if (j>=9 && j<=16) {
                     p.y+=(j<=12 ? -.016*out : .015*out)+.009*b;
-                    double gather=wrinkle*std::max(0.,-b);
-                    p.z+=.006*gather;
-                    shade+=.19*gather;
-                    if (j>=10 && j<=15 && b>-.04) dye=denim*.76;
+                    double gather=wrinkle*std::max(.16,-b)*(.69+.63*compression);
+                    p.z+=.007*gather;
+                    p.x-=.005*gather*a;
+                    shade+=.21*gather;
+                    if (j>=10 && j<=15 && b>-.04) dye=denim*.8;
                 }
                 if (j>=15 && j<=19) {
                     double taper=smooth(14.,17.,j)*(1.-smooth(17.,20.,j));
@@ -389,9 +661,21 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
                     p.z+=taper*.006*wrinkle;
                     shade+=taper*.092*wrinkle;
                 }
-                if(j==20 || j==21) shade*=.95+.05*cos(9.*a+2.1*b+j);
-                if (out>.983 && j>5) shade*=.78;
-                shade*=.978+.073*b+.061*out;
+                if (j>=18 && j<=21) {
+                    double pleat=cos(8.*a+2.1*b+j-.53*weight);
+                    p.z+=.004*pleat*b;
+                    shade*=.95+.084*pleat;
+                }
+                if (out>.983 && j>5) shade*=.75;
+                if (out>.7 && b<-.3 && j>5) shade*=1.09;
+                shade*=.978+.068*b+.072*out;
+                if (pose.down>0.) {
+                    // Bring the thigh into a closed trouser seat when
+                    // lifting the knee rather than cutting off its top.
+                    double gather=1.-pose.down*smooth(20.,23.,j)*.56;
+                    Vec v=planes[j].at(p.x*gather,p.y-trousers.begin()[j].y,p.z*gather)-origin;
+                    p={dot(v,x),dot(v,u),dot(v,f)};
+                }
                 if (j<20) return;
                 // Hide the waistband beneath the parka even at full
                 // stride. Only the upper leg is constrained by the seam.
@@ -404,10 +688,14 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
                 double center=drape(inner,height)-.008;
                 double inset=std::clamp(depth,center-limit,center+limit);
                 Vec fit=(lateral*(inner-outer)+body.front*(inset-depth))*smooth(.743,.811,height);
-                p=p+Vec{dot(fit,x),dot(fit,u),dot(fit,f)};
+                p=p+Vec{dot(fit,x),dot(fit,u),dot(fit,f)}*(1.-smooth(.08,.7,pose.down));
             });
         if (boots) {
             model.material=3;
+            Vec bendVector=knee-ankle-footUp*dot(knee-ankle,footUp);
+            auto bootAt=[&](double a,double h,double b) {
+                return foot.at(a,h,b)+bendVector*(.115*smooth(.093,.193,h));
+            };
             auto last=[](Vec& p,double& shade,int row,double a,double b) {
                 p.y+=.024*smooth(.58,1.,b)+.006*smooth(.67,1.,-b);
                 p.x*=1.+.069*b-.057*cos(5.*b);
@@ -427,24 +715,39 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
                         p.y+=.017*b;
                         if (b>.68 || b<-.41) dye=leather;
                     }
-                    if (j>=6) {p.y+=.018*b+.004*a; dye=lining;}
+                    if (j>=6) {p.y+=.018*b+.004*a; dye=j==6 ? welt : lining;}
                     double bendBoot=.115*smooth(.093,.193,p.y);
-                    p.x+=bendBoot*dot(knee-ankle,shoeAxis);
-                    p.z+=bendBoot*dot(knee-ankle,foot.front);
+                    p.x+=bendBoot*dot(bendVector,shoeAxis);
+                    p.z+=bendBoot*dot(bendVector,foot.front);
                     if (j==4 || j==5) shade*=.92+.16*a*s;
                 });
             if (!lowDetail) {
                 for(int j=0;j<4;j++) {
-                    double y=.092+.02*j, d=.134-.02*j-.004*j*(3.-j);
-                    double sign=j%2 ? 1. : -1.;
-                    model.cord(flax,footUp,{{foot.at(-sign*.039,y,d-.012),.0032},
-                        {foot.at(0,y+.006,d),.0033},{foot.at(sign*.039,y+.012,d-.017),.0032}},4);
+                    double y=.091+.019*j, d=.135-.022*j-.006*j*(3.-j);
+                    for (double sign:{-1.,1.}) {
+                        Vec eyelet=bootAt(-sign*.039,y,d-.014);
+                        model.material=1;
+                        model.cord(flax*.84,footUp,{{eyelet,.0027},
+                            {bootAt(0,y+.007,d+.002*sign),.003},
+                            {bootAt(sign*.039,y+.014,d-.02),.0027}},4);
+                        if (sign==-s) {
+                            model.material=6;
+                            model.cord(brass,footUp,{{eyelet-shoeAxis*(s*.005),.0055},
+                                {eyelet+shoeAxis*(s*.003),.0055}},6);
+                        }
+                    }
                 }
-                model.cord(leather,shoeAxis,{{foot.at(0,.039,-.088),.019,.006},
-                    {foot.at(0,.105,-.076),.015,.007},{foot.at(0,.166,-.071),.009,.004},
-                    {foot.at(0,.202,-.067),.009,.004},{foot.at(0,.172,-.057),.008,.004}});
-                model.cord(leather,footUp,{{foot.at(.048*s,.048,.102),.007},
-                    {foot.at(.063*s,.077,.019),.012},{foot.at(.057*s,.134,-.022),.009}});
+                model.material=3;
+                // Stiff heel counter below a supple suede collar.
+                model.cord(leather,footUp,{{bootAt(-.053,.064,-.033),.013,.005},
+                    {bootAt(-.043,.075,-.068),.023,.006},{bootAt(0,.079,-.085),.027,.007},
+                    {bootAt(.043,.075,-.068),.023,.006},{bootAt(.053,.064,-.033),.013,.005}});
+                model.cord(saddle,shoeAxis,{{bootAt(0,.047,-.091),.015,.006},
+                    {bootAt(0,.092,-.09),.016,.005},{bootAt(0,.121,-.073),.013,.006},
+                    {bootAt(0,.166,-.073),.01,.005},{bootAt(0,.196,-.069),.01,.004},
+                    {bootAt(0,.198,-.057),.01,.004},{bootAt(0,.166,-.055),.01,.004}});
+                model.cord(leather,footUp,{{bootAt(.048*s,.048,.102),.007},
+                    {bootAt(.063*s,.077,.019),.012},{bootAt(.057*s,.134,-.022),.009}});
             }
         } else {
             // Tuck the sock into the moving trouser leg. A rigid vertical
@@ -465,14 +768,35 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
 
         // The elbow leads the arm swing. Relax one hand forward at
         // rest, draw both elbows up when running, open for balance in air.
-        double pump=-s*(reachPhase-.16*weight);
-        double upperAngle=-.19+.123*s*rest+pump*(.554+.152*run)-.07*run+.138*air;
-        double lowerAngle=upperAngle+.54+.284*motion+.488*run+.076*pump;
-        Vec shoulder=body.at(.164*s,1.347,-.013);
-        Vec elbow=shoulder+lateral*(s*(.056+.014*run+.139*air))
-                    +(forward*sin(upperAngle)-spine*cos(upperAngle))*(.293-.072*air);
-        Vec wrist=elbow+lateral*(s*(.011-.024*pump+.109*air))
-                    +(forward*sin(lowerAngle)-spine*cos(lowerAngle))*(.248-.036*air);
+        double pump=-s*(reachPhase-.175*weight);
+        double upperAngle=-.211+.089*s*ease+pump*(.541+.102*run)-.061*run+.138*air;
+        double lowerAngle=upperAngle+.544+.228*motion+.611*run+.174*pump
+                          +.091*s*rest+.038*breath;
+        Vec shoulder=body.at((.166-.017*pose.curl)*s,1.337-.012*s*ease+.006*breath,-.002+.011*pump);
+        Vec elbow=shoulder+lateral*(s*(.063+.018*run+.139*air-.006*s*ease))
+                    +(forward*sin(upperAngle)-spine*cos(upperAngle))*(.291-.072*air);
+        Vec wrist=elbow+lateral*(s*(.007-.034*pump+.109*air-.025*run))
+                    +(forward*sin(lowerAngle)-spine*cos(lowerAngle))*(.251-.036*air);
+        Vec palm{};
+        if(pose.down>0.) pose.arms(s,shoulder,elbow,wrist,palm);
+        // Reach back to the belt, then bring the lamp forward. Swing the
+        // upper arm and forearm separately, preserving both bone lengths.
+        Vec aim{};
+        double draw=side==1 ? peer.drawLight : 0.;
+        if (draw>0.) {
+            double grab=smooth(0.,.235,draw), raise=smooth(.24,.94,draw);
+            double pitch=asin(std::clamp(dot(look,u),-1.,1.));
+            double sweep=sin(raise*3.14159265359);
+            double humerus=mix(-.68,.265+.58*pitch-.053*motion,raise)+.09*sweep;
+            double lower=mix(.24,1.99+.73*pitch,raise)+.16*sweep;
+            Vec arm=unit(x*(.31+.22*sweep)+f*sin(humerus)-u*cos(humerus));
+            Vec forearm=unit(x*(-.104+.27*sweep)+f*sin(lower)-u*cos(lower));
+            Vec current=unit(wrist-elbow);
+            elbow=shoulder+unit(unit(elbow-shoulder)*(1.-grab)+arm*grab)*.29;
+            wrist=elbow+unit(current*(1.-grab)+forearm*grab)*.25;
+            double elevation=mix(-1.25,pitch+.054,raise)+.014*motion*weight;
+            aim=unit(f*cos(elevation)+u*sin(elevation)+x*(.22*sweep-.044*raise));
+        }
         auto sleeve=[&](double t,double r,double d,double light=1.) {
             Vec center=t<1.? wrist+(elbow-wrist)*t : elbow+(shoulder-elbow)*(t-1.);
             if(t>.64 && t<1.36) {
@@ -484,51 +808,66 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
         // Use one continuous raglan sleeve. Folds run diagonally inward
         // toward the crook of the elbow, with a dark woven outer panel.
         model.material=1;
-        model.cord(shell,lateral,{sleeve(.018,.036,.039,.76),sleeve(.096,.043,.048),
-            sleeve(.123,.054,.056),sleeve(.173,.056,.063),
-            sleeve(.22,.051,.059),sleeve(.31,.054,.061),sleeve(.42,.057,.063),
-            sleeve(.585,.061,.066),sleeve(.698,.059,.07),sleeve(.773,.063,.067),
-            sleeve(.839,.055,.059),sleeve(.92,.061,.067),
-            sleeve(.99,.063,.069),sleeve(1.063,.061,.064),
-            sleeve(1.119,.062,.068),sleeve(1.183,.063,.068),
-            sleeve(1.315,.066,.073),sleeve(1.52,.064,.073),
-            sleeve(1.726,.067,.076),sleeve(1.84,.07,.077),
-            sleeve(1.943,.066,.073),sleeve(2.,.062,.068),
-            {shoulder+spine*.027-lateral*(s*.008),.056,.063},
-            {shoulder+spine*.043-lateral*(s*.019),.046,.055},
-            {shoulder+spine*.05-lateral*(s*.042),.027,.038}},16,
+        model.cord(shell,lateral,{sleeve(.01,.037,.04,.66),sleeve(.11,.043,.049,.86),
+            sleeve(.137,.053,.059,1.06),sleeve(.19,.059,.063),
+            sleeve(.232,.054,.058),sleeve(.321,.055,.06),sleeve(.475,.058,.064),
+            sleeve(.586,.059,.065),sleeve(.692,.062,.068),sleeve(.763,.065,.068),
+            sleeve(.839,.057,.062),sleeve(.916,.064,.07),
+            sleeve(.99,.059,.066),sleeve(1.063,.062,.068),
+            sleeve(1.131,.065,.064),sleeve(1.21,.062,.066),
+            sleeve(1.316,.062,.068),sleeve(1.516,.066,.072),
+            sleeve(1.69,.07,.078),sleeve(1.817,.069,.077),
+            sleeve(1.92,.066,.076),sleeve(2.,.063,.071),
+            {shoulder+spine*.024-lateral*(s*.006),.056,.065},
+            {shoulder+spine*.045-lateral*(s*.016),.045,.056},
+            {shoulder+spine*.062-lateral*(s*.038),.029,.04},
+            {shoulder+spine*.067-lateral*(s*.055),.017,.025}},16,
             [&](Vec& p,double& shade,int j,double a,double b,Vec& dye){
                 double out=a*s;
-                double wrinkle=sin(7.*a+3.2*b+2.4*j+.6*side);
-                if (j<=6) {
-                    p.y+=.012*out-.006*b;
-                    if(j>=2) {
-                        p.x+=.004*wrinkle;
-                        p.z+=.004*wrinkle;
-                        shade+=.114*wrinkle;
-                    }
+                // Creases converge at the wrist and elbow. Keep the
+                // outside of the loaded elbow taut as the arm flexes.
+                double tuck=sin(4.8*out-2.7*b+2.02*j+.7*s);
+                double stress=smooth(5.,9.,j)*(1.-smooth(14.,17.,j));
+                double fold=tuck*((j>=2 && j<=6?.005:0.)+stress*(.006+.0035*b));
+                if (j<=6) p.y+=.013*out-.009*b+.003*tuck;
+                if (j>=7 && j<=15) p.y+=.009*out*sin(1.22*j)+.006*b;
+                if (j>=16 && j<=21) {
+                    p.y+=.022*b-.018*out;
+                    p.x-=.008*s*b;
+                    fold+=.0035*sin(4.1*out-4.3*b+1.27*j);
                 }
-                if (j>=8 && j<=15) {
-                    p.y+=.01*out*sin(1.26*j)+.005*b;
-                    p.z+=.005*wrinkle*(.6+b);
-                    shade+=.136*wrinkle*(.6+b);
-                }
-                if (j==16 || j==17) p.y+=.021*b;
-                if (j>15) p.x-=.004*s*b;
-                if (j>=17 && j<=21) p.y-=.019*out+.013*b;
+                p.x+=a*fold;
+                p.z+=b*fold;
                 if (j>=19) dye=yoke;
                 if (j<=1) dye=storm;
-                if (j>=6 && j<=14 && b<-.29) {
-                    double panel=smooth(5.,9.,j)*(1.-smooth(12.,15.,j));
-                    dye=shell+(storm-shell)*(.79*panel);
-                }
-                shade*=.94+.12*out+.016*b;
+                if (j>=6 && j<=14 && b<-.28) dye=shell+(storm-shell)*(.65*stress);
+                if (j>=3 && j<=18 && out<-.64) dye=shell*.78;
+                shade*=.94+.11*out+.032*b+18.*fold;
+                if (j>=18) shade*=1.-.29*smooth(.24,.8,-out);
             });
+        if (coat && !lowDetail) {
+            // The tab sits over the outside wrist. A bias-cut cuff
+            // follows the forearm, leaving the glove free to rotate.
+            Vec upArm=unit(elbow-wrist), alongCuff=unit(cross(upArm,lateral));
+            Basis cuff{wrist,cross(alongCuff,upArm),upArm,alongCuff};
+            model.cord(storm,upArm,{{cuff.at(.01*s,.019,-.043),.011,.004},
+                {cuff.at(.041*s,.029,-.031),.012,.005},
+                {cuff.at(.048*s,.034,.003),.011,.005},
+                {cuff.at(.034*s,.031,.038),.008,.004}},6);
+            model.material=6;
+            model.form(cuff.shifted(.051*s,.034,.002),brass,
+                {{-.006,.002,.002},{0,.004,.007},{.006,.002,.002}},8);
+        }
 
+        if (draw>=.21) {
+            light=torchGrip(model,peer,wrist,x,aim);
+            continue;
+        }
         // A naturally pronated hand. Index through little finger have
         // progressively more curl and the thumb opposes them at the palm.
         model.material=gloves ? 3 : 4;
         Vec handUp=unit(elbow-wrist+spine*(.028+.051*rest)+forward*.011);
+        if (pose.down>0.) handUp=unit(GroundPose::blend(handUp,palm,pose.down));
         Vec handFront=unit(cross(handUp,lateral)-lateral*(s*.211));
         Vec handRight=unit(cross(handFront,handUp));
         Basis hand{wrist,handRight,handUp,cross(handUp,handRight)};
@@ -564,12 +903,20 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
             {hand.at(-.038*s,-.109,.037),.004}},8);
     }
 
+    if (pose.down>0.) {
+        model.material=2;
+        model.form(body.shifted(0,.929,0),denim*.83,
+            {{-.119,.073,.072,-.024},{-.099,.134,.095,-.024},
+             {-.055,.171,.122,-.012},{.011,.178,.117},
+             {.063,.155,.096},{.092,.113,.073}},16,.12,
+            [&](Vec& p,double&,int,double,double){p=p*pose.down;});
+    }
     // Fit the front placket, underarm inserts and pockets to the same
     // changing cross sections as the shell, including the raised hem.
     model.material=1;
     const std::initializer_list<Slice> cut={
-        {.821,.179,.117,-.012,0,.56},{.829,.192,.147,-.012,0,.72},
-        {.838,.199,.152,-.012,0,.94},{.862,.201,.147,-.009},
+        {.812,.179,.124,-.012,0,.56},{.822,.2,.152,-.012,0,.73},
+        {.832,.205,.154,-.012,0,1.04},{.862,.201,.148,-.009},
         {.904,.195,.138,-.006},{.952,.182,.131,-.003},
         {.974,.176,.129,-.003},{.993,.168,.119,-.003,0,.76},
         {1.021,.159,.114,-.004,0,.88},{1.039,.16,.125,-.002,0,1.07},
@@ -584,7 +931,16 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
         double curl=sin(13.*a+2.*b+p.y*4.21);
         double pinch=sin(a*8.+p.y*32.)*sin(b*3.-p.y*14.);
         if(row<7) {
-            p.y+=(.037*b+.007*curl+.008*a)*(7.-row)/7.;
+            double drop=(7.-row)/7.;
+            double rear=smooth(.08,.88,-b);
+            double pleat=sin(12.3*a+.76*row+1.24*weight+.84*reachPhase);
+            p.y+=(.039*b+.006*curl+.01*a)*drop;
+            if (coat) {
+                p.y-=rear*drop*(.024*smooth(0.,.26,std::abs(a))-.006);
+                p.z-=rear*drop*(.012+.008*pleat+.014*motion);
+                p.x+=.005*pleat*a*drop;
+                shade+=.093*pleat*rear;
+            }
             p.z+=.004*curl+drape(p.x,p.y);
             if (row<2) dye=storm;
         } else if(row<16) {
@@ -595,11 +951,18 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
             shade+=.075*tuck+.075*pinch;
         } else if (row<22) {
             p.y+=.02*a*a-.013*b+.009*a;
-            p.z+=.004*curl;
+            p.z+=.004*curl+.005*breath*std::max(0.,b);
         }
         if (row>=19) dye=yoke;
+        if(row<12 && pose.down>0.) {
+            double knee=pose.kneel?1.-smooth(-.43,.39,a):1.;
+            double tuck=pose.down*(1.-smooth(.84,1.077,p.y))*smooth(-.53,.82,b);
+            p.y+=tuck*(.068+.096*knee-.036*pose.curl);
+            p.z+=tuck*.027;
+        }
         if (row<=18 && row>6 && fabs(a)>.91) dye=storm;
-        shade*=.96+.048*curl-.24*smooth(.48,.98,-b)*smooth(.92,1.06,p.y);
+        double occlusion=(peer.outfit&64) ? .29 : .092;
+        shade*=.96+.048*curl-occlusion*smooth(.48,.98,-b)*smooth(.849,1.02,p.y);
     };
     model.form(body,shell,cut,32,.053,sculpt);
     auto seam=[&](int row,double a,double extra=.004) {
@@ -631,21 +994,26 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
             // Contrast tape at the yoke and a diagonal map pocket.
             for (int side:{-1,1}) {
                 double s=double(side);
+                model.material=1;
                 model.cord(shell*.83,spine,{{seam(19,0),.004},{seam(19,.19*s),.004},
                     {seam(19,.39*s),.004},{seam(19,.58*s),.004},{seam(19,.76*s),.003}});
                 model.cord(storm,lateral,{{seam(2,.37*s),.006},
                     {seam(3,.466*s),.009},{seam(4,.624*s),.009},
                     {seam(5,.761*s),.008},{seam(6,.792*s),.004}});
+                model.material=6;
                 model.cord(brass,lateral,{{seam(4,.65*s,.011),.004},
                     {seam(5,.736*s,.011),.004}});
             }
+            model.material=1;
             model.cord(storm,lateral,{{seam(14,-.24),.006},
                 {seam(16,-.342),.006},{seam(18,-.433),.006}});
+            model.material=6;
             model.cord(brass,lateral,{{seam(17,-.41,.012),.004},
                 {seam(18,-.435,.013),.004}});
         }
         // A slouched hood behind the nape and an asymmetric rolled
         // merino neck warmer tucked into the open storm collar.
+        model.material=1;
         model.form(body,flax,{{1.251,.053,.04,-.158,0,.47},{1.292,.118,.064,-.148,0,.76},
             {1.32,.147,.072,-.132},{1.348,.158,.082,-.124,0,1.07},
             {1.373,.166,.097,-.106,0,.81},{1.393,.171,.128,-.073},
@@ -653,9 +1021,10 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
             {1.441,.081,.081,-.021,0,.66}},24,.044,
             [](Vec& p,double& shade,int j,double a,double b) {
                 double t=sin(a*7.+j*.52);
-                p.y+=.026*a*t+.011*b-.044*std::max(0.,-b);
-                p.z+=.009*t;
-                shade*=.92+.141*t;
+                double fold=sin(5.*a-1.94*j);
+                p.y+=.024*a*t+.011*b-.044*std::max(0.,-b);
+                p.z+=.009*t+.006*fold;
+                shade*=.916+.129*t+.079*fold;
             });
         model.form(body,shirt,{{1.336,.086,.074,.043,0,.61},
             {1.35,.104,.103,.048},{1.365,.113,.107,.047,0,1.09},
@@ -669,55 +1038,34 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
                 p.z+=.021*a*a*(1.-fold);
                 shade*=.93+.098*a-.09*cos(7.*a+.21*j);
             });
+    }
+    if (peer.outfit&64) {
         model.material=3;
-        Basis pack=body.shifted(.003+.006*weight,1.126-.008*motion,-.195);
-        model.form(pack,leather,{{-.174,.114,.048,0,0,.72},{-.157,.144,.082},
-            {-.098,.152,.089,0,0,1.12},{.043,.149,.085,0,0,.78},
-            {.133,.142,.079},{.166,.126,.073},{.19,.104,.064},{.205,.042,.031}},16,.34);
-        model.form(pack,saddle,{{.014,.134,.058,-.024,0,.53},{.022,.151,.073,-.025},
-            {.036,.153,.078,-.023,0,1.09},{.086,.148,.09,-.009},
-            {.147,.146,.09,.001},{.177,.112,.062,.006,0,1.06},
-            {.184,.057,.046}},16,.31,[](Vec& p,double&,int j,double a,double b) {
-                if(j<4) p.y+=(.041*a*a+.012*b)*(4.-j)/4.;
-            });
-        if (!lowDetail) {
-            model.cord(welt,spine,{{pack.at(-.128,.056,-.075),.004},
-                {pack.at(-.088,.03,-.097),.004},{pack.at(0,.02,-.103),.004},
-                {pack.at(.088,.03,-.097),.004},{pack.at(.128,.056,-.075),.004}});
-            model.form(pack.shifted(0,.079,-.096),leather,
-                {{-.024,.005,.009},{0,.026,.01},{.024,.005,.009}},8);
-            model.form(pack.shifted(0,.079,-.106),welt,
-                {{-.012,.002,.004},{0,.013,.006},{.012,.002,.004}},8);
-        }
-        // Shoulder straps, flap keepers, and side bellows pockets.
+        Vec packUp=unit(spine+lateral*(.026*weight+.019*ease)-forward*(.043+.018*motion));
+        Vec packRight=unit(cross(forward+lateral*(.027*stride),packUp));
+        Vec packBase=body.at(-.002+.006*weight,1.113-.007*motion-.009*stride*weight,-.185-.012*run);
+        Basis pack{packBase,packRight,packUp,cross(packUp,packRight)};
+        addRucksack(model,pack);
+        // The padded shoulder harness makes a continuous loop from the
+        // top of the load to its hip belt. Anchor the adjusting webbing
+        // directly to the moving backpack.
         for (int i:{-1,1}) {
             auto at=[&](double a,double b,double c) { return body.at(a*i,b,c); };
-            model.cord(leather,lateral,{{at(.103,1.236,-.221),.026,.011},
-                {at(.119,1.307,-.165),.025,.012},{at(.146,1.383,-.082),.025,.012},
-                {at(.141,1.407,-.022),.024,.013},{at(.132,1.397,.052),.024,.013},
+            model.material=3;
+            model.cord(leather,lateral,{{pack.at(.096*i,.117,.027),.026,.011},
+                {at(.117,1.297,-.153),.027,.012},{at(.145,1.376,-.079),.026,.013},
+                {at(.142,1.401,-.022),.026,.014},{at(.131,1.397,.052),.024,.013},
                 {seam(21,.663*i,.012),.024,.013},{seam(19,.648*i,.012),.022,.013},
                 {seam(17,.652*i,.012),.022,.012},{seam(15,.747*i,.011),.021,.01},
                 {seam(13,.934*i,.011),.019,.01},{at(.162,1.079,-.042),.014,.009},
-                {at(.134,1.011,-.184),.014,.009}},8);
-            double offset=.081*i;
-            model.cord(lining,lateral,{{pack.at(offset,-.123,-.077),.016,.007},
-                {pack.at(offset,-.053,-.094),.016,.006},{pack.at(offset,.001,-.101),.016,.008},
-                {pack.at(offset,.072,-.102),.016,.008},{pack.at(offset,.15,-.087),.017,.006},
-                {pack.at(offset,.179,-.053),.017,.007},{pack.at(offset,.17,.01),.016,.008}});
-            model.form(pack.shifted(.142*i,-.064,.005),saddle,{{-.077,.018,.044,0,0,.54},
-                {-.064,.037,.062},{.017,.035,.064},{.022,.039,.061,0,0,.67},
-                {.052,.031,.057},{.058,.017,.045}},12,.21);
+                {pack.at(.128*i,-.098,.012),.014,.009}},8);
             if (!lowDetail) {
-                Basis buckle=pack.shifted(offset,-.004,-.104);
-                model.cord(brass,forward,{{buckle.at(-.02,-.014,0),.004},
-                    {buckle.at(.02,-.014,0),.004},{buckle.at(.02,.016,0),.004},
-                    {buckle.at(-.02,.016,0),.004},{buckle.at(-.02,-.014,0),.004}});
-                model.cord(welt,lateral,{{pack.at(offset,-.084,-.101),.009,.007},
-                    {pack.at(offset,-.016,-.103),.012,.007}});
+                model.material=6;
                 model.cord(brass,lateral,{{seam(16,.7*i,.026),.023,.006},
                     {seam(17,.654*i,.026),.022,.006}});
             }
         }
+        model.material=3;
         // Curved waist harness tracks the darted shell and sits in
         // the gap between the lower pockets and the climbing pack.
         model.form(body,lining,{{.977,.181,.135},{.982,.186,.14},
@@ -726,31 +1074,27 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail) 
         model.form(body.shifted(.022,.982,.139),saddle,{{-.018,.029,.008},
             {-.014,.034,.011},{.017,.035,.011},{.021,.031,.008}},8,.35);
         if(!lowDetail) {
+            model.material=6;
             model.form(body.shifted(.024,.982,.149),brass,{{-.011,.019,.002},
                 {.01,.019,.002}},8,.41);
-            // A small enamelled bottle inside the right pouch.
-            auto flask=pack.shifted(.143,-.047,.005);
-            model.form(flask,{.208,.416,.439},{{-.012,.034,.04},
-                {.083,.037,.042},{.099,.028,.03},{.109,.018,.019}},12);
-            model.form(flask,welt,{{.106,.022,.022},{.121,.022,.022},
-                {.125,.005,.005}},12);
-        }
-        model.material=1;
-        // A soft, rolled teal rain cover held under the pack.
-        const Basis roll{pack.at(0,-.15,-.047),forward,lateral,spine};
-        model.form(roll,{.225,.389,.376},{{-.17,.002,.002,0,0,.32},
-            {-.173,.021,.021,0,0,.65},{-.178,.03,.03,0,0,.94},
-            {-.174,.039,.039,0,0,.44},{-.176,.042,.042,0,0,.71},
-            {-.17,.057,.057},{-.106,.044,.047},{-.037,.054,.056},
-            {.044,.053,.052},{.11,.045,.045},{.163,.058,.054},{.174,.04,.038,0,0,.7},
-            {.172,.035,.035,0,0,.47},{.176,.028,.027},{.17,.016,.015,0,0,.6},
-            {.17,.002,.002,0,0,.36}},16);
-        for(int side:{-1,1}) {
-            model.material=3;
-            double a=.107*side;
-            model.form(roll,saddle,{{a-.013,.05,.051},{a+.013,.05,.051}},12);
         }
     }
-    explorerHead(model,peer,body,u,x,f,lateral,forward,stride,weight);
+    Vec headUp=u,headRight=x,headFront=f;
+    if (pose.down>0.) {
+        headUp=unit(GroundPose::blend(u,spine+forward*(.048+.088*pose.curl),pose.down));
+        headRight=unit(GroundPose::blend(x,lateral+forward*(.117*pose.curl),pose.down));
+        headFront=unit(cross(headUp,headRight));
+        headRight=cross(headFront,headUp);
+        if (pose.curl>0.) {
+            // The sleeping head settles onto the arm, independent of
+            // camera pitch while orbiting the resting character.
+            double pitch=std::clamp(dot(look,u),-.52,.48);
+            headUp=unit(headUp+headFront*(pose.curl*pitch));
+            headFront=cross(headUp,headRight);
+        }
+    }
+    explorerHead(model,peer,body,headUp,headRight,headFront,lateral,forward,stride,weight);
+    if(pose.down>0.) pose.compress(m,firstVertex);
+    return light;
 }
 } // namespace skybox

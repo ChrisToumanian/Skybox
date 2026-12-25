@@ -1,4 +1,5 @@
 #include "client/plants.hpp"
+#include "scenery.hpp"
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -34,6 +35,55 @@ static void landscapeCheck() {
     require(hollows>100,"missing terrain occlusion");
 }
 
+static void groundFloraCheck() {
+    using plants::GroundKind;
+    struct Habitat {
+        Sample site;
+        GroundKind first, second;
+    };
+    constexpr Habitat habitats[] = {
+        {{27.,.15,.08,.78,.14}, GroundKind::BarrelCactus, GroundKind::Ocotillo},
+        {{28.,.09,.14,.22,.73}, GroundKind::Gentian, GroundKind::Paintbrush},
+        {{33.,.15,.02,.56,.5}, GroundKind::Lupine, GroundKind::BlackEyedSusan},
+        {{28.,.09,.08,.54,.69}, GroundKind::LilyOfTheValley, GroundKind::RedTrillium},
+        {{11.,.07,.05,.76,.52}, GroundKind::Heliconia, GroundKind::SpiderLily}
+    };
+    for (const auto& habitat : habitats) {
+        int found[3]{};
+        for (uint32_t seed=1; seed<=384; ++seed) {
+            auto kind=plants::groundKind(habitat.site,seed,.19);
+            require(kind==GroundKind::Original || kind==habitat.first || kind==habitat.second,
+                    "ground plant outside its habitat");
+            int slot=kind==GroundKind::Original?0:kind==habitat.first?1:2;
+            if (found[slot]++) continue;
+            auto render=[&](double distance) {
+                Mesh mesh;
+                auto placed=plants::groundPlant(mesh,{1.,0.,-2.},.8,seed,distance,habitat.site,.19);
+                require(placed==(slot!=0) && placed==!mesh.indices.empty(), "ground plant fallback");
+                for (auto index : mesh.indices)
+                    require(index<mesh.vertices.size(), "ground plant index");
+                for (auto& v : mesh.vertices) {
+                    require(Vec(v.pos).length()<6 && Vec(v.normal).length2()>.98,
+                            "ground plant bounds or normal");
+                    require(v.uv.z>=0 && v.uv.z<.25 && v.material.x>=plants::Blade &&
+                            v.material.x<plants::SedgeBlade, "ground plant wind or material");
+                }
+                return mesh;
+            };
+            auto close=render(5.), repeat=render(5.), mid=render(32.), farPlant=render(87.);
+            require(close.indices==repeat.indices && close.vertices.size()==repeat.vertices.size(),
+                    "non-repeatable ground plant topology");
+            for (size_t i=0; i<close.vertices.size(); ++i)
+                require((Vec(close.vertices[i].pos)-Vec(repeat.vertices[i].pos)).length2()<1.e-10,
+                        "non-repeatable ground plant geometry");
+            if (slot)
+                require(close.vertices.size()>mid.vertices.size() && mid.vertices.size()>farPlant.vertices.size()
+                        && farPlant.vertices.size()<100, "ground plant LOD");
+        }
+        require(found[0]>192 && found[1]>0 && found[2]>0, "ground plant spawn distribution");
+    }
+}
+
 static Mesh garden(double distance) {
     Mesh m;
     for (uint32_t i = 1; i <= 24; ++i) {
@@ -50,8 +100,126 @@ static Mesh garden(double distance) {
     return m;
 }
 
+// Sample actual chart cells around the globe. Restrict this to 15 metres,
+// where the distant slope rejection and outer fade do not apply.
+static void groveCheck() {
+    using plants::TreeForm;
+    Planet p;
+    p.seed = 973121;
+    std::array<int, size_t(TreeForm::Empty)> seen{};
+    constexpr int samples = 2500;
+    for (int i = 0; i < samples; ++i) {
+        double y = (i + .5) * 2. / samples - 1., radius = sqrt(1. - y * y), a = 2.399963 * i;
+        Vec at{radius * cos(a), y, radius * sin(a)};
+        scenery::scatterCells(p, at, 8.5, 15., 3,
+            [&](Vec n, double, double patch, double roll, scenery::Random rng) {
+                auto s = sample(p, n);
+                if (s.height < .66 || s.height > 110 || s.heat < .16 ||
+                    (s.heat < .33 && s.height > 62.) || (s.heat < .35 && s.height > 38. + 143. * s.heat))
+                    return;
+                double grove = noise(n * p.radius / 39., p.seed + 361);
+                auto form = plants::chooseTree(s, patch, grove, roll, rng.n);
+                if (form != TreeForm::Empty)
+                    ++seen[size_t(form)];
+            });
+    }
+    for (size_t i = 0; i < seen.size(); ++i) {
+        require(seen[i] > 0, "unreachable tree species");
+        auto form = TreeForm(i);
+        if (form < TreeForm::Conifer)
+            continue;
+        Mesh a, b, farTree;
+        double height = form == TreeForm::Conifer ? 4.27 : 9.;
+        plants::growTree(a, {}, height, 231, 5., form, .23);
+        plants::growTree(b, {}, height, 231, 5., form, .23);
+        plants::growTree(farTree, {}, height, 231, 96., form, .23);
+        require(a.vertices.size() == b.vertices.size() && a.indices == b.indices, "unstable tree");
+        require(!farTree.indices.empty() && farTree.vertices.size() * 2 < a.vertices.size(),
+                "invalid tree LOD");
+        require((Vec(a.vertices.front().pos) - Vec(farTree.vertices.front().pos)).length() < 1.e-6,
+                "tree moved between detail levels");
+        for (size_t j = 0; j < a.vertices.size(); ++j)
+            require((Vec(a.vertices[j].pos) - Vec(b.vertices[j].pos)).length2() < 1.e-10,
+                    "unrepeatable tree geometry");
+        for (const auto* mesh : {&a, &farTree}) {
+            double bottom = 0., top = 0.;
+            for (auto index : mesh->indices)
+                require(index < mesh->vertices.size(), "bad tree index");
+            for (const auto& v : mesh->vertices) {
+                require(Vec(v.pos).length() < 16. && Vec(v.normal).length() > .98, "bad tree vertex");
+                require(v.material.x >= plants::Spruce && v.material.x < plants::JoshuaBark + 1,
+                        "bad tree material");
+                bottom = std::min(bottom, double(v.pos.y));
+                top = std::max(top, double(v.pos.y));
+            }
+            require(bottom < -.1 && top > 1.5, "missing tree root or canopy");
+        }
+    }
+    Mesh mature, distant;
+    plants::growTree(mature, {}, 11., 55291, 5., TreeForm::Conifer, .12);
+    plants::growTree(distant, {}, 11., 55291, 96., TreeForm::Conifer, .12);
+    require(distant.vertices.size() < 260 && distant.vertices.size() * 5 < mature.vertices.size(),
+            "distant fir too dense");
+    auto tip = [](const Mesh& tree) {
+        Vec top{};
+        for (const auto& v : tree.vertices)
+            if (int(v.material.x) == plants::Bark && v.pos.y > top.y)
+                top = v.pos;
+        return top;
+    };
+    require(tip(distant).y > 10.9 && (tip(distant) - tip(mature)).length() < .05,
+            "fir canopy shifted between detail levels");
+}
+
+// Unequal dimensions, a non-unit base cell and two independent rotations
+// catch world/local mix-ups and texture coordinates stretched to fit a wall.
+static void stretchedBlockCheck() {
+    Chart chart{northFrame(unit({.53, .67, -.22})), {121., -370., 43.}};
+    Block b;
+    b.axes = orient(unit({-.24, .91, .33}), {1., .02, .53});
+    b.center = chart.toWorld({2., -1., 5.});
+    b.size = 1.64;
+    b.stretch = {3.4, 1.73, .084};
+    const double scale[] = {b.stretch.x, b.stretch.y, b.stretch.z};
+    constexpr int pack = materialCount - 1;
+    for (int slot : {0, pack}) for (bool ghost : {false, true}) {
+        b.finish = slot * 2 + 1;
+        Mesh mesh;
+        const int prior = assets[pack].kind;
+        assets[pack].kind = 7;
+        addBlock(mesh, chart, b, ghost);
+        assets[pack].kind = prior;
+        std::array<int, 6> faces{};
+        for (const auto& v : mesh.vertices) {
+            Vec p = b.axes.local(chart.toWorld(v.pos) - b.center);
+            Vec n = b.axes.local(chart.axes.world(v.normal));
+            double coord[] = {p.x, p.y, p.z}, normal[] = {n.x, n.y, n.z};
+            require(fabs(n.length2() - 1.) < 1.e-5 && dot(p, n) > 0., "invalid stretched normal");
+            require(v.material.x == (ghost ? 4 : 3) && v.material.y == (slot == pack ? 21 : 1) &&
+                    fabs(v.material.z - b.size) < 1.e-5, "wrong building finish or cell size");
+            for (int axis = 0; axis < 3; ++axis) {
+                double half = .5 * b.size * scale[axis];
+                require(fabs(coord[axis]) <= half + 1.e-5, "bevel outside stretched block");
+                if (fabs(normal[axis]) < .99999) continue; // rounded edge
+                int sign = normal[axis] > 0. ? 1 : -1;
+                ++faces[axis * 2 + (sign > 0)];
+                require(fabs(coord[axis] - sign * half) < 1.e-5, "stretched face misplaced");
+                int u = (axis + 1) % 3, w = (axis + 2) % 3;
+                double texU = 2. * coord[u] / b.size + scale[u] - 1.;
+                double texV = 2. * coord[w] * (axis == 2 ? 1 : sign) / b.size + scale[w] - 1.;
+                require(v.uv.z == axis && fabs(v.uv.x - texU) < 1.e-5 && fabs(v.uv.y - texV) < 1.e-5,
+                        "stretched wall lost texel density or flipped its pattern");
+            }
+        }
+        for (int count : faces)
+            require(count >= 4, "missing stretched face");
+    }
+}
+
 int main() {
     try {
+        stretchedBlockCheck();
+        groveCheck();
         auto map = plants::foliageAtlas();
         require(map == plants::foliageAtlas(), "unstable foliage texture");
         std::array<int, 8> samples{};
@@ -65,6 +233,7 @@ int main() {
         for (int n : samples)
             require(n > 500 && n < 120000, "missing foliage cutout");
         landscapeCheck();
+        groundFloraCheck();
         auto a = garden(4), b = garden(4), farMesh = garden(96);
         require(a.vertices.size() == b.vertices.size() && a.indices == b.indices,
                 "non-repeatable plant geometry");

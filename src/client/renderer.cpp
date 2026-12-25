@@ -33,7 +33,8 @@ Renderer::Renderer() {
     tags.init("tags.vert", "tags.frag");
     particles.init("particles.vert", "particles.frag");
     shelter.init(512);
-    travelerShadow.init(384);
+    travelerShadow.init(768);
+    canopy.init(1024);
     for (auto& layer : shadows) {
         layer[0].init(2048);
         layer[1].init(3072);
@@ -123,7 +124,7 @@ void Renderer::changed(const Blocks& blocks) {
             addLight(m, chart, b);
             if (d < 26. * 26.)
                 lights.push_back(&b);
-        } else if (type >= tv) {
+        } else if (type >= tv && (!building(type) || structural(type))) {
             furniture.add(m, chart, b);
             if (b.furniture() && assets[type].ready && b.finish % 2 == 0 && d < 26. * 26.)
                 lights.push_back(&b);
@@ -294,6 +295,19 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         }
     }
     if (dirty) {
+        // Cache the overhead silhouette on terrain/object changes only.
+        // The same field shades both the woods and the inside of buildings.
+        BindFramebuffer(framebuffer,canopy.fbo);
+        glViewport(0,0,canopy.res,canopy.res);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        depth.set("lightX", Vec{1,0,0});
+        depth.set("lightY", Vec{0,0,1});
+        depth.set("sun", Vec{0,1,0});
+        depth.set("span",80.);
+        terrain.draw();
+        objects.draw();
+        for (auto& screenMesh : screens)
+            if (screenMesh.count) screenMesh.draw();
         // Rain shelter uses a small orthographic depth map along the
         // direction of travel. Rebuild only with object or chart changes.
         BindFramebuffer(framebuffer, shelter.fbo);
@@ -309,13 +323,30 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         dirty = false;
     }
     const bool thirdPerson = v.cameraOffset.length2() > 0;
-    const bool drawPeople = thirdPerson || (planet.avatars && !v.visitors.empty());
+    const bool drawPeople = thirdPerson || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
+    // Keep the local beam plus the two nearest lamps, independently of how
+    // many users are connected. A distant player still has a glowing lens.
+    HandLight hand{}, nearby[2]{};
+    double distance[2]={38.*38.,38.*38.};
     if (drawPeople) {
         avatars.vertices.clear();
         avatars.indices.clear();
-        if (thirdPerson) traveler(avatars, chart, v.self);
+        if (thirdPerson) hand=traveler(avatars, chart, v.self);
+        else if (v.self.drawLight>0.) {
+            Vec right=chart.axes.local(v.body.axes.world({cos(v.yaw),0,sin(v.yaw)}));
+            hand=firstPersonLight(avatars,v.self,chart.toLocal(v.eye()),right,
+                                  chart.axes.local(v.body.axes.forward(v.yaw,v.pitch)));
+        }
         GLsizei localCount = GLsizei(avatars.indices.size());
-        for (auto& peer : v.visitors) traveler(avatars, chart, peer, (peer.foot-v.eye()).length2()>22.*22.);
+        for (auto& peer : v.visitors) {
+            double d=(peer.foot-v.eye()).length2();
+            auto light=traveler(avatars, chart, peer,d>22.*22.);
+            if (light.power<=0. || d>=distance[1]) continue;
+            int idx=d<distance[0] ? 0 : 1;
+            if (!idx) { nearby[1]=nearby[0]; distance[1]=distance[0]; }
+            nearby[idx]=light;
+            distance[idx]=d;
+        }
         people.upload(avatars);
         // The walker changes pose every frame. Only her own triangles are
         // redrawn here, keeping the two static landscape cascades cached.
@@ -345,6 +376,13 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     sky.set("celestialX",chart.axes.local({cos(rotation),0,sin(rotation)}));
     sky.set("celestialY",chart.axes.local({0,1,0}));
     sky.set("celestialZ",chart.axes.local({-sin(rotation),0,cos(rotation)}));
+    sky.set("planetDir",chart.axes.local(eveningPlanet(hour,clock)));
+    auto meteor=meteorAt(planet,unit(v.body.foot),clock);
+    sky.set("meteorHead",chart.axes.local(meteor.head));
+    sky.set("meteorTrail",chart.axes.local(meteor.trail));
+    sky.set("meteorPower",meteor.energy);
+    Vec airMass=unit(v.body.foot)*(planet.radius/4900.)+Vec{.0023*clock,.0003*clock,.00066*clock};
+    sky.set("convection",smooth(-.46,.35,noise(airMass,planet.seed+774)));
     texture(0, noiseMap);
     // A storm is a bank above its ground footprint, visible from outside
     // the rain. Avoid changing the whole sky when the player crosses it.
@@ -396,12 +434,21 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("grain", 0);
     scene.set("alpineAir",double(alpineAir));
     scene.set("eyeHeight",v.eye().length()-planet.radius);
-    scene.set("flashlight", int(state.flash));
-    scene.set("cameraOffset", chart.axes.local(v.cameraOffset));
+    int beams=0;
+    for (auto lamp : {hand, nearby[0], nearby[1]}) {
+        if (lamp.power<=0.) continue;
+        auto slot="["+std::to_string(beams++)+"]";
+        scene.set(("torchOrigin"+slot).c_str(),lamp.lens);
+        scene.set(("torchAxis"+slot).c_str(),lamp.axis);
+        scene.set(("torchPower"+slot).c_str(),lamp.power);
+    }
+    scene.set("beamCount", beams);
     scene.set("localFoot", chart.toLocal(v.body.foot));
     scene.set("thirdPerson", int(thirdPerson));
     texture(6,travelerShadow.depth);
     scene.set("travelerMap",6);
+    texture(12,canopy.depth);
+    scene.set("canopyMap",12);
     texture(5, groundMap);
     scene.set("groundMap", 5);
     texture(11,rockMap);
@@ -434,7 +481,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         // and animated screen, even before the server receives a placement.
         Mesh m;
         int type = b.finish/2;
-        if (type >= tv) {
+        if (type >= tv && (!building(type) || structural(type))) {
             furniture.add(m, chart, b);
             if (display(type)) furniture.bind(scene,clock,type);
         } else if (type == 3) addLight(m,chart,b);
@@ -455,30 +502,6 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         preview.draw();
         glDepthFunc(GL_LESS);
     }
-    // Blend projected drops and suspended motes into the geometry pass
-    // with the scene depth test still enabled. Neither writes depth.
-    double level = v.eye().length() - planet.radius;
-    if (rain > .01 || (planet.ocean && level < .25)) {
-        particles.use();
-        project(particles, v, aspect);
-        texture(6, shelter.depth);
-        particles.set("shelter", 6);
-        particles.set("pixelScale", 2. * viewScale / rh);
-        particles.set("altitude", level);
-        particles.set("radial", chart.axes.local(unit(v.eye())));
-        BindVertexArray(emptyVAO);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDepthMask(GL_FALSE);
-        if (rain > .01 && (!planet.ocean || level > -.25)) {
-            particles.set("water", 0);
-            glDrawArrays(GL_TRIANGLES, 0, 6 * 33400);
-        }
-        if (planet.ocean && level < .25) {
-            particles.set("water", 1);
-            glDrawArrays(GL_TRIANGLES, 0, 6 * 5940);
-        }
-        glDepthMask(GL_TRUE);
-    }
     BindFramebuffer(framebuffer, 0);
     glViewport(0, 0, w, h);
     glDisable(GL_DEPTH_TEST);
@@ -498,6 +521,43 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     BindVertexArray(emptyVAO);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glEnable(GL_BLEND);
+    // A flake a metre from the eye is in front of distant fog, even
+    // when the pixel behind it is sky. Compare against resolved scene
+    // depth after aerial perspective, then blend at output resolution.
+    double level = v.eye().length() - planet.radius;
+    if (rain > .01 || (planet.ocean && level < .25)) {
+        particles.use();
+        project(particles, v, aspect);
+        texture(6, shelter.depth);
+        particles.set("shelter", 6);
+        particles.set("pixelScale", 2. * viewScale / h);
+        particles.set("altitude", level);
+        particles.set("radial", chart.axes.local(unit(v.eye())));
+        BindVertexArray(emptyVAO);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        particles.set("viewport",Vec{double(w),double(h),0.});
+        particles.set("depthTex",1);
+        if (rain > .01 && (!planet.ocean || level > -.25)) {
+            // Match the cold and melt-line masks in scene.frag. Use the
+            // terrain beneath the player so jumping, roofs and individual
+            // patches of exposed rock don't change the precipitation.
+            double snowFraction = 0.;
+            if (planet.ocean) {
+                const Sample ground = sample(planet, unit(v.body.foot));
+                const double cold = 1. - smooth(.302, .414, ground.heat);
+                const double meltLine = 42. + 169. * ground.heat;
+                const double cover = cold * smooth(meltLine - 13., meltLine + 28., ground.height);
+                snowFraction = smooth(.05, .50, cover);
+            }
+            particles.set("snowFraction", snowFraction);
+            particles.set("water", 0);
+            glDrawArrays(GL_TRIANGLES, 0, 6 * 33400);
+        }
+        if (planet.ocean && level < .25) {
+            particles.set("water", 1);
+            glDrawArrays(GL_TRIANGLES, 0, 6 * 5940);
+        }
+    }
     if (!channels.indices.empty() && (!planet.ocean || level>0)) {
         glBlendFunc(GL_ONE,GL_ONE);
         bolt.use();

@@ -287,4 +287,363 @@ void broadleaf(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm
     crown(m, lead + up * (.088 * h), width * .535, tint + Vec{.096, .122, .046}, seed + 89u, dist,
           pale ? 1.14 : .63);
 }
+
+namespace {
+// Low, wind-bent mesquite, a flat-topped thorn, the high forks of a cottonwood
+// and a round maple. Branches fork a second time below the crown, where the
+// scaffold is visible against the sky. Detail never consumes the shape RNG.
+void spreading(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm form, double season) {
+    bool thorn = form == TreeForm::UmbrellaThorn, scrub = form == TreeForm::Mesquite;
+    bool dry = thorn || scrub, maple = form == TreeForm::RedMaple;
+    Dice rng{seed};
+    double spin = tau * rng.roll();
+    Vec wind = radial(spin), drift = cross(wind, up);
+    double reach = (thorn ? .56 : scrub ? .48 : maple ? .258 : .302) * h;
+    double forkHeight = (thorn ? .47 : scrub ? .21 : maple ? .265 : .389) * h;
+    double radius = (scrub ? .052 : thorn ? .03 : maple ? .026 : .034) * h;
+    Vec trunk = dry ? Vec{.386, .249, .175} : maple ? Vec{.41, .303, .265} : Vec{.398, .328, .239};
+    Vec fork = base + up * forkHeight + wind * (h * rng.range(.025, scrub ? .21 : .093));
+    bool close = dist < 39;
+    limb(m, trunk, base - up * (.14 * h), base + up * (.19 * h) - wind * (.043 * h),
+         fork - up * (.079 * h) + drift * (.097 * h), fork, 1.21 * radius, .79 * radius,
+         close ? 10 : 5, close ? 7 : 4, Bark);
+    Vec tint = scrub ? Vec{.372, .452, .179} : thorn ? Vec{.491, .559, .196}
+                 : maple ? Vec{.811, .178, .071} : Vec{.344, .526, .143};
+    Vec autumn = maple ? Vec{.994, .492, .071} : Vec{.911, .735, .124};
+    if (!dry)
+        tint = tint + (autumn - tint) * smooth(-.29, .52, season + rng.range(-.19, .16));
+    int count = scrub ? 5 : thorn ? 6 : 7;
+    double aspect = thorn ? .274 : scrub ? .602 : maple ? .99 : 1.23;
+    for (int i = 0; i < count; ++i) {
+        double t = double(i) / (count - 1);
+        Vec out = radial(spin + i * spiral + rng.range(-.13, .13)), side = cross(up, out);
+        double rise = thorn ? .323 : scrub ? .23 + .275 * t : maple ? .209 + .39 * t : .251 + .318 * t;
+        double spread = thorn ? 1. - .4 * t : 1. - .71 * t;
+        Vec a = fork - up * (.38 * radius);
+        Vec b = a + (up * (dry ? .05 : .144) + side * rng.range(-.093, .067)) * h + out * (.323 * reach);
+        Vec tip = fork + up * (h * (rise + rng.range(-.053, .052))) +
+                  out * (spread * reach * rng.range(.81, 1.08));
+        Vec c = tip - up * (.15 * h) + side * (.18 * reach);
+        limb(m, trunk, a, b, c, tip, radius * .46, radius * .063, close ? 6 : 4,
+             close ? 5 : 3, Bark);
+        double r = (thorn ? .349 : scrub ? .214 : maple ? .21 : .168) * h * rng.range(.83, 1.1);
+        Vec green = (tint + Vec{.079, .098, .022} * t) * rng.range(.89, 1.07);
+        uint32_t key = hash32(seed + i * 991u);
+        crown(m, tip, r, green, key, dist, aspect);
+        if (dist < 65.) {
+            Vec joint = curve(a, b, c, tip, .52);
+            Vec end = tip + (side * .86 - up * (thorn ? .09 : .49) - out * .43) * r;
+            limb(m, trunk, joint, joint + side * (.43 * r), end - up * (.47 * r), end,
+                 radius * .21, .018 * radius, 4, 3, Bark);
+            crown(m, end, r * .711, green * .91, key + 47u, dist + 17., aspect * .89);
+        }
+    }
+}
+
+// Paired birch stems with open white bark between pendant fans of leaves.
+void birch(Mesh& m, Vec base, double h, uint32_t seed, double dist, double season) {
+    Dice rng{seed};
+    double angle = tau * rng.roll();
+    Vec white{.928, .895, .818}, gold{.968, .723, .105}, lime{.524, .664, .166};
+    Vec green = lime + (gold - lime) * smooth(-.18, .47, season + rng.range(-.13, .11));
+    bool close = dist < 42.;
+    for (int stem = 0; stem < 2; ++stem) {
+        double height = h * (stem ? .763 : 1.);
+        Vec out = radial(angle + tau * .5 * stem);
+        Vec a = base - up * (h * .123), b = base + up * (.213 * height);
+        Vec tip = base + up * height + out * (h * (stem ? .218 : .104));
+        Vec c = tip - up * (height * .39) + cross(up, out) * (.06 * h);
+        limb(m, white, a, b, c, tip, height * .015, height * .002, close ? 10 : 5,
+             close ? 9 : 5, AspenBark);
+        for (int i = 0; i < 6; ++i) {
+            double t = i / 5.;
+            auto d = radial(angle + stem * 2.81 + spiral * i);
+            Vec start = curve(a, b, c, tip, .432 + .49 * t);
+            double reach = (.183 - .148 * t) * height * rng.range(.81, 1.16);
+            Vec end = start + d * reach + up * (.092 * height);
+            Vec peak = end + (up * .57 - d * .33) * reach;
+            limb(m, white * .71, start, start + up * (.127 * height), peak, end, .0059 * height,
+                 .001 * height, close ? 5 : 3, close ? 4 : 2, SmoothBark);
+            double size = (.122 - .047 * t) * h;
+            Vec tint = green * rng.range(.87, 1.11);
+            crown(m, end, size, tint, hash32(seed + stem * 678u + i * 31u), dist, .89);
+            if (dist < 63.) {
+                for (int j = 0; j < 5; ++j) {
+                    Vec w = radial(angle + j * spiral);
+                    Vec p = end + w * (.52 * size);
+                    Vec q = p + (w * .33 - up * (1.6 + .38 * sin(i + j * 3.))) * size;
+                    leaf(m, Spray, tint, p, q, cross(up, w) * (.29 * size), w * (.14 * size), .06, 2);
+                }
+            }
+        }
+    }
+}
+
+// Young firs carry whorls almost to the ground. Reuse the compact profile
+// for distant mature firs, matching their seeded lean, crown and clear stem.
+void compactFir(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
+    bool young = h < 5.9, close = dist < 28.;
+    auto roll = [&] { return hash32(seed += 13713u) / 4294967296.; };
+    double spin = tau * roll();
+    Vec axis = up + radial(spin) * (roll() * .055);
+    double width = h * mix(.176, .252, roll()) * (young ? 1.22 : 1.);
+    double bare = mix(.10, .32, roll()) * (young ? .59 : 1.);
+    Vec bark = Vec{.409, .261, .164} * mix(.7, 1.12, roll());
+    Vec green = Vec{.168, .329, .202} + Vec{.154, .154, .028} * roll();
+    double shade = mix(.82, 1.17, roll()), droop = mix(.05, .34, roll());
+    Vec tip = base + axis * h;
+    limb(m, bark, base - up * (.12 * h), base + axis * (.31 * h), base + axis * (.64 * h),
+         tip, .017 * h, .0013 * h, close ? 6 : 4, close ? 3 : 1, Bark);
+    int levels = young ? 6 : 9;
+    for (int i = 0; i < levels; ++i) {
+        double f = (i + .19) / levels;
+        Vec root = base + axis * (h * mix(bare, 1., f));
+        int count = close ? 6 : 4;
+        Vec tint = (green + Vec{.105,.129,.016} * f) * (shade * (.79 + f * .28));
+        for (int j = 0; j < count; ++j) {
+            Vec out = radial(spin + i * spiral + tau * (j + .37 * roll()) / count);
+            Vec side = cross(up, out);
+            double reach = width * pow(1.-f,.69) * mix(.85,1.14,roll());
+            Vec end = root + (out + up * (.51 * f - droop + .31 * roll() - .13)) * reach;
+            Vec arc = up * (-.09 * reach);
+            leaf(m, Spruce, tint, root, end, (side + up * .29) * (reach * (close ? .37 : .586)),
+                 arc, .039, close ? 2 : 1);
+            if (close || j % 2 == 0)
+                leaf(m, Fir, tint * .89, root, end, (up - side * .32) * (.35 * reach), arc, .034);
+        }
+    }
+    for (int i = 0; i < 2; ++i)
+        leaf(m, Fir, green * 1.25, tip - up * (.144 * h), tip + up * (.014 * h),
+             radial(spin + i * tau * .25) * (.034 * h), {}, .033);
+}
+
+// Cedar limbs sag into curtains, larch twigs turn upwards and Scots pines
+// carry irregular tufts high on a bent, russet trunk. The needle cards sit
+// on the same boughs at every distance, with smaller sprays near the viewer.
+void needleTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm form, double season) {
+    bool cedar = form == TreeForm::WeepingCedar, pine = form == TreeForm::ScotsPine;
+    bool close = dist < 37., medium = dist < 72.;
+    Dice rng{seed};
+    double angle = tau * rng.roll();
+    Vec wind = radial(angle);
+    Vec a = base - up * (.13 * h), b = base + (up * .427 - wind * (pine ? .136 : .044)) * h;
+    Vec tip = base + (up + wind * rng.range(.023, pine ? .199 : .09)) * h;
+    Vec c = tip - up * (.391 * h) + wind * ((pine ? .112 : .029) * h);
+    Vec bark = pine ? Vec{.536, .311, .187} : Vec{.409, .256, .16};
+    limb(m, bark, a, b, c, tip, .021 * h, .001 * h, close ? 11 : 6, close ? 9 : 5, Bark);
+    Vec green = cedar ? Vec{.162, .333, .276} : pine ? Vec{.207, .385, .228} : Vec{.431, .606, .201};
+    if (!pine && !cedar)
+        green = green + (Vec{.848,.527,.096} - green) * smooth(-.21,.61,season + rng.range(-.16,.14));
+    green = green * rng.range(.85, 1.11);
+    int tiers = pine ? 6 : 10, count = pine ? 4 : 6;
+    double bare = pine ? .492 : cedar ? .316 : .241;
+    // A few snapped and weathered lower branches beneath the live boughs.
+    if (close) {
+        for (int j = 0; j < (pine ? 10 : 5); ++j) {
+            Vec d = radial(angle + j * spiral);
+            Vec p = curve(a, b, c, tip, mix(.15, bare, .27 + .69 * rng.roll()));
+            double length = h * rng.range(.038,.087);
+            Vec q = p + (d - up * rng.range(.1,.53)) * length;
+            Vec mid = p + (q-p) * .6 - up * (.137 * length);
+            limb(m, bark * .76, p, p + d * (.14 * length), mid, q,
+                 .0047 * h, .0013 * h, 4, 3, Bark);
+            Vec off = (q + p) * .5 - up * (.068 * length);
+            Vec end = off + (cross(up,d) * .32 + d * .23 + up * .14) * length;
+            limb(m, bark * .69, off, off + d * (.12 * length), end - up * (.1 * length),
+                 end, .0017 * h, .00047 * h, 3, 2, Bark);
+        }
+    }
+    for (int i = 0; i < tiers; ++i) {
+        double t = double(i) / tiers;
+        double span = h * (pine ? .263 : cedar ? .254 : .192) * (1. - t * (pine ? .61 : .84));
+        for (int j = 0; j < count; ++j) {
+            Dice branch{hash32(seed + i * 413u + j * 341u)};
+            double u = t + branch.range(.032, .66) / tiers;
+            Vec start = curve(a, b, c, tip, mix(bare, .992, u));
+            Vec out = radial(angle + spiral * i + (j + branch.range(-.218, .22)) * tau / count);
+            Vec side = cross(up, out);
+            double reach = span * branch.range(pine ? .59 : .79, 1.16);
+            double rise = (pine ? .33 : cedar ? -.51 : -.032) + branch.range(-.16, .16) + t * .29;
+            Vec end = start + (out + up * rise) * reach;
+            Vec arc = up * ((cedar ? .217 : -.154) * reach);
+            Vec tint = green * (branch.range(.71, .973) + t * .297);
+            if (!medium && j % 3 == 1 && !pine)
+                continue;
+            if (close || (pine && medium)) {
+                Vec p = (end - start) / 3.;
+                limb(m, bark, start, start + p + arc * 1.33, end - p + arc * 1.33, end,
+                     (pine ? .007 : .004) * h, .0009 * h, close ? 4 : 3, close ? 3 : 2, Bark);
+            }
+            if (pine) {
+                // Crossed lower sprays connect the stem to each cluster of shoots.
+                Vec joint = start + (end - start) * .429 + arc * .98;
+                Vec lower = end + out * (.056 * h) - up * (.017 * h);
+                double breadth = (.059 * h + .208 * reach);
+                leaf(m, Spruce, tint * .78, medium ? joint : start, lower, side * breadth,
+                     arc * .31, .04, close ? 2 : 1);
+                leaf(m, Fir, tint * .81, medium ? joint : start, lower, up * (.58 * breadth),
+                     arc * .31, .04, close ? 2 : 1);
+                for (int k = 0; k < (close ? 9 : medium ? 6 : 3); ++k) {
+                    auto d = radial(spiral * k + j);
+                    Vec point = end + (d + up * branch.range(.19, .83)) * (.064 * h + .207 * reach);
+                    auto p = start + (end - start) * .622 + arc * .91;
+                    leaf(m, Fir, tint, p, point, cross(up, d) * (.059 * h), up * (.009 * h),
+                         .052, close ? 2 : 1);
+                }
+                continue;
+            }
+            double width = reach * (medium ? .381 : .504);
+            leaf(m, cedar ? Spruce : Fir, tint, start, end, side * width, arc, .048, medium ? 3 : 1);
+            leaf(m, Fir, tint * .844, start, end, unit(up + side * .42) * (.7 * width),
+                 arc, .05, close ? 3 : 1);
+            if (medium) {
+                for (int k = 0; k < (close ? 5 : 2); ++k) {
+                    double f = .707 + .217 * cos(k * spiral);
+                    Vec p = start + (end - start) * f + arc * (4. * f * (1. - f));
+                    Vec lateral = side * (k % 2 == 1 ? -1. : 1.);
+                    Vec twig = (out * .19 + lateral * .245 + up * (cedar ? -.61 : .29)) * reach;
+                    leaf(m, cedar ? Spruce : Fir, tint * 1.05, p, p + twig, lateral * (.16 * reach),
+                         up * (reach * (cedar ? .065 : -.061)), .062, 2);
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 3; ++i)
+        leaf(m, Fir, green * 1.18, tip - up * (.083 * h), tip + up * (.018 * h),
+             radial(angle + i * spiral) * (.026 * h), {}, .034);
+}
+
+// Each palm leaf has a long petiole and a pleated fan, radiating from one
+// joint. Fewer, wider segments preserve the same span on the distant tree.
+void fanPalm(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
+    Dice rng{seed};
+    double angle = tau * rng.roll();
+    Vec lean = radial(angle) * (rng.range(.054, .136) * h);
+    Vec hub = base + up * (.803 * h) + lean;
+    bool close = dist < 36.;
+    limb(m, {.601,.436,.307}, base - up * (.134 * h), base + up * (.391 * h),
+         hub - up * (.353 * h) + lean * .49, hub, .033 * h, .022 * h, close ? 12 : 6,
+         close ? 9 : 4, PalmTrunk);
+    int blades = close ? 15 : dist < 70. ? 9 : 5;
+    for (int i = 0; i < 17; ++i) {
+        Dice frond{hash32(seed + i * 489u)};
+        double elevation = -.973 + 2.399 * i / 16. + frond.range(-.113, .113);
+        Vec out = radial(angle + spiral * i), side = cross(up, out);
+        Vec d = out * cos(elevation) + up * sin(elevation);
+        Vec tip = hub + d * (h * frond.range(.108, .148));
+        Vec green = (i < 3 ? Vec{.66,.456,.212} : Vec{.337,.535,.172}) * frond.range(.81, 1.14);
+        limb(m, green, hub, hub + d * (.054 * h), tip - d * (.028 * h) + up * (.027 * h),
+             tip, .007 * h, .0029 * h, close ? 5 : 3, close ? 3 : 1, SmoothBark);
+        for (int j = 0; j < blades; ++j) {
+            double spread = 2.28 * (double(j) / (blades - 1) - .5);
+            Vec along = d * cos(spread) + side * sin(spread);
+            Vec across = side * cos(spread) - d * sin(spread);
+            double size = h * frond.range(.12, .15) * (1. - .184 * spread * spread);
+            Vec end = tip + along * size - up * (.019 * h);
+            leaf(m, Blade, green * (j % 2 ? .93 : 1.03), tip, end, across * (size * 1.13 / blades),
+                 up * (.018 * h), .057, close ? 4 : 2);
+        }
+    }
+}
+
+// Splayed stilt roots and forked heads distinguish screw pines from palms.
+void pandanus(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
+    Dice rng{seed};
+    double angle = tau * rng.roll();
+    bool close = dist < 37.;
+    Vec bark{.561, .41, .303};
+    Vec a = base - up * (.167 * h), b = base + up * (.208 * h);
+    Vec fork = base + (up * .455 + radial(angle) * .139) * h;
+    Vec c = fork - up * (.149 * h);
+    limb(m, bark, a, b, c, fork, .044 * h, .036 * h, close ? 10 : 6, close ? 7 : 4, PalmTrunk);
+    for (int i = 0; i < 7; ++i) {
+        Vec d = radial(angle + i * spiral);
+        Vec p = curve(a,b,c,fork,rng.range(.531,.79));
+        Vec q = base + (d * rng.range(.153, .263) - up * .112) * h;
+        limb(m, bark * .814, p, p + d * (.081 * h), q + up * (.233 * h), q,
+             h * .023, h * .013, close ? 6 : 3, close ? 4 : 2, SmoothBark);
+    }
+    for (int i = 0; i < 3; ++i) {
+        Vec d = radial(angle + i * spiral);
+        Vec hub = fork + (d * rng.range(.14,.284) + up * rng.range(.174,.391)) * h;
+        limb(m, bark, fork, fork + d * (.168 * h), hub - up * (.183 * h), hub, .029 * h,
+             .019 * h, close ? 7 : 4, close ? 5 : 3, PalmTrunk);
+        Dice blades{hash32(seed + i * 1993u)};
+        int count = close ? 56 : dist < 70. ? 31 : 17;
+        for (int j = 0; j < count; ++j) {
+            double t = (j + blades.roll()) / count;
+            Vec out = radial(angle + j * spiral + i);
+            Vec end = hub + (out * (.14 + .131 * sin(3.21 * t)) + up * (.42 * t - .241)) *
+                            (h * blades.range(.79, 1.16));
+            Vec green = (t < .151 ? Vec{.639,.364,.172} : Vec{.172,.416,.157} +
+                         Vec{.239,.194,.021} * t) * blades.range(.87,1.19);
+            leaf(m, Blade, green, hub, end, cross(up, out) * (h * (close ? .024 : .043)),
+                 up * (h * (.132 - .089 * t)), .051, close ? 5 : 2, close ? .005 * h : 0.);
+        }
+    }
+}
+} // namespace
+
+// A cell's climate determines the family. A separate stable draw lets
+// several species share one grove without correlating them with tree size.
+TreeForm chooseTree(const Sample& s, double patch, double grove, double r, uint32_t seed) {
+    double pick = hash32(seed ^ 0x9cc6a25du) / 4294967296.;
+    if (s.moisture <= .28 && s.heat > .43 && s.height > 3.1 && s.height < 85. && s.rock < .36 &&
+        patch + .49 * grove > .07 && r > .54) {
+        if (pick < .14 + .2 * s.wash) return TreeForm::Mesquite;
+        return pick > .857 ? TreeForm::UmbrellaThorn : TreeForm::Joshua;
+    }
+    if (s.heat > .68 && s.height < 15. && s.moisture > .28 && patch > -.34) {
+        if (r <= .085 && s.height >= 2.7) return TreeForm::Empty;
+        if (pick < .241) return TreeForm::FanPalm;
+        if (pick > .817) return TreeForm::Pandanus;
+        return r > .38 || s.height < 2.7 ? TreeForm::Coconut : TreeForm::Coastal;
+    }
+    if (s.heat < .69 && s.moisture > .604 && patch > -.31) {
+        if (s.heat > .298 && (grove + patch * .4 > .17 || r < .18)) {
+            if (pick < .347) return TreeForm::Birch;
+            return pick > .867 ? TreeForm::Larch : TreeForm::Aspen;
+        }
+        if (pick < .182) return TreeForm::WeepingCedar;
+        if (pick < .333) return TreeForm::ScotsPine;
+        return pick > .865 ? TreeForm::Larch : TreeForm::Conifer;
+    }
+    // Open subalpine stands below the snow line. Leave the wind-scoured
+    // rock and driest moraine bare even when the adjoining valley is green.
+    if (s.heat < .391 && s.moisture > .41 && s.rock < .42 && s.height > 2. &&
+        patch + .64 * grove + .23 * s.wash > .122) {
+        if (pick < .163) return TreeForm::ScotsPine;
+        return pick > .79 ? TreeForm::Larch : TreeForm::Conifer;
+    }
+    if (s.heat > .46 && s.heat < .705 && s.height > 3. && s.moisture > .435 &&
+        grove * .49 + patch * .51 + .38 * r > .271) {
+        if (pick < .248) return TreeForm::RedMaple;
+        return pick > .774 - .12 * s.wash ? TreeForm::Cottonwood : TreeForm::Oak;
+    }
+    return TreeForm::Empty;
+}
+
+void growTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm form, double season) {
+    switch (form) {
+    case TreeForm::Aspen: return broadleaf(m, base, h * 1.06, seed, dist, form, .39 + .38 * season);
+    case TreeForm::Coastal: return broadleaf(m, base, h * .65, seed, dist, form, 0.);
+    case TreeForm::Oak: return broadleaf(m, base, h * .84, seed, dist, form, .65 + .61 * season);
+    case TreeForm::Joshua: return joshua(m, base, h * .365, seed, dist);
+    case TreeForm::Coconut: return tree(m, base, h * .67, seed, dist, true);
+    case TreeForm::Conifer:
+        if (h < 5.9 || dist > 76.) return compactFir(m, base, h, seed, dist);
+        return tree(m, base, h, seed, dist, false);
+    case TreeForm::Mesquite: return spreading(m, base, h * .326, seed, dist, form, season);
+    case TreeForm::UmbrellaThorn: return spreading(m, base, h * .461, seed, dist, form, season);
+    case TreeForm::Pandanus: return pandanus(m, base, h * .471, seed, dist);
+    case TreeForm::FanPalm: return fanPalm(m, base, h * .683, seed, dist);
+    case TreeForm::WeepingCedar:
+    case TreeForm::ScotsPine:
+    case TreeForm::Larch: return needleTree(m, base, h, seed, dist, form, season);
+    case TreeForm::Birch: return birch(m, base, h * .942, seed, dist, season);
+    case TreeForm::Cottonwood: return spreading(m, base, h * 1.113, seed, dist, form, season);
+    case TreeForm::RedMaple: return spreading(m, base, h * .815, seed, dist, form, season);
+    case TreeForm::Empty: return;
+    }
+}
 } // namespace skybox::plants

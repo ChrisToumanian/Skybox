@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.weathered-bronze",
+  "name": "Weathered Bronze",
+  "kind": "building",
+  "surface": "weathered-bronze",
+  "color": "609C8C",
+  "icon": "icon.png",
+  "script": "script.py"
+}

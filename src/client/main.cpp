@@ -178,6 +178,17 @@ class Game {
     double epoch = now(), lastLook = 0;
     bool showPlayers = true, checkFloor = true;
     bool jumpPressed = false;
+    int restGoal = 0;
+    void rest(int goal) {
+        if (goal==restGoal) return;
+        if (goal) {
+            if (ui.flying || view.body.swimming(planet) || view.body.velocity.length2()>.001) return;
+            setFlashlight(false);
+            finishMiddleWalk();
+        }
+        restGoal=goal;
+        if (net) net->sendLine("REST",goal);
+    }
     struct Remote {
         Visitor shown, target;
         double received = 0;
@@ -207,21 +218,32 @@ class Game {
         }
     } keyTurn;
     struct MiddleWalk {
-        bool held = false, latched = false;
+        bool held = false, latched = false, dragged = false;
+        int dragX = 0, dragY = 0;
         DWORD pressedAt = 0;
+        LPARAM pressedPoint = 0;
         bool active() const { return held || latched; }
+        void motion(int dx, int dy) {
+            if (!held || dragged) return;
+            dragX += dx;
+            dragY += dy;
+            dragged = std::abs(dragX)>3 || std::abs(dragY)>3;
+        }
     } middleWalk;
     bool sprintInput() const {
         return keys[ui.physical(VK_SHIFT)] || (middleWalk.latched && !middleWalk.held);
     }
-    bool strafing() const { return ui.firstPerson || cameraButton == WM_RBUTTONDOWN; }
+    bool strafing() const {
+        return ui.firstPerson || cameraButton == WM_RBUTTONDOWN || (!cameraButton && middleWalk.dragged);
+    }
     int forwardInput() const {
         return int(middleWalk.active() || keys[ui.physical('W')]) - keys[ui.physical('S')];
     }
     void finishMiddleWalk(bool tap = false) {
         const bool release = middleWalk.held && !cameraButton && ui.drag < 0;
-        middleWalk.latched = tap && !middleWalk.latched;
-        middleWalk.held = false;
+        const bool latch = tap && !middleWalk.dragged && !middleWalk.latched;
+        middleWalk = {};
+        middleWalk.latched = latch;
         if (release && GetCapture() == win.hwnd) ReleaseCapture();
     }
     double facing() const { return view.yaw - orbit; }
@@ -283,7 +305,7 @@ class Game {
         Vec back = unit(cross(right,forward)*.10 - forward);
         double desired = mix(zoom,target,1-std::exp(-14*dt));
         if (std::abs(desired-target) < .01) desired = target;
-        zoom = cameraRoom(planet,blocks,body.eye(),back,desired);
+        zoom = cameraRoom(planet,blocks,view.pivot(),back,desired);
         view.cameraOffset = zoom >= .85 ? back*zoom : Vec{};
         updateOutfitPose(dt);
     }
@@ -351,7 +373,7 @@ class Game {
             if (file >> value && (value == -1 || (value >= 1 && value <= materialCount)))
                 slot = value;
 
-        if (file >> value && value >= 0 && value < 64)
+        if (file >> value && value >= 0 && value < 128)
             ui.outfit = value;
         if (file >> value && (value == 0 || value == 1))
             ui.hasFlashlight = value != 0;
@@ -359,7 +381,11 @@ class Game {
         // The Tab and M slots now control building and the world map.
         std::string format;
         if (!(file >> format)) return;
-        if (format != "keys2" && format.find_first_not_of("0123456789") != std::string::npos) return;
+        // Older outfits included the backpack in the jacket mesh.
+        if (format != "keys3") {
+            if (ui.outfit & 4) ui.outfit |= 64;
+            if (format != "keys2" && format.find_first_not_of("0123456789") != std::string::npos) return;
+        }
         KeySet loaded{};
         for (size_t i = 0; i < loaded.size(); ++i) {
             if (!(file >> loaded[i])) {
@@ -388,7 +414,7 @@ class Game {
         for (auto index : ui.hands)
             file << ' ' << index;
         file << ' ' << ui.outfit << ' ' << ui.hasFlashlight;
-        file << " keys2";
+        file << " keys3";
         for (auto code : ui.bindings)
             file << ' ' << code;
         file << "\nactions";
@@ -412,6 +438,7 @@ class Game {
         pending.clear();
         sequence = 0;
         view = {};
+        restGoal = 0;
         resetStorm();
         planet = {};
         epoch = now();
@@ -534,6 +561,7 @@ class Game {
                 fabs(dot(east, unit(foot))) > .001)
                 return false;
             view = {};
+            restGoal = 0;
             orbit = 0;
             view.pitch = -.32;
             ui.attached = false;
@@ -600,6 +628,7 @@ class Game {
             nearby.clear();
             blocks.clear();
             view = {};
+            restGoal = 0;
             resetStorm();
             view.body = {orient(unit(foot), east), foot};
             view.seconds = now() - epoch;
@@ -659,6 +688,7 @@ class Game {
             if (!(data >> sessionName) || !validName(sessionName))
                 return false;
             ui.spawnCapable = bool(data >> capability) && capability == "SPAWN";
+            ui.canShareLight = bool(data >> capability) && capability == "FLASH";
             if (!ui.canFurnish)
                 for (auto& item : ui.hands)
                     if (item > 6)
@@ -737,8 +767,11 @@ class Game {
                   fabs(other.forward.length() - 1) < .01 && fabs(other.stride) < 7))
                 return false;
             int gear;
-            if (data >> gear && gear >= 0 && gear < 64)
-                other.outfit = gear;
+            if (data >> gear && gear >= 0 && gear < 128)
+                other.outfit = !ui.canShareLight && (gear&4) ? gear|64 : gear;
+            // A snapshot can already be in flight when we opt in.
+            if (ui.canShareLight && data >> other.lightOn >> other.posture &&
+                (other.posture<0 || other.posture>3)) return false;
             if (nearby.size() < 64 || nearby.count(other.id)) {
                 auto& player = nearby[other.id];
                 if ((other.foot - player.shown.foot).length2() > 9.)
@@ -766,6 +799,7 @@ class Game {
             view.visitors.clear();
             orbit = view.yaw = 0;
             view.self = {};
+            restGoal = 0;
             lastStance = supportNormal = {};
             view.pitch = zoomSteps ? -.32 : -.125;
             view.fade = 0;
@@ -778,8 +812,11 @@ class Game {
             if (!(data >> b))
                 return false;
             data >> std::ws;
-            if (!data.eof() && (!(data >> b.paint) || b.paint >= std::size(paints)))
-                return false;
+            if (!data.eof()) {
+                if (!(data >> b.paint) || b.paint >= std::size(paints)) return false;
+                data >> std::ws;
+                if (!data.eof() && (!(data >> b.stretch) || !validStretch(b.stretch))) return false;
+            }
             auto it = std::find_if(blocks.begin(), blocks.end(), [&](auto& o) { return o.id == b.id; });
             if (it != blocks.end()) {
                 if (ui.page == Page::Edit && b.id == ui.edit.source.id)
@@ -836,8 +873,9 @@ class Game {
             }
             ui.setHome(view.body.foot,false);
             if (ui.spawnCapable) net->sendLine("WATCHSPAWN");
-            if (ui.canWear)
-                net->sendLine("WEAR", ui.outfit);
+            if (ui.canShareLight)
+                net->sendLine("FLASH", int(ui.flash));
+            shareOutfit();
             updateCamera(1.);
             play();
             if (saveProfile())
@@ -985,6 +1023,8 @@ class Game {
         syncCursor();
         ui.chatVisible = now() < chatUntil;
         view.seconds = now() - epoch;
+        view.self.clock = view.seconds;
+        view.self.useLight(ui.flash,dt);
         if (ui.inWorld) {
             pruneForecasts(view.fronts,view.seconds);
             updateStorm();
@@ -999,6 +1039,10 @@ class Game {
             else {
                 auto& sample = remote.shown;
                 auto& dest = remote.target;
+                sample.clock=view.seconds;
+                sample.useLight(dest.lightOn,dt);
+                sample.restToward(dest.posture,dt);
+                if (sample.posture==1) sample.sitOn(nearbySeat(dest.foot,blocks));
                 double weight = 1. - exp(-dt * 18.);
                 double motion = smooth(.005, .085, (dest.foot-sample.foot).length());
                 sample.movement = mix(sample.movement, motion, weight);
@@ -1028,6 +1072,37 @@ class Game {
         bool swimming = view.body.swimming(planet);
         const int walkInput = forwardInput();
         const int sideInput = keys[ui.physical('D')] - keys[ui.physical('A')];
+        // Approaching the seat usually leaves the camera pointing into the
+        // bench. Walk out on the seated side and let follow mode catch up.
+        if (restGoal==1 && view.self.bench && view.self.restAmount>.65 && walkInput>0 &&
+            zoomSteps && !strafing()) {
+            Vec exitDir=view.body.axes.local(view.self.seatFront);
+            orbit=remainder(view.yaw-atan2(exitDir.x,-exitDir.z),6.28318530718);
+        }
+        if (walkInput || sideInput || jumpPressed || swimming || ui.flying ||
+            view.body.velocity.length2()>.001) rest(0);
+        // Bench use is a seated pose relative to a nearby world object.
+        // Keep the last contact during the stand-up if the seat is removed.
+        BenchSeat contact;
+        if (!swimming && !ui.flying && view.body.velocity.length2()<=.001 &&
+            (restGoal==1 || ui.page==Page::Play)) contact=nearbySeat(view.body.foot,blocks);
+        ui.canSit=contact.id && restGoal==0 && !view.self.posture;
+        if (restGoal==1 && view.self.bench && !contact.id) rest(0);
+        view.self.restToward(restGoal,dt);
+        if (view.self.posture==1 && restGoal==1) view.self.sitOn(contact);
+        if (!view.self.posture) view.self.sitOn({});
+        // Stand up in place before spending movement ticks. Keep a jump
+        // press buffered and let gravity take over if support disappears.
+        if (view.self.restAmount>0. && !swimming && !ui.flying &&
+            !checkFloor && view.body.velocity.length2()<=.001) {
+            previousFoot=view.body.foot;
+            walking=0.;
+            elapsed=0.;
+            keyTurn={};
+            clearPreview();
+            updateCamera(dt);
+            return;
+        }
         const int strafeInput = strafing() ? sideInput : 0;
         // Using right-click to sidestep is camera control, never a delete click.
         if (cameraButton == WM_RBUTTONDOWN && strafeInput) turning = true;
@@ -1093,13 +1168,14 @@ class Game {
             return;
         }
         double yaw, pitch;
-        if (!pointerAim(yaw, pitch, ui.material < tv ? reach : 7.)) {
+        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.)) {
             view.fade = std::max(0., view.fade - dt * 4.7);
             if (!view.fade) view.hit = {};
             return;
         }
-        Hit current = aim(view.body, yaw, pitch, planet, blocks, ui.material < tv ? cell : 1.,
-                          ui.material < tv ? reach : 7., ui.material);
+        double grid=!structural(ui.material) && (ui.material<tv || building(ui.material)) ? cell : 1.;
+        Hit current = aim(view.body, yaw, pitch, planet, blocks, grid,
+                          (ui.material < tv || building(ui.material)) ? reach : 7., ui.material);
         bool active = current.valid && current.preview.center.length2()>1.;
         if (active) {
             if (ui.material == 2)
@@ -1128,6 +1204,7 @@ class Game {
                 e.project(win.w, win.h, camera(), view.yaw, view.pitch);
             if (renderer->editing.id != e.preview.id || renderer->editing.paint != e.preview.paint ||
                 renderer->editing.finish != e.preview.finish ||
+                (renderer->editing.stretch - e.preview.stretch).length2() > 1.e-14 ||
                 (renderer->editing.center - e.preview.center).length2() > 1.e-14 ||
                 (renderer->editing.axes.x - e.preview.axes.x).length2() > 1.e-14 ||
                 (renderer->editing.axes.y - e.preview.axes.y).length2() > 1.e-14) {
@@ -1146,7 +1223,7 @@ class Game {
     }
     // A single gate for picking, previews and every world action.
     bool canPoint() const {
-        return ui.page == Page::Build && zoomSteps && ui.drag < 0 && ui.canBuild() && net &&
+        return ui.page == Page::Build && !view.self.restAmount && zoomSteps && ui.drag < 0 && ui.canBuild() && net &&
                (testing || GetForegroundWindow() == win.hwnd) &&
                !ui.worldInput() && !cameraButton && !scrolling && !ui.world.sliding &&
                ui.mx >= 0 && ui.my >= 0 && ui.mx < win.w && ui.my < win.h &&
@@ -1154,7 +1231,7 @@ class Game {
     }
     Body camera() const {
         Body result = view.body;
-        result.foot = result.foot + view.cameraOffset;
+        result.foot = result.foot + view.cameraOffset-result.axes.y*view.self.eyeDrop();
         return result;
     }
     // Cast through the screen pixel from the follow camera. Recheck the
@@ -1181,7 +1258,7 @@ class Game {
         if (!canPoint() || (!ui.tool && key == 0))
             return;
         double yaw, pitch;
-        if (!pointerAim(yaw, pitch, ui.material < tv ? reach : 7.)) return;
+        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.)) return;
         if (key == 0 && ui.material == 2 && ui.canWood)
             net->sendLine("ACT", key, yaw, pitch, ui.material, ui.wood);
         else
@@ -1234,17 +1311,19 @@ class Game {
         ui.page = Page::Edit;
         ui.edit = {};
         ui.edit.preview = ui.edit.source = b;
+        ui.edit.savedStretch=b.stretch;
         projectEdit();
     }
     void projectEdit() {
         auto& e = ui.edit;
         e.project(win.w, win.h, camera(), view.yaw, view.pitch);
         e.valid = canFit(e.preview, blocks, planet) && !e.preview.overlaps(view.body.foot) &&
-                  (e.preview.center - view.body.eye()).length() <= (e.source.finish / 2 < tv ? reach : 7.) + .5 * e.source.size;
+                  (e.preview.center - view.body.eye()).length() <= ((e.source.finish / 2 < tv || !e.preview.freePlaced()) ? reach : 7.) + e.preview.halfExtents().length();
         if (e.valid) {
             e.savedOffset = e.offset;
             e.savedRotation = e.rotation;
             e.savedTilt = e.tilt;
+            e.savedStretch=e.preview.stretch;
         }
     }
     void endPreview() {
@@ -1262,7 +1341,7 @@ class Game {
         const auto& e = ui.edit;
         // Keep the last valid pose if the drag ended inside an obstruction.
         bool changed = e.savedOffset.length2() > 1.e-12 || fabs(e.savedRotation) > 1.e-7 ||
-                       fabs(e.savedTilt) > 1.e-7 ||
+                       fabs(e.savedTilt) > 1.e-7 || (e.savedStretch-e.source.stretch).length2()>1.e-14 ||
                        e.preview.paint != e.source.paint || e.preview.finish != e.source.finish;
         if (!changed && keepSelection && e.valid) {
             drop();
@@ -1271,7 +1350,11 @@ class Game {
         if (changed) {
             if (keepSelection)
                 continueId = e.source.id;
-            if (e.preview.finish != e.source.finish)
+            if (!e.source.freePlaced())
+                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
+                              e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
+                              -1,e.source.stretch,e.savedStretch);
+            else if (e.preview.finish != e.source.finish)
                 net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
                               e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
                               1 - e.preview.finish % 2);
@@ -1346,26 +1429,38 @@ class Game {
             centerMap();
         }
     }
-    void cameraDrag(int dx, int dy) {
+    void mouseMotion(int dx, int dy) {
+        // Track the gesture even while another button or first person owns
+        // the camera. Each raw delta is applied to the view exactly once.
+        middleWalk.motion(dx,dy);
+        if (ui.firstPerson) return mouseDelta(dx,dy);
         // Relative input keeps a held drag turning past the window edges.
         // The pointer itself remains visible and free to use on release.
-        turnX += dx;
-        turnY += dy;
-        if (!turning && std::abs(turnX)<=3 && std::abs(turnY)<=3) return;
-        turning = true;
-        double angle = turnX*.004;
+        if (cameraButton) {
+            turnX += dx;
+            turnY += dy;
+            if (!turning && std::abs(turnX)<=3 && std::abs(turnY)<=3) return;
+            turning = true;
+            dx = turnX;
+            dy = turnY;
+            turnX = turnY = 0;
+        } else if (!middleWalk.dragged) {
+            // Ignore click jitter. Once steering begins use only fresh
+            // deltas, with no wait for the tap timer or accumulated jump.
+            return;
+        }
+        double angle = dx*.004;
         if (cameraButton == WM_LBUTTONDOWN) orbit = remainder(orbit+angle,6.28318530718);
         else orbit = 0;
         view.yaw = remainder(view.yaw + angle,6.28318530718);
-        view.pitch = std::clamp(view.pitch-turnY*.004,-1.553,1.553);
-        turnX = turnY = 0;
+        view.pitch = std::clamp(view.pitch-dy*.004,-1.553,1.553);
     }
     void pointer(int x, int y) {
         if (ui.page == Page::Edit && ui.edit.handle >= 0) {
             ui.edit.drag(x, y);
             projectEdit();
         }
-        if (cameraButton && testing) cameraDrag(x-ui.mx,y-ui.my);
+        if (testing && (cameraButton || middleWalk.held)) mouseMotion(x-ui.mx,y-ui.my);
         if (scrolling)
             scrollList(ui, win.w, win.h, y);
         if (ui.environment() && ui.world.sliding)
@@ -1390,18 +1485,26 @@ class Game {
         if (!middleWalk.held && GetCapture() == win.hwnd)
             ReleaseCapture();
     }
+    void shareOutfit() {
+        if (ui.canWear) net->sendLine("WEAR", ui.canShareLight ? ui.outfit : ui.outfit&63);
+    }
+    void setFlashlight(bool on) {
+        if (ui.flash == on || (on && !ui.hasFlashlight)) return;
+        if (on) rest(0);
+        ui.flash = on;
+        if (ui.canShareLight) net->sendLine("FLASH", int(on));
+    }
     void setEquipped(int slot, int item) {
         if (isHand(slot)) {
             ui.hands[slot - Hand] = item;
         } else if (slot == Accessory) {
             ui.hasFlashlight = item == flashlightItem;
             if (!ui.hasFlashlight)
-                ui.flash = false;
+                setFlashlight(false);
         } else if (isGarment(slot)) {
             int bit = 1 << (slot - Garment);
             ui.outfit = item > 0 ? ui.outfit | bit : ui.outfit & ~bit;
-            if (ui.canWear)
-                net->sendLine("WEAR", ui.outfit);
+            shareOutfit();
         } else
             return;
         saveProfile();
@@ -1426,8 +1529,8 @@ class Game {
                     ui.shortcuts[ui.origin-ActionSlot] = 0;
                     saveProfile();
                 } else setEquipped(ui.origin, -1);
-                button(item < flashlightItem    ? BuildingTab
-                       : item == flashlightItem ? EquipmentTab
+                button(item < flashlightItem    ? UiState::materialTab(item-1)
+                       : item == flashlightItem || item == backpackItem ? EquipmentTab
                                                 : ClothingTab);
             }
         } else if (ui.origin == Accessory) {
@@ -1589,7 +1692,7 @@ class Game {
             }
             if (item == flashlightItem) {
                 if (!ui.hasFlashlight) setEquipped(Accessory,item);
-                ui.flash = !ui.flash;
+                setFlashlight(!ui.flash);
                 return;
             }
             if (item < flashlightItem && !ui.available(item-1)) return;
@@ -1611,8 +1714,7 @@ class Game {
                 return;
             }
             if (id == Accessory) {
-                if (ui.hasFlashlight)
-                    ui.flash = !ui.flash;
+                setFlashlight(!ui.flash);
                 return;
             }
         }
@@ -1632,7 +1734,7 @@ class Game {
                     ui.edit.preview.paint = ui.woodPalette() ? woodPaint(choice) : choice;
                 else
                     ui.wood = choice;
-            } else if (id >= Control && id < Control + 4 && ui.canBuild()) {
+            } else if (id >= Control && id < Control + UiState::toolCount && ui.canBuild()) {
                 if (ui.mode != id - Control)
                     saveEdit(true);
                 ui.mode = id - Control;
@@ -1781,12 +1883,15 @@ class Game {
         if (text.front() == L'/') {
             CharLowerBuffW(text.data(),DWORD(text.size()));
             if (text == L"/quit") quit = true;
+            else if (text == L"/sit") rest(1);
+            else if (text == L"/sleep") rest(2);
+            else if (text == L"/kneel") rest(3);
             else if (text == L"/disconnect") menu();
             else if (text == L"/clear") {
                 ui.chat.clear();
                 ++ui.chatRevision;
             } else if (text == L"/help") {
-                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/disconnect   Leave world      /quit   Exit Skybox");
+                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/disconnect   Leave world      /quit   Exit Skybox");
                 chatLine(L"", L"/setspawn   Set the starting point for new players   (admin)",true);
             } else if (text == L"/setspawn") {
                 if (!ui.admin) chatLine(L"", L"/setspawn requires administrator access.",true);
@@ -1863,11 +1968,15 @@ class Game {
             return;
         }
         if (ui.scene() && key == 'F') {
-            if (ui.hasFlashlight) ui.flash = !ui.flash;
+            setFlashlight(!ui.flash);
             return;
         }
         if (ui.menu() && key == VK_ESCAPE) {
             togglePanel(ui.gear());
+            return;
+        }
+        if (ui.page==Page::Play && key=='R' && !ui.menu() && (ui.canSit || view.self.bench)) {
+            rest(restGoal==1 ? 0 : 1);
             return;
         }
         if (ui.page == Page::Play && key >= '0' && key <= '9') {
@@ -1882,7 +1991,7 @@ class Game {
         if (ui.buildMode()) {
             if (key == '1' && ui.attached)
                 button(AttachedItem);
-            else if (key >= '2' && key <= '5')
+            else if (key >= '2' && key < '2'+UiState::toolCount)
                 button(Control + key - '2');
             else if (key == VK_F2)
                 snap = true;
@@ -2052,6 +2161,7 @@ class Game {
     }
     void beginTurn(UINT button) {
         cameraButton = button;
+        turning = button == WM_RBUTTONDOWN && middleWalk.dragged;
         turnX = turnY = 0;
         clearPreview();
         if (!testing && GetCapture() != win.hwnd) SetCapture(win.hwnd);
@@ -2099,14 +2209,13 @@ class Game {
             character(wp);
             return 0;
         case WM_INPUT:
-            if (win.captured || cameraButton) {
+            if (win.captured || cameraButton || middleWalk.held) {
                 RAWINPUT raw{};
                 UINT size = sizeof raw;
                 if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &raw, &size,
                                     sizeof(RAWINPUTHEADER)) != UINT(-1) &&
                     raw.header.dwType == RIM_TYPEMOUSE) {
-                    if (win.captured) mouseDelta(raw.data.mouse.lLastX, raw.data.mouse.lLastY);
-                    else cameraDrag(raw.data.mouse.lLastX,raw.data.mouse.lLastY);
+                    mouseMotion(raw.data.mouse.lLastX,raw.data.mouse.lLastY);
                 }
             }
             break;
@@ -2130,7 +2239,7 @@ class Game {
                 ScreenToClient(win.hwnd,&p);
                 double scale=uiScale(win.w,win.h);
                 if (p.x>=22*scale && p.x<=462*scale && p.y>=renderer->ui.chatTop*scale &&
-                    p.y<=win.h-23*scale && !ui.chat.empty()) {
+                    p.y<=win.h-(win.w/scale<1470 ? 66 : 23)*scale && !ui.chat.empty()) {
                     wheel+=GET_WHEEL_DELTA_WPARAM(wp);
                     ui.chatScroll=std::clamp(ui.chatScroll+wheel/WHEEL_DELTA,0,int(ui.chat.size())-1);
                     wheel%=WHEEL_DELTA;
@@ -2155,8 +2264,9 @@ class Game {
                         pointer(ui.mx, ui.my);
                     }
                 } else if (ui.buildMode() && (ui.hover == BarBody || ui.hover == AttachedItem ||
-                                               (ui.hover >= Control && ui.hover < Control+4))) {
-                    button(Control + (ui.tool ? (n < 0 ? 0 : 3) : ((ui.mode - n) % 4 + 4) % 4));
+                                               (ui.hover >= Control && ui.hover < Control+UiState::toolCount))) {
+                    constexpr int count=UiState::toolCount;
+                    button(Control + (ui.tool ? (n < 0 ? 0 : count-1) : ((ui.mode - n) % count + count) % count));
                 } else {
                     zoomSteps = std::clamp(zoomSteps - n, 0, 12);
                     if (!zoomSteps && ui.buildMode()) setBuilding(false);
@@ -2218,8 +2328,10 @@ class Game {
                     (testing || GetForegroundWindow() == win.hwnd) &&
                     (ui.firstPerson || (x>=0 && x<win.w && y>=0 && y<win.h &&
                                         hitButton(win.w,win.h,x,y,ui) == None))) {
+                    if (testing && !cameraButton) pointer(x,y);
                     middleWalk.held = true;
                     middleWalk.pressedAt = DWORD(GetMessageTime());
+                    middleWalk.pressedPoint = lp;
                     if (!testing && GetCapture() != win.hwnd) SetCapture(win.hwnd);
                 }
                 return 0;
@@ -2230,7 +2342,9 @@ class Game {
             if (ui.scene() && !win.captured && !ui.chatting && !cameraButton && ui.drag < 0 &&
                 ui.edit.handle < 0 && !ui.world.sliding && !scrolling) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-                if (msg == WM_RBUTTONDOWN && isAction(ui.hover)) {
+                if (msg == WM_RBUTTONDOWN && middleWalk.held && !ui.firstPerson)
+                    beginTurn(msg);
+                else if (msg == WM_RBUTTONDOWN && isAction(ui.hover)) {
                     ui.shortcuts[ui.hover-ActionSlot] = 0;
                     saveProfile();
                 } else if (msg == WM_RBUTTONDOWN && (isHand(ui.hover) || isGarment(ui.hover) || ui.hover == Accessory))
@@ -2242,8 +2356,11 @@ class Game {
             return 0;
         case WM_MBUTTONUP:
             if (middleWalk.held) {
-                // Message times keep the tap threshold independent of frame stalls.
-                finishMiddleWalk(DWORD(GetMessageTime()) - middleWalk.pressedAt < 220);
+                // Also catch fast drags whose move messages were coalesced.
+                const auto start = middleWalk.pressedPoint;
+                const bool nearStart = std::abs(GET_X_LPARAM(lp)-GET_X_LPARAM(start)) <= 3 &&
+                                       std::abs(GET_Y_LPARAM(lp)-GET_Y_LPARAM(start)) <= 3;
+                finishMiddleWalk(nearStart && DWORD(GetMessageTime()) - middleWalk.pressedAt < 220);
                 return 0;
             }
             [[fallthrough]];
@@ -2295,7 +2412,8 @@ class Game {
             }
         };
         waitFor([&]() { return ui.page == Page::Play; });
-        waitFor([&]() { return assets[tv].ready && assets[litTable].ready; });
+        waitFor([&]() { return assets[tv].ready && assets[litTable].ready &&
+            std::all_of(assets.begin()+tv,assets.end(),[](const auto& a){return !a.bytes || a.ready;}); });
         if ((renderer->furniture.lightAt(tv, .14) - renderer->furniture.lightAt(tv, .76)).length() < .005)
             throw std::runtime_error("TV animation is static");
         report << "PASS: downloaded TV, animated light and table from the server" << std::endl;
@@ -2410,6 +2528,42 @@ class Game {
             throw std::runtime_error("Middle tap did not start auto-run");
         middleTap(playCenter);
         if (forwardInput() || sprintInput()) throw std::runtime_error("Second middle tap did not stop");
+        const auto nudge = MAKELPARAM(win.w/2+2,win.h/2);
+        dispatch(WM_MBUTTONDOWN,MK_MBUTTON,playCenter);
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON,nudge);
+        if (middleWalk.dragged || fabs(facing()-initialYaw) > .00001)
+            throw std::runtime_error("Middle click jitter changed the heading");
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON,MAKELPARAM(win.w/2+4,win.h/2));
+        if (!middleWalk.dragged || fabs(facing()-initialYaw-.008) > .00001)
+            throw std::runtime_error("Middle steering delayed or accumulated click jitter");
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON,nudge);
+        dispatch(WM_MBUTTONUP,0,nudge);
+        if (forwardInput() || strafing() || fabs(facing()-initialYaw) > .00001)
+            throw std::runtime_error("Fast middle drag toggled auto-run");
+        dispatch(WM_MBUTTONDOWN,MK_MBUTTON,playCenter);
+        dispatch(WM_MBUTTONUP,0,lookRight);
+        if (forwardInput()) throw std::runtime_error("Coalesced drag toggled auto-run");
+        dispatch(WM_MBUTTONDOWN,MK_MBUTTON,playCenter);
+        middleWalk.pressedAt -= 300;
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON,lookRight);
+        simulate(tick);
+        if (pending.back().forward != 1 || pending.back().sprint || !strafing() ||
+            fabs(pending.back().yaw-mouseHeading) > .00001)
+            throw std::runtime_error("Middle walk did not follow the mouse");
+        dispatch(WM_RBUTTONDOWN,MK_MBUTTON|MK_RBUTTON,lookRight);
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON|MK_RBUTTON,playCenter);
+        dispatch(WM_RBUTTONUP,MK_MBUTTON,playCenter);
+        if (!forwardInput() || !strafing() || fabs(facing()-initialYaw) > .00001)
+            throw std::runtime_error("Right mouse interrupted middle steering");
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON,lookRight);
+        dispatch(WM_RBUTTONDOWN,MK_MBUTTON|MK_RBUTTON,lookRight);
+        dispatch(WM_MBUTTONUP,MK_RBUTTON,lookRight);
+        if (forwardInput() || cameraButton != WM_RBUTTONDOWN || fabs(facing()-mouseHeading) > .00001)
+            throw std::runtime_error("Middle release interrupted right mouse steering");
+        dispatch(WM_MOUSEMOVE,MK_RBUTTON,playCenter);
+        dispatch(WM_RBUTTONUP,0,playCenter);
+        if (fabs(facing()-initialYaw) > .00001)
+            throw std::runtime_error("Overlapping camera drags applied a delta twice");
         middleTap(playCenter);
         dispatch(WM_MBUTTONDOWN,MK_MBUTTON,playCenter);
         middleWalk.pressedAt -= 300; // Emulate a long press without waiting.
@@ -2441,6 +2595,14 @@ class Game {
         if (forwardInput()) throw std::runtime_error("Middle walk survived focus loss");
         report << "PASS: right-drag steering, lateral steps, middle tap, hold and cancellation" << std::endl;
         dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,24*WHEEL_DELTA),0);
+        dispatch(WM_MBUTTONDOWN,MK_MBUTTON,playCenter);
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON,lookRight);
+        if (fabs(facing()-initialYaw-32*.00195) > .00001)
+            throw std::runtime_error("Middle hold changed first-person sensitivity");
+        dispatch(WM_MOUSEMOVE,MK_MBUTTON,playCenter);
+        dispatch(WM_MBUTTONUP,0,playCenter);
+        if (forwardInput()) throw std::runtime_error("First-person middle drag toggled auto-run");
+        report << "PASS: middle drag steering, mouse handover and first-person sensitivity" << std::endl;
         keys[ui.physical('D')] = true;
         simulate(tick);
         if (pending.back().forward || pending.back().strafe != 1 ||
@@ -2538,7 +2700,7 @@ class Game {
         keyDown('P');
         capture("wear");
         button(Garment);
-        if (ui.outfit != 62)
+        if (ui.outfit != 126)
             throw std::runtime_error("Hat toggle");
         button(Garment);
         keyDown('F');
@@ -2587,6 +2749,14 @@ class Game {
         mouseDrag(Hand + 1, Hand);
         mouseClick(EquipmentTab);
         capture("equipment-hover");
+        mouseDrag(Garment+6,PanelBody);
+        ui.outfit=127;
+        loadProfile();
+        if (ui.outfit!=63 || ui.category!=EquipmentTab)
+            throw std::runtime_error("Backpack stow and reload");
+        capture("pack-stowed");
+        mouseDrag(Item+backpackItem,Garment+6);
+        if (ui.outfit!=127) throw std::runtime_error("Backpack equip");
         keyDown('F');
         mouseDrag(Accessory, PanelBody);
         keyDown('F');
@@ -2605,26 +2775,37 @@ class Game {
         keyDown('F');
         mouseClick(ClothingTab);
         mouseDrag(Garment, PanelBody);
-        if (ui.outfit != 62)
+        if (ui.outfit != 126)
             throw std::runtime_error("Failed to store hat");
         mouseDrag(Item + firstClothing, Garment);
-        if (ui.outfit != 63)
+        if (ui.outfit != 127)
             throw std::runtime_error("Failed to equip hat");
         capture("clothing");
         mouseClick(InventoryTab);
         if (ui.category != InventoryTab || ui.items() || ui.scroll)
             throw std::runtime_error("Expected empty Inventory after changing tabs");
         mouseClick(BuildingTab);
-        // The first six tools share a row. The TV starts the next row.
-        auto firstItem = locate(Item+1), sixthItem = locate(Item+5), seventhItem = locate(Item+7);
+        auto itemAt=[&](int index) {
+            for (int i=0;i<materialCount;++i) if (ui.buildRow(i)==index) return Item+i+1;
+            throw std::runtime_error("Missing building material");
+        };
+        auto savedAssets = assets;
+        if (ui.buildRow(3)>=0 || ui.buildRow(tv)>=0) throw std::runtime_error("Decoration on Building tab");
+        capture("materials");
+        ui.scroll=ui.overflow();
+        capture("building-materials");
+        ui.scroll=0;
+        // Exercise an overflowing grid even with a minimal test server.
+        for (int i=8;i<materialCount;++i) {
+            assets[i].kind=3;
+            assets[i].ready=i<8+UiState::columns*UiState::visibleRows+1-4;
+        }
+        auto firstItem = locate(Item+1), sixthItem = locate(itemAt(5)), seventhItem = locate(itemAt(6));
         if (GET_Y_LPARAM(firstItem) != GET_Y_LPARAM(sixthItem) ||
             GET_X_LPARAM(firstItem) != GET_X_LPARAM(seventhItem) ||
             GET_Y_LPARAM(firstItem) >= GET_Y_LPARAM(seventhItem))
             throw std::runtime_error("Expected six inventory columns");
-        // Exercise an overflowing grid even with only the default packs installed.
-        auto savedAssets = assets;
-        constexpr int extraItem = UiState::columns * UiState::visibleRows + 1;
-        for (int i = 8; i < extraItem; ++i) assets[i].ready = true;
+        int extraItem=itemAt(UiState::columns*UiState::visibleRows)-Item;
         dispatch(WM_MOUSEWHEEL, MAKEWPARAM(0, -120), 0);
         if (ui.scroll != 1 || ui.overflow() != 1 || !locate(Item+extraItem))
             throw std::runtime_error("Inventory scrolling");
@@ -2632,9 +2813,17 @@ class Game {
         ui.scroll = 0;
         pointer(win.w / 2, win.h / 2);
         capture("scrolled");
-        ui.scroll = ui.overflow();
+        mouseClick(DecorationsTab);
+        if (ui.buildRow(3)<0 || ui.buildRow(tv)<0 || ui.buildRow(0)>=0)
+            throw std::runtime_error("Wrong decoration assortment");
         capture("furniture");
-        ui.scroll = 0;
+        mouseClick(FunctionalTab);
+        for (int slot=tv;slot<materialCount;++slot) {
+            if (assets[slot].ready && bench(slot) && ui.buildRow(slot)<0)
+                throw std::runtime_error("Missing bench on Functional tab");
+        }
+        capture("functional");
+        mouseClick(BuildingTab);
         keyDown('P');
         mouseClick(Item + 3);
         if (!ui.catalog() || !ui.buildMode() || ui.firstPerson || canPoint())
@@ -2650,7 +2839,7 @@ class Game {
         if (ui.tool || !ui.attached) throw std::runtime_error("Lost item on tool switch");
         if (GET_X_LPARAM(locate(AttachedItem)) >= GET_X_LPARAM(locate(Control)))
             throw std::runtime_error("Placement slot should come first");
-        for (int i=0; i<4; ++i) {
+        for (int i=0; i<UiState::toolCount; ++i) {
             keyDown('2'+i);
             if (ui.mode!=i || ui.tool) throw std::runtime_error("Build key order");
         }
@@ -2927,7 +3116,18 @@ class Game {
             dispatch(WM_LBUTTONUP, 0, MAKELPARAM(int(end.x),int(end.y)));
         };
         capture("editor");
+        keyDown('6');
+        for (int axis : {2,0,1}) {
+            auto dir=ui.edit.stretchDirections[axis];
+            handleDrag(dir*124.,dir*(axis==2?58.:151.),EditTool::firstStretch+axis);
+        }
+        auto shape=ui.edit.preview.stretch;
+        if (!ui.edit.valid || shape.z>=.96 || shape.x<=1.01 || shape.y<=1.01)
+            throw std::runtime_error("Invalid wall preview");
+        capture("stretch");
+        Sleep(150);
         keyDown('4');
+        waitFor([&]() { return ui.page==Page::Edit && (blocks.back().stretch-shape).length()<.0001; });
         if (ui.page != Page::Edit || ui.mode != 2 ||
             ui.edit.hit(ui.edit.center.x, ui.edit.center.y, ui.mode) >= 0)
             throw std::runtime_error("Rotate tool did not isolate rotation rings");
@@ -2959,8 +3159,9 @@ class Game {
             return ui.page == Page::Edit && (blocks.back().axes.x - changed.axes.x).length() < .00001 &&
                    (blocks.back().axes.y - changed.axes.y).length() < .00001;
         });
-        if (ui.mode != 3 || ui.firstPerson)
+        if (ui.mode != EditTool::stretchMode || ui.firstPerson)
             throw std::runtime_error("Wheel save");
+        keyDown('5');
         mouseClick(Swatch + 6);
         capture("paint");
         Sleep(190);
@@ -3024,6 +3225,7 @@ class Game {
             waitFor([&] { return assets[8].ready && assets[8].name == "Jade Cluster"; });
             ui.scroll = ui.overflow();
             keyDown('E');
+            mouseClick(DecorationsTab);
             mouseClick(Item + 9);
             pointAt(lamp.center - lamp.axes.y * .43);
             simulate(.03);
@@ -3041,6 +3243,7 @@ class Game {
             report << "PASS: live OBJ added to inventory, placed, rendered and removed" << std::endl;
         }
         if (!ui.menu()) keyDown('E');
+        mouseClick(DecorationsTab);
         mouseClick(Item + litTable + 1);
         pointAt(lamp.center - lamp.axes.y * .43);
         simulate(.03);
@@ -3335,6 +3538,53 @@ class Game {
         if (std::none_of(ui.chat.begin(),ui.chat.end(),[](const auto& item) {
                 return item.body==L"Ranger_8 joined";
             })) throw std::runtime_error("Missing join notice");
+        for (int slot=tv;slot<materialCount;++slot) if (bench(slot) && assets[slot].ready) {
+            // Test a bench immediately behind the feet. This client-only
+            // fixture never creates an object in the host's journal.
+            auto frameAxes=view.body.axes;
+            Block seat{0xf0000000u,view.body.foot+frameAxes.y*.204-frameAxes.z*.62,frameAxes,1,slot*2};
+            blocks.push_back(seat);
+            simulate(.02);
+            if (!ui.canSit) throw std::runtime_error("Bench use distance");
+            keyDown('R');
+            for(int i=0;i<45;++i) simulate(.02);
+            if (!view.self.bench || view.self.restAmount<.99) throw std::runtime_error("Bench pose");
+            keyDown('R');
+            for(int i=0;i<35;++i) simulate(.02);
+            if (view.self.posture || view.self.bench) throw std::runtime_error("Bench exit");
+            view.yaw=orbit=0.;
+            zoomSteps=followSteps;
+            keyDown('R');
+            for(int i=0;i<45;++i) simulate(.02);
+            if (!view.self.bench) throw std::runtime_error("Bench re-entry");
+            Vec startFoot=view.body.foot;
+            keys[ui.physical('W')]=true;
+            simulate(.08);
+            if (restGoal || !view.self.posture || view.self.restAmount>=1. ||
+                (view.body.foot-startFoot).length()>.001)
+                throw std::runtime_error("Walk should start the stand animation in place");
+            for (int i=0;i<30;++i) simulate(.02);
+            keys[ui.physical('W')]=false;
+            if (view.self.posture || view.self.bench || dot(view.body.foot-startFoot,frameAxes.z)<.05)
+                throw std::runtime_error("Did not walk away from bench");
+            blocks.pop_back();
+            report<<"PASS: bench proximity, R, stand and walk away holding W"<<std::endl;
+            break;
+        }
+        for (auto command : {"/sit","/sleep","/kneel"}) {
+            keyDown(VK_RETURN);
+            for (char c : std::string(command)) character(c);
+            keyDown(VK_RETURN);
+            for (int i=0;i<80;++i) simulate(.02);
+            if (!restGoal || view.self.restAmount<.99) throw std::runtime_error(command);
+            keys[ui.physical('W')]=true;
+            simulate(.04);
+            keys[ui.physical('W')]=false;
+            if (restGoal || view.self.restAmount>=1. || view.self.restAmount<=0.)
+                throw std::runtime_error("Stand transition");
+            for (int i=0;i<60;++i) simulate(.02);
+            if (view.self.posture || view.self.restAmount) throw std::runtime_error("Stand on movement");
+        }
         keyDown(VK_RETURN);
         for (char c : std::string("Meet at the pier?")) {
             dispatch(WM_KEYDOWN, WPARAM(toupper(c)), 0);
@@ -3400,6 +3650,15 @@ class Game {
             view.yaw = 0;
             renderer->reset(planet, view.body, {});
             capture(locations[i]);
+            if (Region(i)==Region::Forest) {
+                localSky(14.5);
+                renderer->environment(planet);
+                for (int j=0;j<6;j++) {
+                    view.yaw=j*1.0472;
+                    view.pitch=.025;
+                    capture("woods-"+std::to_string(j));
+                }
+            }
         }
         view.body = destination(planet, Region::Coast);
         localSky(8);
@@ -3432,15 +3691,17 @@ class Game {
         view.yaw = 0;
         ui.flash = true;
         view.pitch = -.44;
+        view.self.useLight(true,1.);
         capture("flashlight");
         ui.flash = false;
+        view.self.useLight(false,1.);
         // The offline gallery uses the same visual payloads as a remote
         // player. The test harness supplies these without installing a server.
-        for (int slot : {tv, litTable}) {
+        for (int slot=tv;slot<=22;++slot) {
             std::ifstream stream(folder / (std::to_string(slot) + ".visual"), std::ios::binary);
             if (stream) {
                 std::string bytes((std::istreambuf_iterator<char>(stream)), {});
-                assets[slot].kind = slot == tv ? 1 : 2;
+                assets[slot].kind=slot-5;
                 assets[slot].ready = renderer->furniture.load(slot, bytes);
                 if (!assets[slot].ready)
                     throw std::runtime_error("Invalid gallery fixture");
@@ -3496,6 +3757,19 @@ class Game {
         renderer->reset(planet, view.body, blocks);
         capture("daylight");
         blocks.clear();
+        if (assets[17].ready) {
+            view.yaw=0.;
+            view.pitch=-.086;
+            for (int i=0;i<10;++i) {
+                Block panel{uint32_t(i+1),view.body.foot+axes.world({(i%5-2)*1.25,1.95-1.18*(i/5),-4.}),
+                            axes,1.,(8+i)*2};
+                panel.stretch={1.23,1.16,.13};
+                blocks.push_back(panel);
+            }
+            renderer->changed(blocks);
+            capture("surfaces");
+            blocks.clear();
+        }
         view.seconds = 0;
         planet.dayMinutes = 45;
         view.body = destination(planet, Region::Desert);
@@ -3569,6 +3843,13 @@ class Game {
         };
         vista("divide",{.0829,.8294,.5518},.2,-.12,12.2);
         vista("arete",{7685.76682909,31421.11998969,31426.43987404},5.2264,-.12,12.6);
+        planet.weather=2;
+        view.fronts.clear();
+        vista("snow",{7685.76682909,31421.11998969,31426.43987404},5.2264,-.12,12.6);
+        view.seconds=1.75;
+        capture("snow-later");
+        view.seconds=0;
+        planet.weather=1;
         vista("cirque",{7790.07523463,31400.9074965,31404.79165419},3.9698,-.12,11.2);
         vista("glacial", {-.2147315502311,-.9419525128906,.2581004161068},1.36,-.09,7.65);
         vista("icefall", {-.2147315502311,-.9419525128906,.2581004161068},2.1,.025,16.);
@@ -3590,6 +3871,32 @@ class Game {
         view.yaw=1.52;
         updateCamera(1);
         capture("spires");
+        if (assets[18].ready) {
+            Vec up=view.body.axes.y;
+            auto seatFrame=orient(up,view.body.axes.x);
+            view.yaw=3.14159;
+            view.pitch=-.51;
+            view.cameraOffset=view.body.axes.forward(view.yaw,-.055)*(-2.18);
+            assets[18].half={.95,.24,.215};
+            Block benchProp{1,view.body.foot+up*.203-seatFrame.z*.55,seatFrame,1,36};
+            benchProp=transformed(benchProp,{},.34);
+            blocks={benchProp};
+            renderer->changed(blocks);
+            capture("bench");
+            view.self.posture=1;
+            view.self.restAmount=1.;
+            view.self.sitOn(nearbySeat(view.body.foot,blocks));
+            if(!view.self.bench) throw std::runtime_error("No bench contact");
+            view.self.forward=benchProp.axes.z;
+            view.cameraOffset=view.body.axes.forward(view.yaw,-.071)*(-2.48);
+            view.pitch=-.21;
+            capture("bench-sit");
+            view.self.posture=0;
+            view.self.restAmount=0.;
+            view.self.sitOn({});
+            blocks.clear();
+            renderer->changed(blocks);
+        }
         view.yaw=3.14159;
         view.pitch = -.12;
         zoomSteps = 1;
@@ -3615,7 +3922,7 @@ class Game {
         expedition("run-front",2.42,1.,1.);
         ui.outfit=0;
         capture("base-layers");
-        ui.outfit=63;
+        ui.outfit=127;
         zoomSteps=1;
         updateCamera(1);
         view.cameraOffset=view.body.axes.forward(view.yaw,-.09)*(-1.19);
@@ -3624,6 +3931,141 @@ class Game {
         capture("head");
         ui.outfit &= ~1;
         capture("hair");
+        ui.outfit=127;
+        view.self.forward=view.body.axes.forward(view.yaw+2.08,-.22);
+        view.cameraOffset=view.body.axes.forward(view.yaw,-.09)*(-1.64);
+        view.pitch=-.32;
+        capture("profile");
+        ui.flash=true;
+        view.self.useLight(true,.24);
+        capture("drawing");
+        view.self.useLight(true,.30);
+        capture("lantern");
+        view.self.forward=view.body.axes.forward(view.yaw-.51,-.22);
+        view.cameraOffset=view.body.axes.forward(view.yaw,-.18)*(-2.36);
+        capture("pack");
+        ui.outfit &= ~64;
+        capture("no-pack");
+        ui.outfit=127;
+        localSky(19.8);
+        renderer->reset(planet, view.body, {});
+        view.self.forward=view.body.axes.forward(view.yaw,-.22);
+        view.cameraOffset=view.body.axes.forward(view.yaw,-.34)*(-4.7);
+        capture("torch");
+        view.cameraOffset={};
+        capture("torch-first");
+        ui.flash=false;
+        view.self.useLight(false,1.);
+        capture("torch-off");
+        view.self.movement=view.self.sprint=view.self.clock=0.;
+        localSky(7.08);
+        renderer->reset(planet,view.body,{});
+        view.cameraOffset=view.body.axes.forward(view.yaw,.012)*(-.79);
+        view.pitch=-.06;
+        view.self.forward=view.body.axes.forward(view.yaw+3.01,-.025);
+        ui.outfit &= ~1;
+        capture("portrait");
+        ui.outfit=127;
+        for (int p=1;p<=3;++p) {
+            const std::string name=p==1?"sit":p==2?"sleep":"kneel";
+            view.self.posture=p;
+            view.self.restAmount=1.;
+            view.self.forward=view.body.axes.forward(view.yaw+2.80,-.025);
+            view.pitch=p==2?-.39:-.26;
+            view.cameraOffset=view.body.axes.forward(view.yaw,p==2?-.44:-.22)*(-2.33);
+            capture(name);
+            view.self.forward=view.body.axes.forward(view.yaw+1.52,-.025);
+            capture(name+"-side");
+            view.self.restAmount=p==2?.70:.55;
+            capture(name+"-rise");
+        }
+        view.self.posture=0;
+        view.self.restAmount=0.;
+        // Optional orbit for checking the wrist and beam between stills.
+        if (GetEnvironmentVariableW(L"SKYBOX_LIGHT_SEQUENCE",nullptr,0)) {
+            localSky(17.88);
+            renderer->reset(planet,view.body,{});
+            for (int i=0; i<144; ++i) {
+                double t=i/30., orbitPhase=smooth(.36,4.32,t);
+                view.seconds=view.self.clock=t;
+                view.yaw=3.14+2.12*orbitPhase;
+                view.pitch=-.253-.086*orbitPhase;
+                view.cameraOffset=view.body.axes.forward(view.yaw,-.063-.252*orbitPhase)
+                                  *(-1.94-2.53*orbitPhase);
+                view.self.forward=view.body.axes.forward(5.25,-.12-.197*smooth(.82,3.,t));
+                ui.flash=i>=18 && i<115;
+                view.self.useLight(ui.flash,1./30.);
+                capture("draw-"+std::to_string(1000+i));
+            }
+        }
+        view.cameraOffset={};
+        localSky(0.);
+        auto skyView=[&](Vec target) {
+            auto q=view.body.axes.local(target);
+            view.yaw=atan2(q.x,-q.z);
+            view.pitch=asin(q.y);
+        };
+        Meteor meteor;
+        for(int i=0;i<2600;++i) {
+            view.seconds=i*.01;
+            meteor=meteorAt(planet,view.body.axes.y,view.seconds);
+            if (meteor.energy>.94) break;
+        }
+        renderer->reset(planet,view.body,{});
+        skyView(meteor.head);
+        capture("meteor");
+        skyView(eveningPlanet(hourAt(planet,view.seconds),view.seconds));
+        capture("planet");
+        view.pitch=.28;
+        view.yaw=-2.38;
+        localSky(16.6);
+        planet.weather=0;
+        renderer->reset(planet,view.body,{});
+        capture("stormheads");
+        // A repeated span built from the actual streamed meshes, viewed
+        // from the bank and then from the walking surface.
+        if (assets[19].ready && assets[20].ready && assets[21].ready && assets[22].ready) {
+            planet.seed=3081991;
+            planet.weather=1;
+            planet.radius=12750.;
+            Vec bank=unit({-.40039106487028,.41851455549657,-.81518866651197});
+            view.body={northFrame(bank),surface(planet,bank)};
+            double heading=1.3094855;
+            Frame shore=orient(bank,cross(view.body.axes.forward(heading),bank));
+            Vec start=bank*(planet.radius+1.87);
+            auto member=[&](int slot,double x,double y,double z) {
+                blocks.push_back({uint32_t(blocks.size()+1),start+shore.world({x,y,z}),shore,1.,2*slot});
+            };
+            for (int i=0;i<16;++i) {
+                double z=-1.-i*2.;
+                member(19,0.,-.12,z);
+                for(double side:{-1.,1.}) {
+                    member(20,side*.94,.54,z);
+                    double bed=sample(planet,unit(start+shore.world({side*.91,0,z}))).height;
+                    double length=std::clamp(1.93-bed,.18,10.);
+                    member(21,side*.91,-.24-length*.5,z);
+                    blocks.back().stretch.y=length*.5;
+                }
+            }
+            member(22,0.,-.36,-6.);
+            blocks.back().stretch.z=6.;
+            localSky(14.35);
+            view.body.foot=start+shore.world({-3.45,.64,-.6});
+            view.yaw=heading+.49;
+            view.pitch=-.22;
+            renderer->reset(planet,view.body,blocks);
+            capture("bridge");
+            view.body.foot=start+shore.world({0.,0.,-1.2});
+            view.yaw=heading;
+            view.pitch=-.19;
+            capture("bridge-walk");
+            view.body.foot=start+shore.world({3.15,.34,-.9});
+            view.yaw=heading-.48;
+            view.pitch=-.18;
+            localSky(7.);
+            renderer->environment(planet);
+            capture("bridge-dawn");
+        }
     }
 
 public:

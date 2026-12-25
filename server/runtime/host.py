@@ -227,8 +227,10 @@ def action(player, key, count, target, valid, x, y, z, material, underwater, glo
     requested = ("place", "remove", "finish", "move")[key]
     if (key == 0 and not valid) or (key != 0 and not target):
         return "deny"
-    if material < 6:
-        pack = objects.blocks
+    pack = objects.blocks
+    # Independent grid materials use the same world limits when Blocks is installed.
+    obj = objects.active.get(material)
+    if material < 6 or (pack and obj and (obj.kind in objects.surfaces.values() or obj.kind >= 14)):
         if not pack:
             return "deny"
         config = pack.config

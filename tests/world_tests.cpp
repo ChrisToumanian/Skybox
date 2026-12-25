@@ -38,6 +38,115 @@ static void checkFaceSnapping(const Planet& p, const Body& site) {
         }
     }
 }
+static void checkStructuralSnapping(const Planet& p) {
+    // Deliberately mix the catalog slots. It is the package kind that
+    // determines the connection, even after sorting or installing new packs.
+    constexpr int deck = 53, rail = 31, pile = 47, beam = 44, plank = 22;
+    auto saved = assets;
+    auto part = [](int slot, int kind, Vec half) {
+        assets[slot].kind = kind;
+        assets[slot].ready = true;
+        assets[slot].half = half;
+    };
+    part(deck, 14, {1., .12, 1.});
+    part(rail, 15, {.06, .54, 1.});
+    part(pile, 16, {.09, 1., .09});
+    part(beam, 17, {.05, .1, 1.});
+    part(plank, 17, {.025, .05, 1.});
+    auto site = destination(p, Region::Meadow);
+    for (int slot : {deck, beam, plank}) {
+        auto h = aim(site, .25, -.53, p, {}, 1., 7., slot);
+        const auto& obj = h.preview;
+        Vec grid = obj.axes.local(obj.center);
+        double height = obj.center.length() - walkRadius(p, unit(obj.center));
+        check(h.valid && h.canPlace && !obj.freePlaced(), "place timber on soil");
+        check(fabs(grid.x - round(grid.x)) < 1.e-6 && fabs(grid.z - round(grid.z)) < 1.e-6,
+              "timber missed sector grid");
+        check(height > 0. && height <= obj.halfExtents().y + .002, "floating or buried timber");
+    }
+    Block foundation{123, site.foot + site.axes.y * 19., site.axes};
+    foundation = transformed(foundation, {}, .673, .23);
+    auto shoot = [&](const Block& base, int slot, Vec face, Vec aimOffset, Blocks others = {}) {
+        others.push_back(base);
+        Vec normal = base.axes.world(face);
+        Vec point = base.center + base.axes.world(aimOffset) + normal * base.support(normal);
+        Vec eye = point + normal * 4.8;
+        Body viewer{site.axes, eye - site.axes.y * 1.68};
+        Vec q = site.axes.local(normal * -1.);
+        auto h = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, others, 1., 7., slot);
+        check(h.valid && h.target == base.id, "missed structural target");
+        return h;
+    };
+    auto at = [](const Hit& h, const Block& base, Vec delta) {
+        return h.canPlace && (h.preview.center - base.center - base.axes.world(delta)).length() < 1.e-6 &&
+               (h.preview.axes.x - base.axes.x).length() < 1.e-6 &&
+               (h.preview.axes.y - base.axes.y).length() < 1.e-6;
+    };
+    constexpr Vec top{0.,1.,0.}, x{1.,0.,0.}, z{0.,0.,1.};
+    auto span = shoot(foundation, deck, top, {});
+    check(at(span, foundation, {0.,.62,0.}), "deck top on ordinary foundation");
+    auto base = span.preview;
+    base.id = 124;
+    Blocks supports;
+    for (double s : {-1., 1.}) {
+        auto edge = shoot(base, deck, top, z * (.87 * s));
+        check(at(edge, base, z * (2. * s)) && at(shoot(base, deck, z * s, {}), base, z * (2. * s)),
+              "end face and upper lip must agree");
+        edge.preview.id = 125;
+        check(!shoot(base, deck, top, z * (.87 * s), {edge.preview}).canPlace,
+              "occupied deck extension");
+        auto fence = shoot(base, rail, top, x * (.62 * s));
+        check(at(fence, base, {.94*s,.66,0.}), "rail not seated on deck edge");
+        fence.preview.id = 126;
+        check(at(shoot(fence.preview, rail, x, z * (.64 * s)), fence.preview, z * (2. * s)),
+              "rail lengthwise join");
+        auto leg = shoot(base, pile, x * s, {});
+        check(at(leg, base, {.91*s,-1.12,0.}), "piling not under deck");
+        leg.preview.id = s < 0 ? 127 : 128;
+        supports.push_back(leg.preview);
+        check(at(shoot(leg.preview, pile, top * -1., {}), leg.preview, top * -2.) &&
+              at(shoot(leg.preview, pile, x * s, top * -.47), leg.preview, top * -2.),
+              "pile extension downward");
+    }
+    check(at(shoot(supports[0], pile, x, {}), supports[0], x * 1.82), "pile pair spacing");
+    for (int i : {0, 1}) {
+        auto joined = shoot(supports[i], deck, top, {}, {supports[1-i]});
+        check(joined.canPlace && (joined.preview.center - base.center).length() < 1.e-6 &&
+              fabs(joined.preview.stretch.x - 1.) < 1.e-6, "deck across two supports");
+    }
+    base.stretch = {1.45, 2., 1.84};
+    auto longer = shoot(base, deck, z, {});
+    auto handrail = shoot(base, rail, top, x);
+    check(at(longer, base, z * 2.84) && fabs(longer.preview.halfExtents().y - .24) < 1.e-6,
+          "stretched deck cross section");
+    check(at(handrail, base, {1.39,.78,0.}) && fabs(handrail.preview.halfExtents().z - 1.84) < 1.e-6,
+          "stretched deck rail fit");
+    check(at(shoot(base, pile, x, {}), base, {1.36,-1.24,0.}), "stretched deck piling fit");
+    Block post{171, site.foot - site.axes.y * .73, site.axes, 1., pile*2};
+    check(canFit(post, {}, p), "pile must enter the bed");
+    post.finish = 0;
+    check(!canFit(post, {}, p), "buried ordinary block accepted");
+    post.finish = pile * 2;
+    post.center = site.foot - site.axes.y * 1.02;
+    check(!canFit(post, {}, p), "fully buried pile accepted");
+    auto stock = shoot(foundation, beam, top, x * .128);
+    check(at(stock, foundation, {.15,.6,0.}), "timber on ordinary block");
+    auto timber = stock.preview;
+    timber.id = 172;
+    timber.stretch = {1.4, .75, 2.35};
+    for (double s : {-1., 1.}) {
+        check(at(shoot(timber, beam, z * s, {}), timber, z * (s * 3.35)) &&
+              at(shoot(timber, beam, top, z * (s * 2.13)), timber, z * (s * 3.35)),
+              "extended timber end join");
+        auto pair = shoot(timber, beam, x * s, {});
+        check(at(pair, timber, x * (s * .12)) && pair.preview.stretch.z == 2.35,
+              "side-by-side timber fit");
+        check(at(shoot(timber, plank, x * s, z), timber, {.095*s,.025,1.35}),
+              "mixed stock must share top and end");
+    }
+    assets = saved;
+}
+
 static void checkMovement(const Planet& p) {
     auto site = destination(p, Region::Meadow);
     auto f = site.axes;
@@ -355,10 +464,64 @@ static void checkAlpineDivide() {
     check(high-low>140., "lost alpine valley relief");
     std::cout << "Alpine divide elevations " << low << " to " << high << " m.\n";
 }
+static void checkExpedition(const Planet& planet) {
+    Visitor visitor{};
+    for (int pose : {1,2,3}) {
+        visitor.restToward(pose,.2);
+        check(visitor.posture==pose && visitor.restAmount>0. && visitor.restAmount<1.,"rest is gradual");
+        visitor.restToward(pose,1.5);
+        check(visitor.restAmount==1. && visitor.eyeDrop()>.4,"rest converges");
+        visitor.restToward(0,.1);
+        check(visitor.posture==pose && visitor.restAmount<1.,"get up");
+        visitor.restToward(0,1.);
+        check(!visitor.posture && !visitor.eyeDrop(),"upright");
+    }
+    Vec up=unit({1,.14,-.55});
+    for (int window=0;window<4;++window) {
+        int visible=0;
+        for (int i=0;i<2600;++i) {
+            auto star=meteorAt(planet,up,26.*window+i*.01);
+            if (star.energy<=0.) continue;
+            ++visible;
+            check(dot(star.head,up)>0. && fabs(dot(star.head,star.trail))<1.e-7,"meteor path");
+        }
+        check(visible>=85 && visible<=86,"meteor cadence");
+    }
+    check(dot(eveningPlanet(0.,0.),{1,0,0})>.6,"planet above midnight horizon");
+    std::array<int,11> count{};
+    for (uint32_t seed=1;seed<1200;++seed) {
+        scenery::Random r{seed};
+        auto kind=scenery::rockType(r);
+        ++count.at(kind);
+        int tris=0;
+        scenery::stone({},1.,r,.5,[&](Vec a,Vec b,Vec c,Vec tag) {
+            ++tris;
+            check(tag.x==1.+kind/32.,"stone material");
+            for (Vec v : {a,b,c}) check(v.length2()<3. && fabs(v.y)<1.25,"stone envelope");
+            check(cross(b-a,c-a).length2()>1.e-16,"stone triangle");
+        });
+        check(tris>=10 && tris<=55,"stone complexity");
+    }
+    for (int n:count) check(n>40,"missing rock variety");
+    Block wall{1,Vec{planet.radius+501.,0.,0.},northFrame({1,0,0})};
+    wall.stretch={6.,2.,.08};
+    check(validStretch(wall.stretch) && !validStretch({-1.,2.,1.}) &&
+          !validStretch({1.,.04,1.}) && !validStretch({8.01,1.,1.}),"safe edit limits");
+    check(fabs(wall.support(wall.axes.z)-.04)<1.e-6,"thin wall");
+    Block joint=wall;
+    joint.id=2;
+    joint.stretch={1.,1.,1.};
+    joint.center=wall.center+wall.axes.x*3.45;
+    check(!canFit(joint,{wall},planet),"far end of stretched wall");
+    joint.center=wall.center+wall.axes.x*3.5;
+    check(canFit(joint,{wall},planet),"flush end of wall");
+}
 int wmain() {
     try {
         Planet p{};
         checkEnvironment(p);
+        checkExpedition(p);
+        checkStructuralSnapping(p);
         checkMovement(p);
         checkSlopes(p);
         checkAlpineDivide();

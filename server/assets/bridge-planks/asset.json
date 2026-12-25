@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.bridge-planks",
+  "name": "Bridge Planks",
+  "kind": "deck",
+  "model": "timber.owm",
+  "color": "886D58",
+  "icon": "icon.png",
+  "script": "script.py"
+}

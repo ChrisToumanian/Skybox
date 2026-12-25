@@ -12,6 +12,31 @@ inline Vec sunlight(double referenceHour) {
     double angle = (referenceHour-12.)*solarRad;
     return unit({cos(angle),.146,sin(angle)});
 }
+// Drifting slowly against the stars, visible near opposition. Neither
+// the camera nor the local cloud bank controls its direction.
+inline Vec eveningPlanet(double hour,double seconds) {
+    double a=hour*solarRad-.74-seconds*.0000087;
+    return unit({cos(a),.114+.12*sin(seconds*.000013),sin(a)});
+}
+struct Meteor {
+    Vec head{},trail{};
+    double energy=0.;
+};
+inline Meteor meteorAt(const Planet& p,Vec up,double seconds) {
+    // One shared, sub-second event in each 26 s window. Neighboring
+    // observers see the same streak, even if they turn during its flight.
+    auto window=uint32_t(std::max(0.,floor(seconds/26.)));
+    scenery::Random rng{hash32(p.seed+window*64937u)};
+    double age=seconds-(26.*window+3.+17.*rng.get());
+    if (age<0. || age>=.86) return {};
+    Frame sky=northFrame(up);
+    double angle=rng.get()*6.283185307;
+    Vec start=sky.forward(angle,.54+.78*rng.get());
+    Vec horizontal=unit(cross(start,up));
+    Vec flight=unit(horizontal*(rng.get()>.5?1.:-1.)+cross(start,horizontal)*(.36+1.3*rng.get()));
+    Vec head=unit(start+flight*(age*.83));
+    return {head,unit(head*dot(head,flight)-flight),smooth(0.,.12,age)*(1.-smooth(.47,.86,age))};
+}
 struct Forecast {
     Vec center;
     int kind;

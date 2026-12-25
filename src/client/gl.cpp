@@ -27,7 +27,7 @@ static GLuint compile(const char* path, GLenum type) {
     std::ostringstream ss;
     ss << file.rdbuf();
     auto source = ss.str();
-    for (const char* name : {"vegetation.glsl", "swell.glsl"}) {
+    for (const char* name : {"vegetation.glsl", "swell.glsl", "architecture.glsl"}) {
         auto tag = std::string("#include \"") + name + "\"";
         auto pos = source.find(tag);
         if (pos == std::string::npos)

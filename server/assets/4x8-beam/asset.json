@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.4x8-beam",
+  "name": "4x8 Beam",
+  "kind": "lumber",
+  "model": "timber.owm",
+  "color": "B48657",
+  "icon": "icon.png",
+  "script": "script.py"
+}

@@ -326,7 +326,7 @@ Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, dou
     Floor result{terrain, terrain, 1.e12};
     for (const auto& o : blocks) {
         Vec delta = up * height - o.center;
-        if (delta.length2() > 100.)
+        if (delta.length2() > 100. && delta.length2() > 2.*o.halfExtents().length2()+12.)
             continue;
         double align = dot(o.axes.y, up);
         if (align < .99995) {
@@ -361,7 +361,7 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
         double deepest = 0;
         for (const auto& o : blocks) {
             Vec delta = target - o.center;
-            if (delta.length2() > 100.)
+            if (delta.length2() > 100. && delta.length2() > 2.*o.halfExtents().length2()+12.)
                 continue;
             if (dot(o.axes.y, up) < .99995) {
                 Contact c;
@@ -397,7 +397,7 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
 } // namespace
 bool Block::overlaps(Vec feet, double width) const {
     Vec delta = feet - center;
-    if (delta.length2() > 100.) return false;
+    if (delta.length2() > 100. && delta.length2() > 2.*halfExtents().length2()+12.) return false;
     Vec up = unit(feet);
     if (dot(axes.y, up) < .99995) {
         Contact c;
@@ -778,14 +778,138 @@ Block transformed(Block source, Vec offset, double angle, double tilt) {
         source.axes = orient(unit(turn(source.axes.y*cos(tilt)+source.axes.z*sin(tilt))), turn(source.axes.x));
     return source;
 }
+// The same support is resolved from the replicated feet and bench on
+// every client. Only the pose moves, never the player's collision body.
+BenchSeat nearbySeat(Vec foot,const Blocks& blocks) {
+    BenchSeat result{};
+    double nearest=.94*.94;
+    for (auto& b:blocks) {
+        if (!bench(b.finish/2) || (b.center-foot).length2()>2.6) continue;
+        if (dot(b.axes.y,unit(foot))<.96) continue;
+        Vec local=b.axes.local(foot-b.center), extent=b.halfExtents();
+        if (extent.x<.28 || fabs(local.x)>extent.x+.12) continue;
+        double height=extent.y-local.y;
+        if (height<-.05 || height>.66) continue;
+        double side=local.z<-.01?-1.:1.;
+        Vec contact{std::clamp(local.x,.23-extent.x,extent.x-.23),extent.y,side*.049};
+        auto offset=b.axes.world(contact-local);
+        double distance=offset.length2();
+        if (distance<nearest) {
+            nearest=distance;
+            result={b.id,offset,b.axes.z*side,b.axes.y};
+        }
+    }
+    return result;
+}
+namespace {
+constexpr int deckKind = 14, railKind = 15, pileKind = 16;
+
+// Build in the struck piece's frame, even for a tilted or rotated span.
+// Only the three local offsets and scale change. A joint still has to pass
+// the ordinary placement checks for terrain, nearby objects and players.
+bool joinStructure(Hit& hit, const Block& base, const Blocks& blocks) {
+    auto& next = hit.preview;
+    int slot = next.finish / 2, parent = base.finish / 2;
+    Vec face = base.axes.local(hit.normal), at = base.axes.local(hit.point - base.center);
+    Vec a = base.halfExtents(), b = next.halfExtents();
+    auto sign = [](double x) { return x < 0. ? -1. : 1.; };
+    double side = sign(at.x), end = sign(at.z);
+    bool endJoin = fabs(face.z) > .5 || (face.y > .5 && fabs(at.z) > .63 * a.z);
+    auto place = [&](Vec offset) {
+        next.center = base.center + base.axes.world(offset);
+        return true;
+    };
+    if (lumber(slot) && lumber(parent)) {
+        // Keep each timber's own section. Same-stock joins carry custom
+        // dimensions across the seam, leaving the new run free to extend.
+        if (slot == parent) {
+            if (endJoin || fabs(face.x) < .5) next.stretch.x = base.stretch.x;
+            if (endJoin || fabs(face.y) < .5) next.stretch.y = base.stretch.y;
+            if (!endJoin) next.stretch.z = base.stretch.z;
+            b = next.halfExtents();
+        }
+        if (endJoin) return place({0., a.y - b.y, end * (a.z + b.z)});
+        // Align the selected ends when laying unequal lengths side by side.
+        double z = end * (a.z - b.z);
+        if (fabs(face.x) > .5) return place({side * (a.x + b.x), a.y - b.y, z});
+        return place({0., sign(face.y) * (a.y + b.y), z});
+    }
+    if (!bridge(slot) || !bridge(parent)) return false;
+    int part = assets[slot].kind, support = assets[parent].kind;
+    if (support == deckKind) {
+        if (part == railKind) {
+            next.stretch.z = std::clamp(a.z / b.z, .05, 8.);
+            return place({side * std::max(0., a.x - b.x), a.y + b.y, 0.});
+        }
+        if (part == pileKind)
+            return place({side * std::max(0., a.x - b.x), -a.y - b.y, 0.});
+        if (endJoin) {
+            next.stretch = {base.stretch.x, base.stretch.y, 1.};
+            return place({0., 0., end * (a.z + b.z)});
+        }
+        if (fabs(face.x) > .5) {
+            next.stretch = {1., base.stretch.y, base.stretch.z};
+            return place({side * (a.x + b.x), 0., 0.});
+        }
+    }
+    if (support == railKind && part == railKind) {
+        next.stretch = {base.stretch.x, base.stretch.y, 1.};
+        return place({0., 0., end * (a.z + b.z)});
+    }
+    if (support == pileKind && part == pileKind) {
+        // The lower side is reachable from above even when the foot is
+        // already underwater. The upper X face starts the opposite pile.
+        if (fabs(face.y) > .5 || at.y < -.19 * a.y) {
+            next.stretch = {base.stretch.x, 1., base.stretch.z};
+            return place({0., sign(at.y) * (a.y + b.y), 0.});
+        }
+        next.stretch = base.stretch;
+        if (fabs(face.x) > .5)
+            return place({side * std::max(2. * a.x, 2. * (next.size - a.x)), 0., 0.});
+        return place({0., 0., end * std::max(2. * a.z, 2. * next.size)});
+    }
+    if (support == pileKind && part == deckKind) {
+        // Find an aligned mate with a coplanar top. Prefer the pair nearest
+        // the stock width, then span both posts from outside edge to edge.
+        double x = 0., best = b.x;
+        for (const auto& post : blocks) {
+            int other = post.finish / 2;
+            if (&post == &base || !bridge(other) || assets[other].kind != pileKind) continue;
+            Vec delta = base.axes.local(post.center - base.center);
+            Vec r = post.halfExtents();
+            if (fabs(delta.z) > .003 || fabs(delta.y + r.y - a.y) > .003 ||
+                dot(post.axes.y, base.axes.y) < .99999 || fabs(dot(post.axes.x, base.axes.x)) < .99999)
+                continue;
+            double half = .5 * (fabs(delta.x) + a.x + r.x);
+            if (fabs(half - b.x) >= best) continue;
+            best = fabs(half - b.x);
+            x = sign(delta.x) * (half - a.x);
+            next.stretch.x = std::clamp(half / b.x, .05, 8.);
+        }
+        return place({x, a.y + b.y, 0.});
+    }
+    return false;
+}
+} // namespace
+
 bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
-    if (next.center.length() < walkRadius(p, unit(next.center)) - .44 * next.size)
+    int slot = next.finish / 2;
+    Vec up = unit(next.center);
+    double burial = .44 * next.size;
+    if (structural(slot)) {
+        // Let a piling reach into the bed without allowing a completely
+        // buried post, thin deck or timber that could never be selected.
+        double visible = next.support(up);
+        double limit = visible - std::min(.02 * next.size, .2 * visible);
+        burial = assets[slot].kind == pileKind ? limit : std::min(burial, limit);
+    }
+    if (next.center.length() < walkRadius(p, up) - burial)
         return false;
     // Tilted boxes also separate along edge cross-products. Keep the same
     // two millimetre tolerance for contacts along every unit axis.
     for (const auto& o : blocks) {
         Vec d = next.center - o.center;
-        if (o.id == next.id || d.length2() > (o.size + next.size) * (o.size + next.size))
+        if (o.id == next.id || d.length2() > 2.*(o.halfExtents().length2() + next.halfExtents().length2()))
             continue;
         auto separates = [&](Vec n) {
             return fabs(dot(d,n))+.002 >= o.support(n)+next.support(n);
@@ -859,7 +983,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     double end = reach;
     const Block* found = nullptr;
     for (auto& obj : blocks) {
-        if ((obj.center - o).length2() > (reach + obj.size) * (reach + obj.size))
+        if ((obj.center - o).length2() > 2.*(reach*reach+obj.halfExtents().length2()))
             continue;
         Vec normal;
         double t = rayBox(obj, o, dir, normal);
@@ -936,7 +1060,21 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         }
         h.target = found->id;
         next.axes = found->axes;
-        next.center = found->center + h.normal * ((size + found->size) * .5);
+        bool kit = structural(material);
+        if (!kit || !joinStructure(h, *found, blocks)) {
+            // Snap from the near corner using the physical piece dimensions.
+            double depth = kit ? next.support(h.normal) : size * .5;
+            next.center = found->center + h.normal * (depth + found->support(h.normal));
+            for (Vec axis : {next.axes.x, next.axes.y, next.axes.z}) {
+                if (fabs(dot(axis, h.normal)) > .5) continue;
+                double half = found->support(axis), span = kit ? 2. * next.support(axis) : size;
+                if (half <= span * .5 + .00001) continue;
+                double first = span * .5 - half;
+                double index = round((dot(h.point - found->center, axis) - first) / span);
+                double last = floor((2. * half + .00001) / span) - 1.;
+                next.center = next.center + axis * (first + span * std::clamp(index, 0., last));
+            }
+        }
     } else {
         h.normal = unit(h.point);
         // A stable tangent grid per planetary sector. Existing foundations
@@ -950,7 +1088,8 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         for (auto& obj : blocks) {
             // A manually tilted wall only extends by aiming at its face.
             // Allow normal sector curvature even on a 4 km planet.
-            if (obj.freePlaced() || dot(obj.axes.y, n) < .999)
+            if (obj.freePlaced() || dot(obj.axes.y, n) < .999 ||
+                (structural(obj.finish / 2) && !structural(material)))
                 continue;
             double d = (obj.center - h.point).length();
             if (d < nearest && fabs(obj.size - size) < .0001) {
@@ -964,9 +1103,14 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         loc.z = round(loc.z / size) * size;
         Vec at = anchor + next.axes.world(loc);
         double ground = next.axes.local(unit(at) * walkRadius(p, unit(at)) - anchor).y;
-        loc.y = ground + size * .46;
-        if (nearest < 12 * size)
-            loc.y = floor((loc.y + .05 * size) / size) * size;
+        if (structural(material)) {
+            double half = next.halfExtents().y;
+            loc.y = ground + half - std::min(.04 * size, .16 * half);
+        } else {
+            loc.y = ground + size * .46;
+            if (nearest < 12 * size)
+                loc.y = floor((loc.y + .05 * size) / size) * size;
+        }
         next.center = anchor + next.axes.world(loc);
     }
     h.canPlace = !next.overlaps(b.foot) && canFit(next, blocks, p);

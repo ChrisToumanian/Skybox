@@ -31,7 +31,7 @@ Extract the portable ZIP into a writable folder. If you cloned the repository, [
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
 3. **Explore.** Walk with **WASD**, hold **Shift** to sprint and drag with the right mouse button to steer. In deep water, hold **Ctrl** to dive and **Space** to surface.
-4. **Build something.** Press **E**, pick Wood Plank and click in the world to place it. **E** closes the inventory, **Tab** toggles building and **M** opens the map.
+4. **Build something.** Press **E**, open **Building**, pick Wood Plank and click in the world to place it. **E** closes the inventory, **Tab** toggles building and **M** opens the map.
 
 Press **Esc** for the menu. Closing the client leaves the server running. Use **quit** in the server console to save positions and stop hosting.
 
@@ -48,7 +48,7 @@ Press **Esc** for the menu. Closing the client leaves the server running. Use **
 
 You start in third person with a free pointer. Hold the left mouse button and drag to orbit your character. **A** and **D** turn you gradually, even while standing still or backing up. Hold the right mouse button to steer with the mouse and sidestep with **A** and **D**. In first person those keys always sidestep.
 
-In Play, **tap the wheel button** to start running forward and tap again to stop. **Hold the wheel button** to walk only until you release it. A press of 220 milliseconds or longer counts as a hold. **W**, **S**, opening a panel or switching windows cancels auto-run. Scrolling the wheel moves the camera up to 24 metres back. Walls and hills pull the camera closer.
+In Play, **tap the wheel button** to start running forward and tap again to stop. **Hold the wheel button** to walk only until you release it. Move the mouse while holding it to steer. Dragging or holding for at least 220 milliseconds stops walking on release. **W**, **S**, opening a panel or switching windows cancels auto-run. Scrolling the wheel moves the camera up to 24 metres back. Walls and hills pull the camera closer.
 
 Zoom all the way in for first-person mouse-look. This puts building tools away. **E** frees the pointer for inventory. Choosing a building item or pressing **Tab** returns you to third person.
 
@@ -61,6 +61,7 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 | Command | Action |
 | --- | --- |
 | `/help` | List chat commands |
+| `/sit`, `/kneel`, `/sleep` | Rest on the ground. Move or jump to stand up. |
 | `/setspawn` | Set the start for new players at your position (admin) |
 | `/clear` | Clear local chat history |
 | `/disconnect` | Return to the connection screen |
@@ -74,7 +75,7 @@ Each online player needs a distinct name. `Chris` and `chris` count as the same 
 
 ## Object packs
 
-Drop a **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe`. The server scans for changes every second. Connected players can open **E → Building** and find the new object in the grid. The server streams validated visuals and icons. The client stores them in `worlds/<world name>/cache` by content hash. Clients never need the scripts or an installed copy of the packs.
+Drop a **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe`. The server scans for changes every second. Connected players can open **E** and find materials in **Building** and props in **Decorations** and benches in **Functional**. The server streams validated visuals and icons. The client stores them in `worlds/<world name>/cache` by content hash. Clients never need the scripts or an installed copy of the packs.
 
 | CRT TV and Lit Table | Jade Cluster |
 | :---: | :---: |
@@ -109,6 +110,7 @@ After the first build, run the packer from the repository.
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
+- For a grid material, set `kind` to `building` and choose a supported `surface` such as `fired-brick`. The [brick pack](https://github.com/ChrisToumanian/Skybox/tree/main/server/assets/fired-brick) shows the manifest, script and icon. These packs use the client's built-in procedural surfaces.
 - Include an `icon.png` in the pack and reference it from `icon` in the manifest. Use a square PNG up to 128 × 128 and 16 KiB. The bundled icons use transparent backgrounds at 96 × 96. The Blocks manifest has six entries in `icons`, one for each material or prop. Replacing an icon updates connected inventories.
 - For **TVs**, supply a JPEG `texture` and an animated GIF `screen`. For OBJ TVs, use `usemtl screen` and UV coordinates on the screen faces. The client follows GIF frame delays and uses the screen colors to illuminate nearby surfaces. Keep animations within 256 frames and 18 million pixels across the frames.
 - An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The server still enforces reach, collisions and build permissions.
@@ -125,7 +127,7 @@ After the first build, run the packer from the repository.
 | Left drag / right drag | Orbit in third-person play / turn and steer |
 | Space / Ctrl | Jump on land. Swim up / dive. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
 | V | Show or hide nearby players and their names |
-| Middle button in play | Tap to toggle auto-run. Hold to walk, release to stop. |
+| Middle button in play | Tap to toggle auto-run. Hold to walk and drag to steer. |
 | Wheel in play | Zoom between first person and third person |
 | Enter in play | Open world chat or send the current message |
 | / | Start a client command |
@@ -136,10 +138,11 @@ After the first build, run the packer from the repository.
 | 1–9, 0 in Play | Use actions 1 through 10 |
 | F | Use the equipped flashlight |
 | 1 while building | Place the selected item |
-| 2–5 while building | Select, Move, Rotate, Paint |
+| 2–6 while building | Select, Move, Rotate, Paint, Stretch |
 | Left click in Building | Place the selected item or pick an existing object with a control |
 | Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
 | Right click in Building | Remove the targeted object |
+| R in Play | Sit on a nearby bench or get up |
 | R in Building | Toggle glow, change a finish or cycle wood colors |
 | Enter / Esc while editing | Save and end selection |
 | Y with permission | Toggle flight. Space rises and Shift descends. |
@@ -156,7 +159,7 @@ A faint white grid fades in within a few cells of the aim point. It fades away w
 | --- | --- |
 | ![Six-column inventory](src/client/assets/guide/workshop.jpg) | ![Player clothing, hand slots and accessory](src/client/assets/guide/player.jpg) |
 
-Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Open both windows to drag equipment between them. The first tab, [**Inventory**](src/client/assets/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
+Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Open both windows to drag equipment between them. The first tab, [**Inventory**](src/client/assets/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
 
 | Play | Menu |
 | --- | --- |
@@ -166,10 +169,12 @@ Press **E** for your backpack and **P** for Player. The Player window shows the 
 
 The gear or **Esc** opens a centered menu with Settings, Environment for admins, Disconnect and Quit. The **×** or **Esc** returns you to the same mode. Switching windows releases the mouse and movement keys and leaves your panels as they were.
 
-- **Building** has concrete, travertine, Wood Plank, white glazed tile, a pier light, a ceramic pot, a CRT TV and a lit table. The grid fits six items across and three rows at a time. Scroll over it to see additional items. Pick an item to aim with the mouse and click to place it. Blocks snap to the local grid, including the first foundation. Free-placed props face your character, follow the point you aim at and sit slightly below the soil.
+- **Building** includes Concrete, Travertine, Wood Plank and white Glazed Tile. Ten individual packs add Fired Brick, Fieldstone, Sandstone, White Marble, Slate Tile, Parquet Oak, Hammered Copper, Weathered Bronze, Terrazzo and Shoji Panel. Press **R** for an alternate finish. Blocks snap to the local grid.
+- **Decorations** holds the pier light, ceramic pot, CRT TV, lit table and downloaded props. They face you, follow the point under the mouse and sit slightly below the soil.
 - For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. Press **R** on the TV or table to switch its glow on or off. The table uses a single smooth orange shell with diffused internal lighting. The silent 25 fps screen keeps looping with glow off. Each client plays the same 126 frames against server time. The renderer limits local illumination to eight nearby sources shared with pier lights.
-- **Equipment** holds your flashlight. It starts in the accessory slot under the character. **F** switches it on or off. Drag it to the backpack to stow it and back to the accessory slot to use it again.
+- **Functional** includes the [Rustic Bench](src/client/assets/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. Press **R** or type `/sit` to sit. Press **R** again or move to stand up.
+- **Equipment** holds the backpack and flashlight. Drag the pack off **Back** to stow it without changing your jacket. **E** still opens your inventory. Equip the flashlight in **Accessory** and press **F** to draw or put it away. The beam follows the lamp in your hand.
 - **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
 
 Drag a building item to Main hand or Off hand to save a shortcut. Click an occupied hand in Player to select that item. Drag between hands to swap them. Drag back to the backpack or right-click a slot to clear it. Loadouts and bindings are saved in the local client profile.
@@ -178,7 +183,23 @@ Drag a building item to Main hand or Off hand to save a shortcut. Click an occup
 | --- | --- |
 | ![Concrete placement with the inventory open](src/client/assets/guide/placing.jpg) | ![Gold Turn and teal Tilt controls on a selected block](src/client/assets/guide/rotation.jpg) |
 
-The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate** and **5 Paint**. Choose Select and click an existing object to see all its handles. Drag an arrow to move along its axis or the center to move in the view plane. The gold **Turn** ring rotates around the local vertical. The teal **Tilt** ring pitches the object about its right axis. Each shows its angle in degrees. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
+The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate**, **5 Paint** and **6 Stretch**. Choose Select and click an existing object to see its move and rotation handles. Drag an arrow to move along its axis or the center to move in the view plane. The gold **Turn** ring rotates around the local vertical. The teal **Tilt** ring pitches the object about its right axis. Each shows its angle in degrees. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
+
+Choose **6 Stretch** and click a building block. Drag **X** and **Z** to change width and depth around the center, or **Y** to change height while keeping the bottom in place. Each axis ranges from 5% to 800%. To make a thin wall, reduce one horizontal axis and extend the other. The surface pattern repeats at its original scale. Collision, picking and placement use the new dimensions.
+
+| Building materials | Stretch |
+| --- | --- |
+| ![Ten architectural surfaces on thin panels](src/client/assets/guide/surfaces.jpg) | ![Three local axes on a thin concrete wall](src/client/assets/guide/stretch.jpg) |
+
+### A timber footbridge
+
+Choose **Building → Bridge Planks** for a two-metre section. Set the first section on the bank. Aim at its end or near the far end of its top face to extend it. The **Bridge Rail** snaps to the left or right edge you point at and follows the length of that section. Use **Bridge Post** on either side of the deck to add the supporting piles below. Aim low on a post to extend it down into deeper water.
+
+For custom framing, scroll down to **2×4 Board**, **4×4 Timber**, **4×8 Beam** or **6×6 Timber**. These sizes are in inches. Each piece starts two metres long. Choose **6**, click the piece and drag the blue **Z** square to lengthen it from its fixed end. The readout shows centimetres. Aim at the end with another piece to continue a run.
+
+| Timber span | Rest stop |
+| --- | --- |
+| ![Wooden footbridge with X-braced sides and timber piles](src/client/assets/guide/bridge.jpg) | ![Explorer resting on a two-plank bench](src/client/assets/guide/bench-sit.jpg) |
 
 **M** opens Map centered on you. Drag to pan and use the wheel to zoom. The house marks the shared spawn. On worlds with random spawns, it marks your entry point for this session until an admin sets a spawn. The map shows daylight, night and the moving twilight boundary. Toggle the cloud in the lower right to see cloud cover, rain and thunderstorms.
 
@@ -194,7 +215,7 @@ In **Settings**, choose Off, Standard or High anti-aliasing. High renders at 1.5
 
 New ocean planets start from five to nine continental cores. Their coastlines may split or merge. Small islands form along the shelves. River channels follow drainage basins to the sea and use the same swimmable water level as the ocean. The default 45 km radius gives a circumference of about 283 km (176 miles).
 
-The sun follows one planet-wide orbit. Local solar time depends on longitude. Stars turn across the night sky with a faint Milky Way. Lightning touches the ground or sea. Thunder arrives after the sound has crossed the distance to your character at 343 metres per second.
+The sun follows one planet-wide orbit. Local solar time depends on longitude. Stars turn across the night sky with a faint Milky Way, an occasional meteor and one bright amber planet. Wispy cirrus, low cloud banks and taller clouds follow local conditions. Rain turns to [drifting snow](src/client/assets/guide/snow.jpg) across the snowline, including during storms. Lightning touches the ground or sea. Thunder arrives after the sound has crossed the distance to your character at 343 metres per second.
 
 | Storm | Night |
 | --- | --- |
@@ -214,11 +235,15 @@ A short runoff pass on each terrain mesh traces drainage paths and loose rock de
 
 In cold uplands, long ridges branch into shorter spurs. The terrain generator samples along the downhill direction to cut narrower gullies into the slopes. This approximates erosion without running a full simulation when a player explores a new area. Wind-exposed rock shows through the snow and mist gathers in valleys.
 
+The [flashlight](src/client/assets/guide/lantern.jpg) and [backpack](src/client/assets/guide/pack.jpg) are visible to nearby players. On dry ground use [`/sit`](src/client/assets/guide/sit.jpg), [`/kneel`](src/client/assets/guide/kneel.jpg) or [`/sleep`](src/client/assets/guide/sleep.jpg). The explorer rolls onto her side and closes her eyes to sleep. Movement brings her back to her feet.
+
 The explorer leans into slopes and changes stride while running or stepping sideways. Compare the [walking pose](src/client/assets/guide/trail.jpg) and [uncovered hair](src/client/assets/guide/hair.jpg), or see the [mountain pass](src/client/assets/guide/cirque.jpg), [sandstone cliffs](src/client/assets/guide/spires.jpg) and [alpine shoreline](src/client/assets/guide/moraine.jpg).
 
 ## Groves and coastal details
 
 Visit **Meadow** and turn inland for gold and copper oaks, red wildflowers and tall grasses. **Pines** mixes white-barked aspens with evergreens. **Islands** has low green canopies, palms and ferns. **Cove** shows the new brass and enamel lamps and patterned ceramics on the starter pier. Turn back toward the dry hills to see branching Joshua trees with pale flower spikes.
+
+Mesquite, umbrella thorn, pandanus, fan palm, weeping cedar, Scots pine, larch, birch, cottonwood and red maple grow in different climates. Look for barrel cactus and ocotillo in dry areas, gentian, paintbrush, lupine and black-eyed Susan in open country, lily of the valley and red trillium in woods, and heliconia and spider lily in warmer areas. Ten new stone profiles range from flat slate to steep basalt. A cached overhead view softens the light below a canopy or roof.
 
 Tree shapes and leaf colors follow the world seed and climate. The client generates the foliage texture at startup, models curved branches and individual sprays up close, and simplifies distant crowns. Plant colors are fixed for each location. Plants are decorative. Boulders support your weight. The new scenery can appear beside or through existing builds.
 
@@ -278,7 +303,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Let all players teleport using the world map |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 8. Update both executables together so movement, terrain and rotation match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Optional `COLORS` and `STRETCH` sections store paint and dimensions. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 9. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 
@@ -303,6 +328,13 @@ assets/
     Blocks.skypack
     CRT-TV.skypack
     Lit-Table.skypack
+    Fired-Brick.skypack
+    Rustic-Bench.skypack
+    Bridge-Planks.skypack
+    Bridge-Rail.skypack
+    Bridge-Post.skypack
+    4X8-Beam.skypack
+    ... additional materials and timbers
 engine/
     assets/     Skybox artwork and guide images
     audio/      sound effects

@@ -58,10 +58,71 @@ void scatterCells(const Planet& p, Vec direction, double grid, double range, int
     }
 }
 
+// Profiles describe the crown, fracture angle and footprint. The material
+// index is encoded below 1.5, in the existing stone shader's material range.
+// Keep the geology choice independent of LOD, colour and foliage RNG.
+struct Lithology {
+    double height, depth, shoulder, cap, dip, wear, taper, shear;
+    int faces;
+};
+inline constexpr Lithology outcrops[] = {
+    {.40,.82,.62,.79,.08,.07,.96,.04,8}, // jointed sandstone ledge
+    {.64,.79,.39,.42,.15,.05,.94,.07,10},// granite dome
+    {.89,.66,.69,.72,.20,.07,.89,.15,6}, // basalt column
+    {.25,.62,.46,.67,.25,.09,.97,.05,6}, // slate flag
+    {.69,.55,.34,.34,.79,.12,.82,.25,7}, // schist wedge
+    {.52,.91,.66,.61,.12,.15,.89,.02,9}, // weathered limestone
+    {.31,.89,.38,.51,.04,.04,.95,.04,11},// river cobble
+    {.73,.51,.57,.53,.43,.08,.88,.14,5}, // ironstone shard
+    {.54,.69,.47,.46,.38,.13,.91,.18,8}, // gneiss
+    {.57,.93,.70,.72,.06,.11,.98,.04,7}, // tuff bench
+};
+inline int rockType(Random r) { return int(hash32(r.n^0x0933a43bU)%11); }
+
 // Local stone coordinates share a stable north-facing frame for both the
 // mesh and collision triangles, independent of the observing player's yaw.
 template <class Triangle> void stone(Vec at, double w, Random rng, double moisture, Triangle triangle) {
-    Vec mat{1, moisture, rng.get()};
+    int kind=rockType(rng);
+    Vec mat{1.+kind/32., moisture, rng.get()};
+    if (kind) {
+        const auto& shape=outcrops[kind-1];
+        double bearing=6.28318530718*rng.get(), r=sin(bearing), c=cos(bearing);
+        double h=w*shape.height*(.85+.31*rng.get()), side=shape.depth*(.91+.16*rng.get());
+        auto local=[&](double x,double y,double z){
+            return at+Vec{c*x-r*z,y,r*x+c*z};
+        };
+        Vec crown=local(w*shape.shear,h,0.);
+        bool detailed=w>.16;
+        int count=detailed ? shape.faces : 5;
+        struct Edge { Vec foot, bench, rim; } prev, first;
+        for (int i=0; i<=count; ++i) {
+            Edge next;
+            if (i==count) next=first;
+            else {
+                double phi=6.28318530718*(i+.18*rng.get())/count;
+                double scale=w*(1.+(rng.get()*2.-1.)*shape.wear);
+                double x=scale*cos(phi), z=side*scale*sin(phi);
+                double crest=std::clamp(h*(.942+shape.dip*x/w+.072*(rng.get()-.5)),.15*h,1.22*w);
+                double bench=std::min(crest*.92,h*(shape.shoulder+.09*(rng.get()-.5)));
+                double top=shape.cap*(.922+.133*rng.get());
+                next={local(x,-w*.49,z),
+                      local(x*shape.taper,bench,z*shape.taper),
+                      local(x*top+w*.56*shape.shear,crest,z*top)};
+                if (!i) first=next;
+            }
+            if (i) {
+                if (detailed) {
+                    triangle(prev.rim,crown,next.rim,mat);
+                    triangle(prev.bench,prev.rim,next.rim,mat);
+                    triangle(prev.bench,next.rim,next.bench,mat);
+                } else triangle(prev.bench,crown,next.bench,mat);
+                triangle(prev.foot,prev.bench,next.bench,mat);
+                triangle(prev.foot,next.bench,next.foot,mat);
+            }
+            prev=next;
+        }
+        return;
+    }
     const double a = rng.get() * 6.28, h = w * (.22 + .60 * rng.get()), sz = w * (.5 + rng.get() * .55);
     Vec top = at + Vec{w * (rng.get() - .5) * .55, h, w * (rng.get() - .5) * .55};
     // A sloping split plane and a worn shoulder follow the same footprint.

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.bridge-post",
+  "name": "Bridge Post",
+  "kind": "post",
+  "model": "timber.owm",
+  "color": "886D58",
+  "icon": "icon.png",
+  "script": "script.py"
+}

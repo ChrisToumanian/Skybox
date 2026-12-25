@@ -131,12 +131,12 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     (s.heat < .33 && s.height > 62.))
                     return;
                 double h = (6.1 + 7 * r) * smooth(.0, .37, fade);
-                auto before = m.vertices.size();
                 double grove = noise(pt / 39, p.seed + 361);
-                double season = noise(pt / 72, p.seed + 586);
                 using plants::TreeForm;
-                if (s.moisture <= .28 && s.heat > .43 && s.height > 3.1 && s.height < 85. &&
-                    s.rock < .36 && patch + .49 * grove > .07 && r > .54 && d < 107.) {
+                auto form = plants::chooseTree(s, patch, grove, r, rng.n);
+                if (form == TreeForm::Empty) return;
+                if (form == TreeForm::Joshua || form == TreeForm::Mesquite || form == TreeForm::UmbrellaThorn) {
+                    if (d >= 107.) return;
                     if (d < 38.) {
                         auto straw = rng;
                         for (int k=0;k<5;k++) {
@@ -146,23 +146,46 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                             plants::grass(m,root,size,straw.n,d,patch,s.moisture,false);
                         }
                     }
-                    plants::joshua(m, at, h * .365 * (1. - smooth(89., 110., d)), rng.n, d);
-                } else if (s.heat > .68 && s.height < 15 && s.moisture > .28 && patch > -.34) {
-                    if (r > .38 || s.height < 2.7)
-                        plants::tree(m, at, h * .67, rng.n, d, true);
-                    else if (r > .085)
-                        plants::broadleaf(m, at, h * .65, rng.n, d, TreeForm::Coastal, 0.);
-                } else if (s.heat < .69 && s.moisture > .604 && patch > -.31) {
-                    if (s.heat > .298 && (grove + patch * .4 > .17 || r < .18))
-                        plants::broadleaf(m, at, h * 1.06, rng.n, d, TreeForm::Aspen, .39 + .38 * season);
-                    else
-                        plants::tree(m, at, h, rng.n, d, false);
-                } else if (s.heat > .46 && s.heat < .705 && s.height > 3. && s.moisture > .435 &&
-                           grove * .49 + patch * .51 + .38 * r > .271) {
-                    plants::broadleaf(m, at, h * .84, rng.n, d, TreeForm::Oak, .65 + .61 * season);
+                    h *= 1. - smooth(89., 110., d);
                 }
-                if (m.vertices.size() != before && d < 31.)
-                    contact(m, center, at, .46 + .081 * h, .366);
+                plants::growTree(m, at, h, rng.n, d, form, noise(pt / 72, p.seed + 586));
+                bool wooded = form == TreeForm::Conifer || form == TreeForm::WeepingCedar ||
+                              form == TreeForm::ScotsPine || form == TreeForm::Larch ||
+                              form == TreeForm::Birch || form == TreeForm::Aspen;
+                if (d < 31.) {
+                    if (wooded)
+                        contact(m, center, at, .61 + .196 * h, .267);
+                    contact(m, center, at, .46 + .081 * h, wooded ? .454 : .366);
+                }
+                // Understory comes in small families around a parent tree.
+                // Anchor every root to its own sample on a fixed tangent
+                // frame, so a new chart cannot rotate a clump or lift it.
+                if (wooded && d < 113.) {
+                    auto axes = northFrame(n);
+                    scenery::Random shoots{hash32(rng.n ^ 0x37b1cd8u)};
+                    double bearing = shoots.get() * 6.28318530718;
+                    int count = 2 + int(3. * shoots.get());
+                    for (int k = 0; k < count; ++k) {
+                        double a = bearing + k * 2.4 + .37 * shoots.get();
+                        double size = shoots.get();
+                        double radius = k == 0 ? 2.31 + 2.49 * shoots.get() : .68 + 1.91 * shoots.get();
+                        if (k == 0 && size < .34) continue;
+                        if (k > 0 && d >= 88.) break;
+                        Vec dir = unit(pt + (axes.x * cos(a) + axes.z * sin(a)) * radius);
+                        double height = sample(p, dir).height;
+                        if (height < .47 || fabs(height - s.height) > .63 * radius) continue;
+                        Vec foot = chart.toLocal(dir * (p.radius + height));
+                        if (k == 0) {
+                            double sapling = (1.03 + 4.21 * size * size) * (1. - smooth(84., 114., d));
+                            plants::growTree(m, foot, sapling, shoots.n, d, TreeForm::Conifer, 0.);
+                            if (d < 31.) contact(m, center, foot, .53 + .178 * sapling, .319);
+                        } else {
+                            double bracken = (.417 + size * .713) * (1. - smooth(66., 89., d));
+                            plants::shrub(m, foot, bracken, shoots.n, d, .76);
+                            if (d < 31.) contact(m, center, foot, .43 + .48 * bracken, .276);
+                        }
+                    }
+                }
             } else if (type == 4) {
                 if (fade < .04)
                     return;
@@ -215,6 +238,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 double size = (.32 + .76 * r * r) * fade;
                 if (d < 31.)
                     contact(m, center, at, .32 + .61 * size, .243);
+                if (plants::groundPlant(m,at,size,rng.n,d,s,patch)) return;
                 if (s.heat<.33)
                     plants::shrub(m,at,size*(alpine ? 1.13 : .82),rng.n,d,.72);
                 else if (island && r < .82)
@@ -377,18 +401,27 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center) {
 void addBlock(Mesh& m, const Chart& chart, const Block& b, bool ghost) {
     Vec pos = chart.toLocal(b.center);
     Vec a[] = {chart.axes.local(b.axes.x), chart.axes.local(b.axes.y), chart.axes.local(b.axes.z)};
-    double h = b.size * .5, k = h * (ghost ? 1 : .974);
-    Vec mat = {ghost ? 4. : 3., double(b.finish), b.size};
+    Vec r=b.halfExtents();
+    const double extent[]={r.x,r.y,r.z};
+    double bevel=ghost ? 0. : std::min({.013*b.size,.34*r.x,.34*r.y,.34*r.z});
+    int finish=b.finish, slot=b.finish/2;
+    if (slot>litTable && building(slot)) finish=12+2*(assets[slot].kind-3)+(finish&1);
+    Vec mat = {ghost ? 4. : 3., double(finish), b.size};
     for (int axis = 0; axis < 3; ++axis)
         for (int sign : {-1, 1}) {
             Vec n = a[axis] * sign, right = a[(axis + 1) % 3], up = a[(axis + 2) % 3] * sign;
             uint32_t start = uint32_t(m.vertices.size());
-            for (double v : {-h, -k, k, h})
-                for (double u : {-h, -k, k, h}) {
-                    Vec core = n * k + right * std::clamp(u, -k, k) + up * std::clamp(v, -k, k);
+            const double h=extent[axis], w=extent[(axis+1)%3], l=extent[(axis+2)%3];
+            for (double v : {-l, -l+bevel, l-bevel, l})
+                for (double u : {-w, -w+bevel, w-bevel, w}) {
+                    Vec core = n*(h-bevel) + right*std::clamp(u, -w+bevel, w-bevel)
+                               + up*std::clamp(v, -l+bevel, l-bevel);
                     Vec normal = ghost ? n : unit(n * h + right * u + up * v - core);
-                    Vec pt = pos + core + normal * (h - k);
-                    m.vertices.push_back({pt, normal, mat, {u / h, v / h, 0}});
+                    Vec pt = pos + core + normal * bevel;
+                    // Texel density follows the original cell. No re-normalization
+                    // against the resized bounds, even on a rotated wall.
+                    Vec uv{2.*(u+w)/b.size-1.,2.*((axis==2?v*sign:v)+l)/b.size-1.,double(axis)};
+                    m.vertices.push_back({pt, normal, mat, uv});
                 }
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 3; ++j) {

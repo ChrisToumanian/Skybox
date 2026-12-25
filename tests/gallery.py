@@ -17,13 +17,22 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
     for slot, name in ((6, "CRT-TV"), (7, "Lit-Table")):
         item = objects.read(stage / "assets" / (name + ".skypack"))
         (folder / f"{slot}.visual").write_bytes(item.data)
-    subprocess.run([stage / "Skybox.exe", "--gallery", folder], check=True, timeout=90)
+    for pack in (stage/"assets").glob("*.skypack"):
+        if pack.stem in ("Blocks","CRT-TV","Lit-Table"): continue
+        item=objects.read(pack)
+        if getattr(item,"kind",0)>=3 and (item.kind!=17 or item.name=="4x8 Beam"):
+            (folder / f"{item.kind+5}.visual").write_bytes(item.data)
+    subprocess.run([stage / "Skybox.exe", "--gallery", folder], check=True, timeout=120)
     assert (folder / "screen-warm.png").read_bytes() != (folder / "screen-blue.png").read_bytes()
     assert (folder / "studio-blue.png").read_bytes() != (folder / "studio-off.png").read_bytes()
     for view in ("joshua", "spires", "mesas", "explorer", "icefields", "moraine", "inlet",
-                 "divide", "arete", "cirque", "head", "hair", "trail", "base-layers"):
+                 "divide", "arete", "cirque", "head", "hair", "trail", "base-layers",
+                 "drawing", "lantern", "torch", "torch-first", "pack", "no-pack", "portrait",
+                 "sit","sleep","kneel","sit-rise","sleep-rise","kneel-rise","stormheads","snow","surfaces",
+                 "bench","bench-sit","bridge","bridge-walk"):
         assert (folder / f"{view}.png").stat().st_size > 50000, f"Missing or blank view: {view}"
-    for a, b in (("head", "hair"), ("run-front", "base-layers")):
+    for a, b in (("head", "hair"), ("run-front", "base-layers"), ("pack","no-pack"),("snow","snow-later"),
+                 ("profile","drawing"), ("drawing","lantern"), ("torch-first","torch-off")):
         assert (folder / f"{a}.png").read_bytes() != (folder / f"{b}.png").read_bytes()
     print((folder / "landscapes.txt").read_text())
     for screenshot in folder.glob("*.png"):

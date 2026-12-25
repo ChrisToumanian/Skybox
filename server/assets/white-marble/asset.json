@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.white-marble",
+  "name": "White Marble",
+  "kind": "building",
+  "surface": "white-marble",
+  "color": "E8E6DF",
+  "icon": "icon.png",
+  "script": "script.py"
+}

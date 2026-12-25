@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.hammered-copper",
+  "name": "Hammered Copper",
+  "kind": "building",
+  "surface": "hammered-copper",
+  "color": "C4744E",
+  "icon": "icon.png",
+  "script": "script.py"
+}

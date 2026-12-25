@@ -11,6 +11,11 @@ import zipfile
 
 base = Path(__file__).resolve().parents[2]
 reserved = {"skybox.crt": 6, "skybox.table": 7}
+# Stable surface codes shared with the block renderer. Material slots, unlike
+# these codes, belong to a world and may differ between installations.
+surfaces = {"fired-brick": 3, "fieldstone": 4, "sandstone": 5, "white-marble": 6,
+            "slate-tile": 7, "parquet-oak": 8, "hammered-copper": 9,
+            "weathered-bronze": 10, "terrazzo": 11, "shoji-panel": 12}
 limit = 64
 mib = 1024 * 1024
 active = {}
@@ -106,6 +111,25 @@ def obj_model(data, size, screen):
     return bytes(result) + struct.pack(f"<{n}H", *range(n))
 
 
+# Grid packs share the same canonical cell on the wire and in the client
+# cache. The client generates the actual stretched geometry and face UVs.
+cell_mesh = obj_model(b"""v -1 -1 -1
+v 1 -1 -1
+v 1 1 -1
+v -1 1 -1
+v -1 -1 1
+v 1 -1 1
+v 1 1 1
+v -1 1 1
+f 4 3 2 1
+f 5 6 7 8
+f 1 2 6 5
+f 8 7 3 4
+f 4 1 5 8
+f 2 3 7 6
+""", 1, False)
+
+
 def extents(mesh, kind):
     magic, nv, ni = struct.unpack_from("<4sII", mesh)
     check(magic == b"OWM1" and 0 < nv <= 16384 and 0 < ni <= 49152 and ni % 3 == 0
@@ -157,15 +181,23 @@ def read(path):
             group.icons = [icon(m.get("icons", {}).get(name)) for name in names_by_slot]
             return group
         check(key != "skybox.blocks", "reserved object ID")
-        kind = {"prop": 0, "tv": 1, "table": 2}[m["kind"]]
+        if m["kind"] == "building":
+            check(m.get("surface") in surfaces and m.get("icon"), "expected a building surface and icon")
+            kind = surfaces[m["surface"]]
+        else:
+            kind = {"prop": 0, "tv": 1, "table": 2, "bench": 13, "deck": 14,
+                    "rail": 15, "post": 16, "lumber": 17}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
         color = m.get("color", "67B3AD")
         check(re.fullmatch("[a-fA-F0-9]{6}", color), "expected RRGGBB")
-        mesh = take(m["model"], mib, (".obj", ".owm"))
-        if m["model"].endswith(".obj"):
-            size = float(m.get("size", 1))
-            check(.1 <= size <= 2, "OBJ size must be 0.1 to 2 cells")
-            mesh = obj_model(mesh, size, kind == 1)
+        if kind in surfaces.values():
+            mesh = cell_mesh
+        else:
+            mesh = take(m["model"], mib, (".obj", ".owm"))
+            if m["model"].endswith(".obj"):
+                size = float(m.get("size", 1))
+                check(.1 <= size <= 2, "OBJ size must be 0.1 to 2 cells")
+                mesh = obj_model(mesh, size, kind == 1)
         bounds = extents(mesh, kind)
         screen = texture = b""
         if kind == 1:
@@ -197,7 +229,8 @@ def scan():
         slots = json.loads(db.read_text("utf8")) if db.exists() else {}
         ids = [row[0] for row in slots.values()]
         check(len(ids) == len(set(ids)) and all(reserved.get(k, v[0]) == v[0]
-              and (k in reserved or v[0] >= 8) and v[0] < limit and v[1] in (0, 1, 2)
+              and (k in reserved or v[0] >= 8) and v[0] < limit
+              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17) or v[1] in surfaces.values())
               and len(v[2]) == 3 and all(.01 <= d <= 1 for d in v[2])
               for k, v in slots.items()), "bad asset ID registry")
     files = sorted(folder.glob("*.skypack"))
@@ -217,7 +250,10 @@ def scan():
                     building = obj
                 continue
             row = mapping.get(obj.key)
-            slot = row[0] if row else reserved.get(obj.key, next((s for s in range(8,limit) if s not in used), -1))
+            # Keep the original low-end allocation for custom furniture. Old
+            # world IDs remain reserved even when the pack is temporarily out.
+            candidates = range(limit - 1, 7, -1) if obj.kind >= 3 else range(8, limit)
+            slot = row[0] if row else reserved.get(obj.key, next((s for s in candidates if s not in used), -1))
             check(slot >= 6 and slot not in updated, "duplicate id or catalog full")
             check(row is None or obj.kind == row[1], "use a new id for a different type")
             check(total + len(obj.data) <= 32*mib and (obj.kind != 1 or screens < 4), "asset budget exceeded")
@@ -264,4 +300,4 @@ def allows(event, action):
         return False
     if decision == "toggle_glow":
         return action == "finish" and obj.kind in (1, 2)
-    return decision in ("default", action) and (action != "finish" or obj.kind in (1, 2))
+    return decision in ("default", action) and (action != "finish" or 1 <= obj.kind <= 12)

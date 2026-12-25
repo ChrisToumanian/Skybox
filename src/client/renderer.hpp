@@ -7,7 +7,8 @@ struct View {
     Body body;
     double yaw = 0, pitch = -.105;
     Vec cameraOffset{};
-    Vec eye() const { return body.eye() + cameraOffset; }
+    Vec pivot() const { return body.eye()-body.axes.y*self.eyeDrop(); }
+    Vec eye() const { return pivot() + cameraOffset; }
     Visitor self{};
     Forecasts fronts;
     std::vector<Strike> flashes;
@@ -20,7 +21,7 @@ class Renderer {
     GLuint target = 0, screen[2]{};
     int width = 0, height = 0;
     void resize(int w, int h);
-    gl::Shadow shadows[2][2], shelter, travelerShadow;
+    gl::Shadow shadows[2][2], shelter, travelerShadow, canopy;
     int shadowIndex = 0;
     bool shadowBlend = false;
     Vec shadowDirs[2];

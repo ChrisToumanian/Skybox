@@ -48,12 +48,16 @@ public:
         }
         // Existing OWB1 worlds have no palette trailer.
         std::string trailer;
-        if (in >> trailer) {
-            if (trailer != "COLORS")
-                throw std::runtime_error("Unknown save extension");
-            for (auto& b : blocks)
-                if (!(in >> b.paint) || b.paint >= std::size(paints))
-                    throw std::runtime_error("Corrupt object color");
+        while (in >> trailer) {
+            if (trailer=="COLORS") {
+                for (auto& b : blocks)
+                    if (!(in >> b.paint) || b.paint >= std::size(paints))
+                        throw std::runtime_error("Corrupt object color");
+            } else if (trailer=="STRETCH") {
+                for (auto& b : blocks)
+                    if (!(in >> b.stretch) || !validStretch(b.stretch))
+                        throw std::runtime_error("Corrupt object dimensions");
+            } else throw std::runtime_error("Unknown save extension");
         }
     }
     bool write(const Blocks& blocks, uint32_t next) {
@@ -69,6 +73,11 @@ public:
                 out << ' ' << b.paint;
             out << '\n';
         }
+        if (std::any_of(blocks.begin(), blocks.end(), [](auto& b) { return b.stretched(); })) {
+            out << "STRETCH";
+            for (const auto& b : blocks) out << ' ' << b.stretch;
+            out << '\n';
+        }
         out.close();
         return out && MoveFileExW(temp.c_str(), path.c_str(),
                                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -80,7 +89,9 @@ struct Peer {
     std::array<size_t, materialCount> offsets{};
     std::array<bool, materialCount> requested{};
     void sendBlock(const Block& b) {
-        if (b.paint)
+        if (b.stretched())
+            net.sendLine("BLOCK", b, b.paint, b.stretch);
+        else if (b.paint)
             net.sendLine("BLOCK", b, b.paint);
         else
             net.sendLine("BLOCK", b);
@@ -92,7 +103,9 @@ struct Peer {
     Clock::time_point lastTravel{};
     uint32_t id = 0, seq = 0, sync = 0;
     Clock::time_point management{}, lastChat{};
-    int outfit = 63;
+    int outfit = 127;
+    bool flashCapable = false, flash = false;
+    int posture = 0;
     bool watchesSpawn = false, wardrobe = false, admin = false, flying = false;
     double credit = 15;
     bool ready = false, checkFloor = true, pushed = false;
@@ -221,6 +234,7 @@ class Server {
         site.velocity = {};
         site.jumpGrace = site.jumpBuffer = 0;
         p.body = site;
+        p.posture = 0;
         p.checkFloor = true;
         p.yaw = p.pitch = p.stride = 0;
         world.journal.remember(p.name, p.body);
@@ -272,7 +286,7 @@ class Server {
             int slot;
             Asset a;
             if (!(fields >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-                slot < tv || slot >= materialCount)
+                slot < tv || slot >= materialCount || a.kind<0 || a.kind>17)
                 throw std::runtime_error("Invalid object catalog");
             if (catalog[slot] == row)
                 continue;
@@ -345,13 +359,14 @@ class Server {
     }
     void join(Peer& p) {
         p.body = world.arrival(p.name, entropy());
+        p.posture = 0;
         p.ready = true;
         p.admin = admins.count(p.name) != 0;
         p.net.sendLine("WELCOME", protocol, world.planet.seed, world.planet.radius, world.planet.walk, world.planet.sprint,
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN");
+                       "FURNITURE", p.label, "SPAWN", "FLASH");
         for (int slot=0; slot<materialCount; ++slot)
             if (!thumbnails[slot].empty()) sendIcon(p,slot);
         for (auto& row : catalog)
@@ -363,7 +378,7 @@ class Server {
     }
     size_t blockCount() const {
         return std::count_if(world.blocks.begin(), world.blocks.end(),
-                             [](const Block& b) { return b.finish / 2 < tv; });
+                             [](const Block& b) { return b.finish / 2 < tv || building(b.finish/2); });
     }
     void act(Peer& p, int key, double yaw, double pitch, int material, unsigned wood) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
@@ -385,7 +400,7 @@ class Server {
         if (key == 0 && ((material == 4 && cfg.triangles.empty()) ||
                          (material >= tv && !assets[material].ready)))
             return;
-        std::string cmd = cfg.action(p.id, key, material < tv ? blockCount() : world.blocks.size(), h, material);
+        std::string cmd = cfg.action(p.id, key, (material < tv || building(material)) ? blockCount() : world.blocks.size(), h, material);
         if (cmd == "deny")
             return;
         Blocks updated = world.blocks;
@@ -433,7 +448,7 @@ class Server {
             }
     }
     bool edit(Peer& p, uint32_t id, Vec origin, Vec east, Vec up, Vec delta, double angle, double tilt,
-              double yaw, double pitch, unsigned paint, int glow) {
+              double yaw, double pitch, unsigned paint, int glow, Vec before, Vec after) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return false;
         p.action = Clock::now();
@@ -446,6 +461,10 @@ class Server {
               (up - it->axes.y).length2() < 1.e-8))
             return false;
         auto change = transformed(*it, delta, angle, tilt);
+        if (before.x>0.) {
+            if ((it->stretch-before).length2()>1.e-10 || it->freePlaced()) return false;
+            change.stretch=after;
+        }
         if (paint >= basicPaints && it->finish / 2 != 2)
             return false;
         change.paint = paint;
@@ -456,7 +475,7 @@ class Server {
         }
         if (paint >= basicPaints && change.finish == 5)
             change.finish = 4;
-        if ((change.center - p.body.eye()).length() > cfg.range(change.finish / 2) + .5 * it->size ||
+        if ((change.center - p.body.eye()).length() > cfg.range(change.finish / 2) + change.halfExtents().length() ||
             !canFit(change, world.blocks, world.planet))
             return false;
         for (auto& other : players)
@@ -743,7 +762,26 @@ class Server {
         }
         if (kind == "WEAR") {
             p.wardrobe = true;
-            return bool(s >> p.outfit) && p.outfit >= 0 && p.outfit <= 63;
+            if (!(s >> p.outfit) || p.outfit < 0 || p.outfit > (p.flashCapable ? 127 : 63)) return false;
+            if (!p.flashCapable && (p.outfit&4)) p.outfit |= 64;
+            return true;
+        }
+        if (kind == "REST") {
+            int pose;
+            if (!(s >> pose) || pose<0 || pose>3) return false;
+            p.posture=p.flying || p.body.swimming(world.planet) ? 0 : pose;
+            if(p.posture) p.flash=false;
+            return true;
+        }
+        if (kind == "FLASH") {
+            std::string state, extra;
+            if (!(s >> state) || (state != "0" && state != "1") || (s >> extra)) return false;
+            // The initial state opts this observer into the extended VISITOR
+            // format. Coalesce toggles into the normal nearby-player update.
+            p.flashCapable = true;
+            p.flash = state == "1";
+            if (p.flash) p.posture=0;
+            return true;
         }
         if (kind == "FETCH") {
             int slot;
@@ -761,6 +799,7 @@ class Server {
         if (kind == "FLY") {
             if (canFly(p)) {
                 p.flying = !p.flying;
+                p.posture = 0;
                 p.body.velocity = {};
                 p.body.jumpGrace = p.body.jumpBuffer = 0;
                 p.checkFloor = true;
@@ -779,6 +818,7 @@ class Server {
                 !(fabs(m.pitch) <= 1.571))
                 return false;
             m.flying = p.flying;
+            if (m.forward || m.strafe || m.vertical) p.posture = 0;
             p.seq = m.seq;
             moved = true;
             // The input clock can catch up after a network stall, but can never
@@ -829,9 +869,13 @@ class Server {
                 return false;
             int glow = -1;
             s >> std::ws;
-            if (!s.eof() && (!(s >> glow) || glow < 0 || glow > 1))
-                return false;
-            if (!edit(p, id, origin, east, up, delta, angle, tilt, yaw, pitch, paint, glow))
+            Vec before{},after{};
+            if (!s.eof()) {
+                if (!(s >> glow) || glow < -1 || glow > 1) return false;
+                if (glow==-1 && (!(s >> before >> after) || !validStretch(before) || !validStretch(after)))
+                    return false;
+            }
+            if (!edit(p, id, origin, east, up, delta, angle, tilt, yaw, pitch, paint, glow,before,after))
                 p.net.sendLine("NOTE", "Could not update that object.");
             return true;
         }
@@ -921,10 +965,16 @@ public:
                         for (auto& other : players)
                             if (other.ready && other.id != player.id &&
                                 (other.body.foot - player.body.foot).length2() < 180. * 180.) {
+                                std::string gear;
+                                if (player.wardrobe || player.flashCapable)
+                                    gear = std::to_string(player.flashCapable ? other.outfit : other.outfit&63);
+                                if (player.flashCapable) {
+                                    gear += other.flash ? " 1 " : " 0 ";
+                                    gear += std::to_string(other.posture);
+                                }
                                 player.net.sendLine("VISITOR", other.id, other.body.foot,
                                                     other.body.axes.forward(other.yaw, other.pitch), other.stride,
-                                                    other.label,
-                                                    player.wardrobe ? std::to_string(other.outfit) : "");
+                                                    other.label, gear);
                             }
                     }
             }

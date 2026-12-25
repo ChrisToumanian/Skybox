@@ -151,13 +151,21 @@ struct Layout {
             if (id == PlayerClose) return {x+319, y+12, 34, 34};
             if (id == PlayerBody)
                 return {x, y, 364, 409};
-            if (id >= Garment && id < Garment + 6)
+            // Back and Accessory line up with the outer columns. Both
+            // hand slots remain centered below the full-height portrait.
+            if (id == Garment + garmentCount - 1)
+                return {x + 18, y + 316, 78, 74};
+            if (isGarment(id))
                 return {x + 18 + 250 * ((id - Garment) / 3), y + 73 + 79 * ((id - Garment) % 3), 78, 73};
-            if (id == Accessory || id == Hand || id == Hand + 1)
-                return {x + 18 + 111 * (id == Accessory ? 2 : id - Hand), y + 316, 105, 74};
+            if (isHand(id))
+                return {x + 101 + 84 * (id - Hand), y + 316, 78, 74};
+            if (id == Accessory)
+                return {x + 268, y + 316, 78, 74};
         }
+        constexpr float toolsWidth = 6.f + 42 * UiState::toolCount;
         if (a.inWorld) {
-            const float width = a.toolsOpen ? (a.attached ? 223.f : 174.f) : 6.f + 42 * UiState::actionCount;
+            const float width = a.toolsOpen ? toolsWidth + (a.attached ? 49.f : 0.f)
+                                           : 6.f + 42 * UiState::actionCount;
             const float left = (W-width-98)*.5f, utility = left + width + 8;
             if (id == UtilityBody) return {utility,H-56,90,42};
             if (id == MenuButton || id == BackpackButton)
@@ -168,13 +176,13 @@ struct Layout {
             }
         }
         if (a.toolsOpen) {
-            const float toolsCenter = W*.5f - 49 + (a.attached ? 24.5f : 0.f);
+            const float left = (W - toolsWidth - 98 + (a.attached ? 49.f : 0.f)) * .5f;
             if (id == AttachedItem && a.attached)
-                return {toolsCenter-136, H-56, 42, 42};
+                return {left-49, H-56, 42, 42};
             if (id == BarBody)
-                return {toolsCenter - 87, H - 56, 174, 42};
-            if (id >= Control && id < Control + 4)
-                return {toolsCenter - 83 + 42 * (id - Control), H - 52, 40, 34};
+                return {left, H - 56, toolsWidth, 42};
+            if (id >= Control && id < Control + UiState::toolCount)
+                return {left + 4 + 42 * (id - Control), H - 52, 40, 34};
             if (a.showPalette()) {
                 float cell = a.woodPalette() ? 54.f : 30.f, width = cell * a.colors();
                 if (id == PaletteBody)
@@ -189,16 +197,18 @@ struct Layout {
             if (id == PanelBody)
                 return {x, y, 526, 409};
             if (id >= InventoryTab && id <= ClothingTab)
-                return {x + 10, y + 74 + 51 * (id - InventoryTab), 40, 42};
+                return {x + 10, y + 74 + 48 * (id - InventoryTab), 40, 42};
             if (id == ScrollTrack && a.overflow() > 0)
                 return {x + 510, y + 74, 14, 282};
             if (isItem(id)) {
                 int index = id - Item, cell = -1;
-                if (a.category == BuildingTab && a.canBuild() && index <= materialCount)
+                if (a.category >= BuildingTab && a.category <= FunctionalTab && index <= materialCount)
                     cell = a.buildRow(index - 1);
-                if (a.category == EquipmentTab && index == flashlightItem)
-                    cell = 0;
-                if (a.category == ClothingTab && index >= firstClothing)
+                if (a.category == EquipmentTab) {
+                    if (index == flashlightItem) cell = 0;
+                    if (index == backpackItem) cell = 1;
+                }
+                if (a.category == ClothingTab && index >= firstClothing && index < backpackItem)
                     cell = index - firstClothing;
                 cell -= a.scroll * UiState::columns;
                 if (cell >= 0 && cell < UiState::columns * UiState::visibleRows)
@@ -385,6 +395,19 @@ struct Paint : Layout {
             poly({{0,-11},{11,-5},{0,0},{-11,-5}}, ink);
             poly({{-11,-3},{-1,2},{-1,12},{-11,6}}, ink);
             poly({{11,-3},{1,2},{1,12},{11,6}}, ink);
+        } else if (id == DecorationsTab) {
+            poly({{-6,-11},{6,-11},{10,0},{-10,0}},ink);
+            line(0,1,0,9,ink,2.4f);
+            box({-7,8,14,3},1,ink);
+            line(6,0,6,4,ink,1.25f);
+            circle(6,5,1.5f,ink);
+        } else if (id == FunctionalTab) {
+            box({-11,-9,22,6},1.5f,ink);
+            box({-12,1,24,4},1,ink);
+            for (float side : {-1.f,1.f}) {
+                line(side*8,-4,side*8,1,ink,2);
+                line(side*8,5,side*9,10,ink,2.5f);
+            }
         } else if (id == EquipmentTab) {
             g.RotateTransform(42);
             box({-7,-12,14,4}, 1, ink);
@@ -635,6 +658,22 @@ struct Paint : Layout {
         } else if (i == 4) {
             poly({{-10, -11}, {10, -11}, {9, 12}, {3, 12}, {0, -2}, {-3, 12}, {-9, 12}}, cloth);
             line(-9, -9, 9, -9, hide, 3);
+        } else if (firstClothing+i == backpackItem) {
+            DWORD leather=worn?0xff72432f:0xff494750, brass=worn?0xffffc775:0xff77737d;
+            box({-5,-16,10,8},3,0,hide,2);
+            box({-15,-10,6,22},2,cloth);
+            line(-15,-5,-9,-5,leather,2);
+            line(-15,6,-9,6,leather,2);
+            box({8,0,7,12},3,cloth);
+            line(10,0,13,0,brass,2);
+            box({-11,-12,22,27},5,leather);
+            box({-11,-12,22,12},4,hide);
+            box({-9,4,18,8},2,hide);
+            for (float x : {-6.f,6.f}) {
+                line(x,-11,x,8,leather,2.7f);
+                box({x-2,0,4,3},.7f,brass);
+            }
+            poly({{0,-8},{3,-5},{0,-2},{-3,-5}},linen);
         } else {
             for (float side : {-1.f, 1.f}) {
                 box({side * 6 - 4, -9, 8, 16}, 2, hide);
@@ -744,8 +783,9 @@ struct Paint : Layout {
             icon(r.X+22,r.Y+22,a.material+1,.62f);
             label("1", r.X+7,r.Y+10,10,0xffddd6c7,L"Segoe UI Semibold");
         }
-        constexpr const char* names[] = {"Select", "Move", "Rotate", "Paint"};
-        for (int i = 0; i < 4; ++i) {
+        constexpr const char* names[] = {"Select", "Move", "Rotate", "Paint", "Stretch"};
+        static_assert(std::size(names) == UiState::toolCount);
+        for (int i = 0; i < UiState::toolCount; ++i) {
             auto r = rect(Control + i, a);
             bool active = !a.tool && i == a.mode, over = a.hover == Control + i;
             box(r, 5, active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff, active ? accent : 0);
@@ -783,6 +823,14 @@ struct Paint : Layout {
                 line(x + 12, y - 8, x + 12, y, ink, 2);
                 line(x + 12, y, x, y + 3, ink, 2);
                 line(x, y + 5, x, y + 13, ink, 5);
+            }
+            if (i == EditTool::stretchMode) {
+                box({x-12,y-12,24,24},2,0,ink,2.5f);
+                line(x-6,y+6,x+6,y-6,ink,2.6f);
+                for (float dir : {-1.f,1.f}) {
+                    line(x+dir,y-dir*6,x+dir*6,y-dir*6,ink,2.6f);
+                    line(x+dir*6,y-dir,x+dir*6,y-dir*6,ink,2.6f);
+                }
             }
             g.Restore(miniature);
         }
@@ -822,22 +870,24 @@ struct Paint : Layout {
             }
         }
 
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < garmentCount; ++i) {
             auto r = rect(Garment + i, a);
             bool worn = (a.outfit & (1 << i)) != 0 && (!a.dragging() || a.origin != Garment + i);
             bool target = a.dragging() && accepts(Garment + i, a.drag);
             keycap(r,a.hover == Garment+i,target);
             if (worn)
                 circle(r.GetRight() - 10, r.Y + 10, 2.6f, accent);
-            float cx = r.X + r.Width / 2, cy = r.Y + 22;
+            bool back = firstClothing + i == backpackItem;
+            float cx = r.X + r.Width / 2, cy = r.Y + (back ? 26 : 22);
             clothingIcon(cx, cy, i, .75f, worn);
-            label(garments[i], cx, r.Y + 56, 13, worn ? ivory : 0xffaca7af, L"Segoe UI Semibold", true);
+            label(back ? "Back" : garments[i], cx, r.Y + (back ? 57 : 56), 13,
+                  worn ? ivory : 0xffaca7af, L"Segoe UI Semibold", true);
         }
         for (int i = 0; i < 3; ++i) {
             int id = i == 2 ? Accessory : Hand + i;
             auto r = rect(id, a);
             bool over = a.dragging() ? accepts(id, a.drag) : a.hover == id;
-            float x = r.X + 52.5f, y = r.Y + 26;
+            float x = r.X + r.Width / 2, y = r.Y + 26;
             keycap(r,over,over || (i == 2 && a.flash));
             bool visible = !a.dragging() || a.origin != id;
             if (i == 2)
@@ -863,7 +913,9 @@ struct Paint : Layout {
     void inventory(const UiState& a) {
         const auto bounds = rect(PanelBody, a);
         const float x = bounds.X, y = bounds.Y;
-        constexpr const char* categories[] = {"Inventory", "Building", "Equipment", "Clothing"};
+        constexpr const char* categories[] = {"Inventory", "Building", "Decorations", "Functional",
+                                              "Equipment", "Clothing"};
+        static_assert(std::size(categories) == ClothingTab - InventoryTab + 1);
         constexpr DWORD cyan = 0xff92ddea, grey = 0xffc3c8cc;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
         surface(bounds);
@@ -934,7 +986,6 @@ struct Paint : Layout {
         }
         line(x+1,y+370,bounds.GetRight()-1,y+370,0xff101112,1);
         line(x+1,y+371,bounds.GetRight()-1,y+371,0x17ffffff,1);
-        if (!count && a.category == BuildingTab) label("No tools",x+74,y+97,14,grey);
         if (detail.size()>36) detail=detail.substr(0,33)+"...";
         label(detail, x+17,y+390,13,cyan,bold);
         label(std::to_string(count)+(count==1 ? " item" : " items"),x+477,y+390,13,grey,bold,true);
@@ -992,6 +1043,7 @@ struct Paint : Layout {
         auto active = [&](int i) { return e.handle == i || a.hover == Axis + i; };
         DWORD gold = e.valid ? accent : 0xffff7660;
         DWORD teal = e.valid ? 0xff6ae4d2 : 0xffff7660;
+        constexpr DWORD inks[] = {0xffff7667, 0xff8ae1a6, 0xff6ec4ff};
         if (e.visible && (a.mode == 0 || a.mode == 2)) {
             for (int i = 0; i < 2; ++i) {
                 const auto& ring = e.rings[i];
@@ -1011,12 +1063,20 @@ struct Paint : Layout {
                 circle(x + float(dot.x), y + float(dot.y), 6, hot ? ivory : ink);
             }
         }
-        if (e.visible && (a.mode == 0 || a.mode == 1)) {
-            constexpr DWORD inks[] = {0xffff7667, 0xff8ae1a6, 0xff6ec4ff};
+        bool stretch = a.mode == EditTool::stretchMode;
+        if (e.visible && (a.mode == 0 || a.mode == 1 || (stretch && e.stretchable()))) {
             for (int i = 0; i < 3; ++i) {
-                auto d = e.directions[i];
+                auto d = stretch ? e.stretchDirections[i] : e.directions[i];
                 float dx = float(d.x), dy = float(d.y);
                 float tx = x + dx * 124, ty = y + dy * 124;
+                if (stretch) {
+                    DWORD ink = active(EditTool::firstStretch + i) ? ivory : inks[i];
+                    line(x, y, tx, ty, 0xd11b1721, 8.f);
+                    line(x, y, tx, ty, ink, 4.f);
+                    box({tx-11,ty-11,22,22},4,ink,dark,2.f);
+                    label(std::string(1, char('X' + i)), tx, ty, 14, dark, L"Segoe UI Bold", true);
+                    continue;
+                }
                 DWORD ink = active(i) ? ivory : inks[i];
                 for (int pass = 0; pass < 2; pass++) {
                     float k = pass ? 9.f : 12.f;
@@ -1029,13 +1089,34 @@ struct Paint : Layout {
                          color);
                 }
             }
-            circle(x, y, 14, dark);
-            circle(x, y, 10, active(4) ? gold : ivory);
-            circle(x, y, 4, dark);
+            if (stretch) {
+                box({x-6,y-6,12,12},2,ivory,dark,2.f);
+            } else {
+                circle(x, y, 14, dark);
+                circle(x, y, 10, active(4) ? gold : ivory);
+                circle(x, y, 4, dark);
+            }
         }
         float cx = W * .5f;
         box({cx - 222, 23, 444, 39}, 10, 0xde191824);
         std::string title = materialName(e.source.finish / 2);
+        if (stretch) {
+            if (!e.stretchable()) {
+                label("Select a building material to stretch", cx, 42, 15, ivory, L"Segoe UI Semibold", true);
+                return;
+            }
+            label(e.valid ? title : "Position blocked", cx-124, 42, 15, e.valid ? ivory : gold,
+                  L"Segoe UI Semibold", true);
+            bool stock=structural(e.source.finish/2);
+            Vec values=stock ? e.preview.halfExtents()*2. : e.preview.stretch;
+            double extent[] = {values.x, values.y, values.z};
+            for (int i = 0; i < 3; ++i) {
+                std::string axis(1, char('X' + i));
+                label(axis+"  "+std::to_string(int(round(extent[i]*100)))+(stock?" cm":"%"), cx+84*i, 42, 14,
+                      active(EditTool::firstStretch + i) ? ivory : inks[i], L"Segoe UI Semibold", true);
+            }
+            return;
+        }
         if (e.preview.furniture())
             title +=
                 "    " + keyName(a.physical('R')) + (e.preview.finish % 2 ? "  Glow off" : "  Glow on");
@@ -1200,47 +1281,47 @@ struct Paint : Layout {
     float chatTop=0;
     void chat(const UiState& a) {
         if (!a.chatting && (!a.chatVisible || a.chat.empty())) return;
-        constexpr float width = 440;
-        float base = W < 1470 ? H-66 : H-23;
-        Font body(L"Segoe UI", 15.f, FontStyleRegular, UnitPixel);
-        auto row = [&](const std::wstring& text, bool input, DWORD tint) {
-            StringFormat fmt(StringFormat::GenericDefault());
-            RectF bounds, area(0,0,width-30,300);
+        constexpr float width=440, inset=10;
+        const float bottom=W<1470?H-66:H-23;
+        float top=bottom-6;
+        Font body(L"Segoe UI",13.f,FontStyleRegular,UnitPixel);
+        StringFormat fmt(StringFormat::GenericDefault());
+        struct Line { std::wstring text; float y; DWORD color; };
+        std::vector<Line> lines;
+        auto row=[&](std::wstring text,DWORD tint) {
+            RectF bounds,area(0,0,width-2*inset,300);
             g.MeasureString(text.c_str(),int(text.size()),&body,area,&fmt,&bounds);
-            float height = std::ceil(bounds.Height)+14;
-            if (base-height < H-(a.chatting ? 382 : 188)) return false;
-            base -= height;
-            RectF r(22,base,width,height);
-            if (input) matte(r,0xff16191b,0xff25292c,0xff87dce8,true);
-            else box(r,4,0xd21a1c1f);
-            SolidBrush ink{Color(tint)};
-            area.X = r.X+14;
-            area.Y = base+7;
-            g.DrawString(text.c_str(),int(text.size()),&body,area,&fmt,&ink);
-            base -= 3;
+            float height=std::ceil(bounds.Height)+2;
+            if (!lines.empty() && bottom-top+height>(a.chatting?310:128)) return false;
+            top-=height;
+            lines.push_back({std::move(text),top,tint});
             return true;
         };
         if (a.chatting) {
-            bool admin = _wcsicmp(a.chatInput.c_str(),L"/setspawn")==0;
-            row(L">   "+a.chatInput+L"|",true,admin ? 0xffff7545 : ivory);
-            base -= 4;
+            bool admin=_wcsicmp(a.chatInput.c_str(),L"/setspawn")==0;
+            row(L">  "+a.chatInput+L"|",admin?0xffff7545:ivory);
+            top-=4;
         }
-        int count = 0;
-        for (auto i=a.chat.rbegin()+std::min(int(a.chat.size()),a.chatScroll); i!=a.chat.rend() && count < (a.chatting ? 7 : 3); ++i,++count) {
-            if (!row(i->sender.empty() ? i->body : i->sender + L"    \u00b7    " + i->body,
-                     false, i->adminCommand ? 0xffff7545 : i->sender.empty() ? 0xff9ee3ef : ivory)) break;
+        int count=0;
+        for (auto i=a.chat.rbegin()+std::min(int(a.chat.size()),a.chatScroll);
+             i!=a.chat.rend() && count<(a.chatting?12:4);++i,++count) {
+            if (!row(i->sender.empty()?i->body:L"<"+i->sender+L">  "+i->body,
+                     i->adminCommand?0xffff7545:i->sender.empty()?0xff9ee3ef:ivory)) break;
         }
-        if (a.chatting) {
-            box({22,base-32,width,31},4,0xf2282b2e);
-            chatTop=base-32;
-            label(a.chatScroll ? "World chat    +" + std::to_string(a.chatScroll) : "World chat",
-                  37,base-17,14,0xff9ee3ef,L"Segoe UI Semibold");
-            label("Enter   Send       Esc   Close       /help",236,base-17,12,muted);
+        chatTop=top-5;
+        box({22,chatTop,width,bottom-chatTop},3,a.chatting?0xc3101317:0x9f101317);
+        if (a.chatScroll) box({22,chatTop,2,bottom-chatTop},1,0xff9ee3ef);
+        for (const auto& line : lines) {
+            SolidBrush ink{Color(line.color)};
+            RectF area(22+inset,line.y,width-2*inset,300);
+            g.DrawString(line.text.c_str(),int(line.text.size()),&body,area,&fmt,&ink);
         }
     }
     void play(const UiState& a) {
         if (!a.menu()) chat(a);
         float x = W * .5f, y = H * .5f;
+        if (a.canSit && !a.menu() && !a.chatting)
+            tip(x, H - 85, keyName(a.physical('R')) + "   Sit");
         if (a.firstPerson && !a.menu() && !a.chatting) {
             circle(x, y, 3.05f, 0x7b231920);
             circle(x, y, 1.95f, ivory);
@@ -1258,10 +1339,10 @@ struct Paint : Layout {
             for (int i = 0; i < int(a.bindings.size()); ++i)
                 hint(keyName(a.bindings[i]), actions[i]);
             hint("1 - 0", "Actions");
-            hint("1 / 2 - 5", "Place item / build tools");
+            hint("1 / 2 - 6", "Place item / build tools");
             hint("Left / right drag", "Orbit / turn");
             hint("Wheel", "Zoom / first person");
-            hint("Middle mouse", "Tap to auto-run, hold to walk");
+            hint("Middle mouse", "Tap to run, hold and steer");
             hint("Right click", "Remove while building");
             hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");
@@ -1351,7 +1432,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         for (int id : {int(Accessory), int(Hand), Hand + 1})
             if (hit(id))
                 return id;
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < garmentCount; i++)
             if (hit(Garment + i))
                 return Garment + i;
         if (hit(PlayerBody))
@@ -1386,7 +1467,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         if (hit(AttachedItem)) return AttachedItem;
         if (!a.canBuild())
             return None;
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < UiState::toolCount; ++i)
             if (hit(Control + i))
                 return Control + i;
         if (hit(BarBody))
@@ -1464,7 +1545,7 @@ void Ui::draw(int w, int h, const UiState& a) {
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
-        << a.toolsOpen << a.firstPerson;
+        << a.toolsOpen << a.firstPerson << a.canSit;
     for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld;
     for (auto& l : a.labels)
@@ -1475,6 +1556,12 @@ void Ui::draw(int w, int h, const UiState& a) {
             << a.edit.preview.finish << '|' << a.edit.source.id;
         for (const auto& r : a.edit.rings)
             key << '|' << r.major.x << '|' << r.major.y << '|' << r.minor.x << '|' << r.minor.y;
+        if (a.mode == EditTool::stretchMode) {
+            auto value = a.edit.preview.stretch;
+            key << '|' << value.x << '|' << value.y << '|' << value.z;
+            for (Vec axis : a.edit.stretchDirections)
+                key << '|' << axis.x << '|' << axis.y;
+        }
     }
     key << '|' << a.scroll << '|' << a.wood << a.admin << a.flying << a.canWood
         << a.canFurnish << a.edit.visible;

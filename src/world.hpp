@@ -105,7 +105,7 @@ inline constexpr int tv = 6, litTable = 7;
 // Slots 6 and 7 retain the original TV and table IDs across upgrades.
 inline constexpr int materialCount = 64;
 struct Asset {
-    int kind = 0; // 0 OBJ prop, 1 TV, 2 diffuser
+    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber
     Vec half{.5, .5, .5};
     unsigned color = 0;
     size_t bytes = 0;
@@ -115,6 +115,20 @@ struct Asset {
 inline std::array<Asset, materialCount> assets;
 inline bool display(int slot) { return slot == tv || (slot > litTable && assets[slot].kind == 1); }
 inline bool diffuser(int slot) { return slot == litTable || (slot > litTable && assets[slot].kind == 2); }
+inline bool bench(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==13; }
+inline bool bridge(int slot) {
+    return slot>litTable && slot<materialCount && assets[slot].kind>=14 && assets[slot].kind<=16;
+}
+inline bool lumber(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==17; }
+inline bool structural(int slot) { return bridge(slot) || lumber(slot); }
+inline bool building(int slot) {
+    return slot==0 || slot==1 || slot==2 || slot==5 ||
+           (slot>litTable && slot<materialCount && assets[slot].kind>=3 && !bench(slot));
+}
+inline bool validStretch(Vec s) {
+    auto valid=[](double v) {return v>=.05 && v<=8.;};
+    return valid(s.x) && valid(s.y) && valid(s.z);
+}
 struct Block {
     uint32_t id = 0;
     Vec center;
@@ -122,9 +136,16 @@ struct Block {
     double size = 1;
     int finish = 0;
     unsigned paint = 0;
+    Vec stretch{1,1,1};
+    bool stretched() const { return (stretch-Vec{1,1,1}).length2()>1.e-14; }
     bool furniture() const { return display(finish / 2) || diffuser(finish / 2); }
-    bool freePlaced() const { return finish / 2 == 3 || finish / 2 == 4 || finish / 2 >= tv; }
+    bool freePlaced() const { return !building(finish / 2); }
     Vec halfExtents() const {
+        if (structural(finish/2)) {
+            Vec full=assets[finish/2].half;
+            return Vec{full.x*stretch.x,full.y*stretch.y,full.z*stretch.z}*size;
+        }
+        if (!freePlaced()) return stretch*(.5*size);
         if (finish / 2 > litTable)
             return assets[finish / 2].half * size;
         switch (finish / 2) {
@@ -146,16 +167,52 @@ struct Block {
     }
     bool overlaps(Vec feet, double width = .31) const;
 };
+using Blocks = std::vector<Block>;
+struct BenchSeat {
+    uint32_t id=0;
+    Vec offset,front,up;
+};
+BenchSeat nearbySeat(Vec foot,const Blocks& blocks);
 struct Visitor {
     uint32_t id = 0;
     Vec foot, forward;
     double stride = 0;
     std::string name;
-    int outfit = 63;
+    int outfit = 127;
     double movement = 1;
     // Client-side pose hints. They do not affect collisions or the network pose.
     Vec groundNormal{};
     double sprint=0, air=0, lift=0, strafe=0, advance=1;
+    double clock=0, drawLight=0;
+    bool lightOn=false;
+    int posture=0; // 1 seated, 2 asleep, 3 kneeling
+    bool bench=false;
+    Vec seat{},seatFront{},seatUp{};
+    void sitOn(const BenchSeat& target) {
+        bench=target.id!=0;
+        seat=target.offset;
+        seatFront=target.front;
+        seatUp=target.up;
+    }
+    double restAmount=0.;
+    void restToward(int requested,double dt) {
+        if (!posture) posture=requested;
+        if (!posture) return;
+        bool settle=requested==posture;
+        double duration=(posture==2 ? 1.24 : .83)*(settle ? 1. : .74);
+        restAmount=std::clamp(restAmount+(settle ? dt : -dt)/duration,0.,1.);
+        if (!settle && restAmount==0.) posture=requested;
+    }
+    double eyeDrop() const {
+        if (posture==2) return .77*smooth(0.,.56,restAmount)+.63*smooth(.48,1.,restAmount);
+        if (posture==1 && bench) return (.804-dot(seat,seatUp))*smooth(0.,1.,restAmount);
+        return (posture==1 ? .85 : .52)*smooth(0.,1.,restAmount);
+    }
+    // A normalized timeline lets a quick second press reverse the same pose.
+    void useLight(bool on,double dt) {
+        lightOn=on;
+        drawLight=std::clamp(drawLight+dt*(on ? 1./.54 : -1./.43),0.,1.);
+    }
 };
 enum class Region { Coast, Desert, Meadow, Forest, Island, Alpine };
 inline constexpr const char* locations[] = {"Cove", "Badlands", "Meadow", "Pines", "Islands", "Summit"};
@@ -172,7 +229,6 @@ struct Hit {
     Block preview;
     bool valid = false, canPlace = false;
 };
-using Blocks = std::vector<Block>;
 Block transformed(Block source, Vec localOffset, double angle, double tilt = 0.);
 bool canFit(const Block&, const Blocks&, const Planet&);
 double walkRadius(const Planet&, Vec up);

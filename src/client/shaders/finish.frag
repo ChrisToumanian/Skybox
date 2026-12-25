@@ -154,7 +154,9 @@ void main(){
         float f=1.-exp(-airPath*(.006*storm+.019*fog+.013*dust));
         vec3 air=mix(vec3(.72,.785,.816),vec3(.327,.393,.48),storm);
         air=mix(air,vec3(.868,.554,.33)+.115*noise(ray.xz*4.+phase*.35),dust);
-        c=mix(c,air*(.22+.78*climate.x),f*.94);
+        // Preserve the relief in the underside of the storm clouds.
+        float clearing=smoothstep(0.,.42,dot(radial,ray))*storm;
+        c=mix(c,air*(.22+.78*climate.x),f*(.94-.38*clearing));
         if(climate.z>0.){
             vec3 strike=impact-eye;
             float splash=exp(-length(strike-ray*airPath)*.026);

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.parquet-oak",
+  "name": "Parquet Oak",
+  "kind": "building",
+  "surface": "parquet-oak",
+  "color": "BB7B40",
+  "icon": "icon.png",
+  "script": "script.py"
+}

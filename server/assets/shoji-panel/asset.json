@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.shoji-panel",
+  "name": "Shoji Panel",
+  "kind": "building",
+  "surface": "shoji-panel",
+  "color": "FFEBCF",
+  "icon": "icon.png",
+  "script": "script.py"
+}

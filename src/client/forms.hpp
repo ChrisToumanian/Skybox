@@ -5,5 +5,10 @@ namespace skybox {
 void addLight(Mesh&, const Chart&, const Block&);
 std::vector<Vec> smoothModel(const std::vector<Vec>&);
 void addImported(Mesh&, const Chart&, const Block&, const std::vector<Vec>&, const std::vector<Vec>&);
-void traveler(Mesh&, const Chart&, const Visitor&, bool lowDetail = false);
+struct HandLight {
+    Vec lens{}, axis{};
+    double power=0.;
+};
+HandLight traveler(Mesh&, const Chart&, const Visitor&, bool lowDetail = false);
+HandLight firstPersonLight(Mesh&, const Visitor&, Vec eye, Vec right, Vec front);
 } // namespace skybox

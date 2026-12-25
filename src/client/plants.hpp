@@ -24,14 +24,29 @@ enum Species {
     AspenBark,
     JoshuaBark
 };
+void leaf(Mesh&, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec arc, double flex,
+          int steps = 1, double fold = 0, double rootFlex = 0);
 void joshua(Mesh&, Vec base, double height, uint32_t seed, double distance);
-enum class TreeForm { Aspen, Coastal, Oak };
+enum class TreeForm {
+    Aspen, Coastal, Oak, Joshua, Coconut, Conifer,
+    Mesquite, UmbrellaThorn, Pandanus, FanPalm, WeepingCedar, ScotsPine, Larch,
+    Birch, Cottonwood, RedMaple, Empty
+};
+TreeForm chooseTree(const Sample&, double patch, double grove, double sizeRoll, uint32_t seed);
+void growTree(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm, double season);
 void broadleaf(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm form,
                double autumn);
 constexpr int textureSize = 1024;
 std::vector<uint8_t> foliageAtlas();
 void tree(Mesh&, Vec base, double height, uint32_t seed, double distance, bool palm);
 void shrub(Mesh&, Vec base, double radius, uint32_t seed, double distance, double moisture);
+enum class GroundKind {
+    Original, BarrelCactus, Ocotillo, Gentian, Paintbrush, Lupine, BlackEyedSusan,
+    LilyOfTheValley, RedTrillium, Heliconia, SpiderLily
+};
+GroundKind groundKind(const Sample& site, uint32_t seed, double patch);
+bool groundPlant(Mesh&, Vec base, double size, uint32_t seed, double distance,
+                 const Sample& site, double patch);
 void grass(Mesh&, Vec base, double height, uint32_t seed, double distance, double patch, double moisture,
            bool sea);
 } // namespace skybox::plants

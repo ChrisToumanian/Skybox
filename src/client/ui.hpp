@@ -62,6 +62,8 @@ enum Button {
     Radar,
     InventoryTab,
     BuildingTab,
+    DecorationsTab,
+    FunctionalTab,
     EquipmentTab,
     ClothingTab,
     DockBody,
@@ -98,7 +100,7 @@ struct UiState {
     int chatScroll = 0;
     WorldControls world;
     std::string worldName;
-    bool canFly = false, canTeleport = false, targetMap = false, mapDragged = false;
+    bool canFly = false, canTeleport = false, canSit = false, targetMap = false, mapDragged = false;
     int mapDownX = 0, mapDownY = 0;
     double targetX = 0, targetY = 0;
     bool radar = false, spawnCapable = false, sharedSpawn = false;
@@ -129,7 +131,7 @@ struct UiState {
 
     Page page = Page::Welcome;
     bool backpackOpen = false, playerOpen = false, toolsOpen = false;
-    static constexpr int actionCount = 10;
+    static constexpr int actionCount = 10, toolCount = 5;
     std::array<int, actionCount> shortcuts{materialCount + 1};
     bool firstPerson = false;
     bool buildMode() const { return page == Page::Build || page == Page::Edit; }
@@ -167,12 +169,16 @@ struct UiState {
             return hasModel;
         return index < tv || (canFurnish && assets[index].ready);
     }
+    static Button materialTab(int slot) {
+        if (bench(slot)) return FunctionalTab;
+        return building(slot) ? BuildingTab : DecorationsTab;
+    }
     int buildRow(int index) const {
         constexpr int first[] = {0, 1, 2, 5, 3, 4};
         int row = 0;
         for (int n = 0; n < materialCount; ++n) {
             int slot = n < tv ? first[n] : n;
-            if (!available(slot))
+            if (!available(slot) || materialTab(slot) != category)
                 continue;
             if (slot == index)
                 return row;
@@ -183,8 +189,10 @@ struct UiState {
     static constexpr int columns = 6, visibleRows = 3;
     int items() const {
         switch (category) {
-        case BuildingTab: return buildRow(-1);
-        case EquipmentTab: return 1;
+        case BuildingTab:
+        case DecorationsTab:
+        case FunctionalTab: return buildRow(-1);
+        case EquipmentTab: return 2;
         case ClothingTab: return 6;
         default: return 0;
         }
@@ -192,8 +200,8 @@ struct UiState {
     int rows() const { return (items() + columns - 1) / columns; }
     int overflow() const { return std::max(0, rows() - visibleRows); }
     Button category = InventoryTab;
-    int outfit = 63;
-    bool flash = false, hasFlashlight = true, canWear = false;
+    int outfit = 127;
+    bool flash = false, hasFlashlight = true, canWear = false, canShareLight = false;
     bool attached = false;
     int drag = -1, dragX = 0, dragY = 0, origin = -1;
     bool dragging() const { return drag > 0 && (abs(mx - dragX) > 4 || abs(my - dragY) > 4); }
@@ -209,8 +217,10 @@ inline bool isAction(int id) {
 // Item indices map to stable material IDs plus one. Player slots use the
 // same indices for drag and drop, independently of their screen positions.
 constexpr int flashlightItem = materialCount + 1, firstClothing = flashlightItem + 1,
-              lastItem = firstClothing + 5;
-inline constexpr const char* garments[] = {"Hat", "Shirt", "Jacket", "Gloves", "Pants", "Shoes"};
+              backpackItem = firstClothing + 6, lastItem = backpackItem;
+inline constexpr const char* garments[] = {"Hat", "Shirt", "Jacket", "Gloves", "Pants", "Shoes", "Backpack"};
+inline constexpr int garmentCount = int(std::size(garments));
+static_assert(firstClothing + garmentCount - 1 == lastItem);
 inline bool isItem(int id) {
     return id > Item && id <= Item + lastItem;
 }
@@ -218,7 +228,7 @@ inline bool isHand(int id) {
     return id == Hand || id == Hand + 1;
 }
 inline bool isGarment(int id) {
-    return id >= Garment && id < Garment + 6;
+    return id >= Garment && id < Garment + garmentCount;
 }
 inline bool holds(const UiState& a, int item) {
     if (item == flashlightItem)
@@ -229,7 +239,7 @@ inline bool holds(const UiState& a, int item) {
 }
 inline bool accepts(int id, int item) {
     if (item >= firstClothing)
-        return id == Garment + item - firstClothing;
+        return isGarment(id) && id == Garment + item - firstClothing;
     if (item == flashlightItem)
         return id == Accessory;
     return isHand(id) && item > 0;

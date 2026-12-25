@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.fieldstone",
+  "name": "Fieldstone",
+  "kind": "building",
+  "surface": "fieldstone",
+  "color": "9D907E",
+  "icon": "icon.png",
+  "script": "script.py"
+}

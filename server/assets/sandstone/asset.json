@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.sandstone",
+  "name": "Sandstone",
+  "kind": "building",
+  "surface": "sandstone",
+  "color": "D59B61",
+  "icon": "icon.png",
+  "script": "script.py"
+}

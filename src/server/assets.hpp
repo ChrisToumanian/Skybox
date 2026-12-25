@@ -17,8 +17,8 @@ struct AssetHost {
     std::string diagnostics();
     std::string name;
     bool saveSeed(uint32_t current, uint32_t next, const std::string& newName);
-    double range(int material) const { return material < tv ? reach : 7.; }
-    double cell(int material) const { return material < tv ? size : 1.; }
+    double range(int material) const { return (material < tv || building(material)) ? reach : 7.; }
+    double cell(int material) const { return !structural(material) && (material < tv || building(material)) ? size : 1.; }
     std::string payload(int slot, bool icon = false);
     std::string action(uint32_t player, int key, size_t count, const Hit& h, int material, int glow = -1);
 

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.6x6-timber",
+  "name": "6x6 Timber",
+  "kind": "lumber",
+  "model": "timber.owm",
+  "color": "B48657",
+  "icon": "icon.png",
+  "script": "script.py"
+}

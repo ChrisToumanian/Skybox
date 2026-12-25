@@ -15,13 +15,16 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 8 " + player)
+        self.send("HELLO 9 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.flash_capable = self.world[-1] == "FLASH"
+        if self.flash_capable:
+            self.world.pop()
         self.spawn_capable = self.world[-1] == "SPAWN"
         if self.spawn_capable:
             self.world.pop()
@@ -146,12 +149,12 @@ def check(source, path):
         assert a.foot != b.foot
         # Older prediction clients would use different walking heights.
         with socket.create_connection(("127.0.0.1", port), timeout=4) as previous:
-            previous.sendall(b"HELLO 7 OlderTerrain\n")
+            previous.sendall(b"HELLO 8 OlderTerrain\n")
             assert previous.recv(1) == b""
 
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 8 {name}\n".encode())
+                duplicate.sendall(f"HELLO 9 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""
@@ -254,6 +257,17 @@ def check(source, path):
                 a.send(f"ACT 2 {a.aim_at(obj)} {material}")
                 obj = a.read("BLOCK")
                 assert b.read("BLOCK") == obj and int(obj[12]) == 2*material+1
+            if material == 2:
+                # The three axes survive painting, replication and reload.
+                edit = f"EDIT {obj[1]} {' '.join(obj[2:11])} 0 0 0 0 0 {a.aim_at(obj)} 13 -1 1 1 1 .12 1 .87"
+                time.sleep(.08)
+                a.send(edit)
+                obj = a.read("BLOCK")
+                assert b.read("BLOCK") == obj and obj[13]=="13"
+                assert list(map(float,obj[14:])) == [.12,1.,.87]
+                time.sleep(.08)
+                a.send(edit)
+                a.read("NOTE")  # stale dimensions even with the same frame
             saved.append(obj)
         (path/"admins.yaml").write_text("# No guest access\nadmins:\n  - 'Scout' # test player\n")
         assert a.read("FLIGHT")[1:3]==["1","0"]
@@ -267,14 +281,30 @@ def check(source, path):
         b.send("GO Cove")
         assert b.read("ARRIVE") == arrival
         assert b.read("VISITOR")[-1] == "Scout"
+        assert a.flash_capable and b.flash_capable
+        def expect_visitor(peer, *gear):
+            for _ in range(8):
+                visitor = peer.read("VISITOR")
+                if visitor[9:] == list(gear):
+                    return
+            raise AssertionError((visitor, gear))
+
         b.send("WEAR 63")
         a.send("WEAR 38")
-        for _ in range(8):
-            visitor = b.read("VISITOR")
-            if visitor[-2:] == ["Scout", "38"]:
-                break
-        else:
-            raise AssertionError("Clothing update did not reach other player")
+        expect_visitor(b, "Scout", "38")
+        a.send("FLASH 1")
+        expect_visitor(a, b.world[-1], "127", "0", "0")  # Older jacket included the backpack.
+        expect_visitor(b, "Scout", "38")  # Legacy receiver still sees just the outfit.
+        b.send("FLASH 0")
+        expect_visitor(b, "Scout", "102", "1", "0")
+        a.send("WEAR 38")
+        expect_visitor(b, "Scout", "38", "1", "0")
+        a.send("FLASH 0")
+        expect_visitor(b, "Scout", "38", "0", "0")
+        for pose in (1,2,3,0):
+            a.send(f"REST {pose}")
+            expect_visitor(b, "Scout", "38", "0", str(pose))
+        print("PASS: visitor clothing, flashlight on/off and legacy client fallback")
         time.sleep(.52)
         a.send("SAVE Jetty")
         assert a.read("MARK") == b.read("MARK") == ["MARK", "Jetty"]
@@ -356,7 +386,7 @@ def check(source, path):
                 assert (client / "worlds" / "Emerald Coast" / "cache" / cached.name).exists()
             assert (path/"worlds"/"Emerald Coast"/"data").is_dir()
             assert 'world_name: "Emerald Coast"' in yaml.read_text()
-            assert len(list((client/"worlds"/"Skybox"/"cache").glob("*.png"))) == 9
+            assert len(list((client/"worlds"/"Skybox"/"cache").glob("*.png"))) == len(a.icons) + 1
             assert (dest/"players.png").read_bytes() != (dest/"without-tags.png").read_bytes()
     print("PASS: two clients, spawn, movement, XML, Python hot reload, replication, "
           "OBJ, wood, TV, table, glow, visitors, travel, named saves, restart, block pack removal, legacy world separation")

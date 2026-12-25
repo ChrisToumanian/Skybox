@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from integration import host, edit_pack
 
 sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skypack"
+materials = ("Fired Brick", "Fieldstone", "Sandstone", "White Marble", "Slate Tile",
+             "Parquet Oak", "Hammered Copper", "Weathered Bronze", "Terrazzo", "Shoji Panel")
 
 
 def variant(archive, out, key, name, rule=None, unsafe=False):
@@ -48,6 +50,53 @@ def fetch(client, row):
     return data
 
 
+def check_materials(a, b, packs):
+    rows = {int(row[2]): row for row in a.assets.values() if 3 <= int(row[2]) <= 12}
+    assert a.assets == b.assets and len(a.assets) == len(materials) + 10
+    structural = [r for r in a.assets.values() if int(r[2])>=14]
+    assert sorted(int(r[2]) for r in structural)==[14,15,16,17,17,17,17]
+    for r in structural:
+        assert int(r[1]) in a.icons
+        fetch(a,r)
+    seat=next(row for row in a.assets.values() if row[2]=="13")
+    assert seat[9:]==["Rustic","Bench"]
+    fetch(a,seat)
+    with zipfile.ZipFile(packs/"Rustic-Bench.skypack") as z:
+        assert a.icons[int(seat[1])]==z.read("icon.png")
+    assert set(a.icons) == set(range(6)) | set(a.assets) and a.icons == b.icons
+    assert len(set(a.icons.values())) == len(materials) + 16
+    pose = None
+    for kind, name in enumerate(materials, start=3):
+        row = rows[kind]
+        slot = int(row[1])
+        assert " ".join(row[9:]) == name and list(map(float, row[3:6])) == [.5]*3
+        with zipfile.ZipFile(packs / (name.replace(" ", "-") + ".skypack")) as z:
+            assert a.icons[slot] == z.read("icon.png")
+            assert json.loads(z.read("asset.json"))["kind"] == "building"
+        fetch(a, row)
+        # Reuse one clear site. Every material must snap to the same grid pose.
+        for yaw in (0, 1, -1, 2, -2, 3):
+            time.sleep(.08)
+            a.send(f"ACT 0 {yaw} -0.69 {slot}\nPING")
+            placed = a.read()
+            if placed[0] == "BLOCK":
+                a.read("PONG")
+                break
+        assert placed[0] == "BLOCK" and int(placed[12]) == 2 * slot and b.read("BLOCK") == placed
+        assert pose is None or pose == placed[2:12]
+        pose = placed[2:12]
+        look = a.aim_at(placed)
+        time.sleep(.08)
+        a.send(f"ACT 2 {look} {slot}")
+        alternate = a.read("BLOCK")
+        assert int(alternate[12]) == 2 * slot + 1 and b.read("BLOCK") == alternate
+        time.sleep(.08)
+        a.send(f"ACT 1 {look} {slot}")
+        assert a.read("DELETE") == b.read("DELETE") == ["DELETE", placed[1]]
+    print("PASS: ten building packs with icons, matching grid, alternate finishes and replication")
+    return rows
+
+
 def run(stage, target):
     shutil.copytree(stage, target, ignore=shutil.ignore_patterns("data", "cache", "*.log"))
     packs = target / "assets"
@@ -58,16 +107,15 @@ def run(stage, target):
         port = sock.getsockname()[1]
     (target/"world.yaml").write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                                      "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
-    edit_pack(packs / "Blocks.skypack", {"blocks.yaml": lambda t: t.replace("starter_pier: true", "starter_pier: false")})
+    edit_pack(packs / "Blocks.skypack", {"blocks.yaml": lambda t: t.replace("starter_pier: true", "starter_pier: false")
+                                                         .replace("cooldown_ms: 160", "cooldown_ms: 0")})
     variant(sample, packs/"bad-path.skypack", "unsafe.path", "Unsafe", unsafe=True)
     variant(sample, packs/"bad-code.skypack", "unsafe.code", "Unsafe",
             'import os\nopen("bad.txt", "w")\n')
     (packs/"bad-zip.skypack").write_bytes(b"not a ZIP")
     with host(target, port) as (a, b):
-        assert set(a.assets) == {6, 7} and a.assets == b.assets
+        architecture = check_materials(a, b, packs)
         assert not (target/"engine"/"bad.txt").exists() and not (target/"escape.txt").exists()
-        assert set(a.icons) == set(range(8)) and a.icons == b.icons
-        assert len(set(a.icons.values())) == 8
         with zipfile.ZipFile(tv) as z:
             assert a.icons[6] == z.read("icon.png")
         original = fetch(a, a.assets[6])
@@ -108,6 +156,7 @@ def run(stage, target):
     shutil.copyfile(sample, packs/"Renamed.skypack")
     with host(target, port) as (a, b):
         assert a.assets[8] == row and a.assets[9] == another
+        assert all(a.assets[int(old[1])] == old for old in architecture.values())
         assert a.blocks == b.blocks == [block]
         print("PASS: second TV, pack removal, renamed pack and restored world after restart")
 

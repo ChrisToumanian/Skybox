@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.terrazzo",
+  "name": "Terrazzo",
+  "kind": "building",
+  "surface": "terrazzo",
+  "color": "EEE1CA",
+  "icon": "icon.png",
+  "script": "script.py"
+}

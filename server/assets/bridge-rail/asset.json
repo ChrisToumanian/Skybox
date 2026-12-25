@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.bridge-rail",
+  "name": "Bridge Rail",
+  "kind": "rail",
+  "model": "timber.owm",
+  "color": "886D58",
+  "icon": "icon.png",
+  "script": "script.py"
+}

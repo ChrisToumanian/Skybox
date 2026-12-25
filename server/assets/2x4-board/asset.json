@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.2x4-board",
+  "name": "2x4 Board",
+  "kind": "lumber",
+  "model": "timber.owm",
+  "color": "B48657",
+  "icon": "icon.png",
+  "script": "script.py"
+}

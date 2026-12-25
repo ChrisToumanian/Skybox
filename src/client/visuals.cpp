@@ -59,7 +59,7 @@ bool Visuals::accept(Furniture& furniture, int slot, const std::string& data, bo
 bool Visuals::announce(Channel& net, Furniture& furniture, std::istream& in, int& slot) {
     Asset a;
     if (!(in >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-        slot < tv || slot >= materialCount || a.kind < 0 || a.kind > 2 ||
+        slot < tv || slot >= materialCount || a.kind < 0 || a.kind > 17 ||
         (slot == tv && a.kind != 1) || (slot == litTable && a.kind != 2) ||
         !(std::min({a.half.x, a.half.y, a.half.z}) >= .01 &&
           std::max({a.half.x, a.half.y, a.half.z}) <= 1) ||

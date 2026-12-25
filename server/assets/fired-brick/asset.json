@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.fired-brick",
+  "name": "Fired Brick",
+  "kind": "building",
+  "surface": "fired-brick",
+  "color": "AE5239",
+  "icon": "icon.png",
+  "script": "script.py"
+}
