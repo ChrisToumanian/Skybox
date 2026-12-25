@@ -108,6 +108,12 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             Vec pt = n * p.radius;
             auto s = sample(p, n);
             Vec at = chart.toLocal(n * (p.radius + s.height));
+            // Wind packs snow into the spaces between the larger rocks.
+            // Only tiny decoration is hidden. Boulder contacts remain intact.
+            if (s.heat < .35 && s.height > 38.+143.*s.heat) {
+                if (type==2 || type==3 || type==4) return;
+                if (type==0 && r<.957) return;
+            }
             // Objects on a steep slope can float above the coarser rings
             // even when the precise contact point is on the ground. Limit
             // distant scatter to surfaces which support its footprint.
@@ -221,9 +227,12 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     contact(m, center, at, w * 1.46 + .14, .387);
                 Frame axes = northFrame(n);
                 auto point = [&](Vec v) { return at + chart.axes.local(axes.world(v)); };
-                double mineral = std::max(s.moisture,1.-smooth(.15,.38,s.heat));
+                double mineral = std::max(s.moisture,1.-smooth(.29,.394,s.heat));
+                double snow = (1.-smooth(.30,.39,s.heat))*smooth(47.,94.,s.height-155.*s.heat);
                 scenery::stone({}, w * fade, rng, mineral, [&](Vec a, Vec b, Vec c, Vec mat) {
                     m.triangle(point(a), point(b), point(c), mat);
+                    if (snow>0.) for (size_t k=m.vertices.size()-3;k<m.vertices.size();k++)
+                        m.vertices[k].uv.x=float(snow);
                 });
                 // Small chips accumulate around the parent stone. Sample
                 // their own surface to keep them seated on the downhill side.

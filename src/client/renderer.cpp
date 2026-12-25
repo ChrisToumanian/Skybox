@@ -248,6 +248,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         }
         lightning(channels,chart,v.eye(),strike,pulse*1.65/(1.+distance/1550.));
     }
+    float alpineAir = planet.ocean ? float(smooth(.60,.81,fabs(unit(v.body.foot).y))) : 0.f;
+    // Low polar sun still produces a broad, cool skylight at midday.
+    noon = mix(noon,smooth(.045,.36,elevation),alpineAir);
     air = {daylight, noon, .56*flash};
     // Direct light moves continuously. Cache adjacent shadow snapshots
     // and blend their visibility, not the nonlinear depth values.
@@ -391,6 +394,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             scene.set(("lampRGB[" + std::to_string(i) + "]").c_str(),
                       furniture.lightAt(screenLights[i], clock));
     scene.set("grain", 0);
+    scene.set("alpineAir",double(alpineAir));
+    scene.set("eyeHeight",v.eye().length()-planet.radius);
     scene.set("flashlight", int(state.flash));
     scene.set("cameraOffset", chart.axes.local(v.cameraOffset));
     scene.set("localFoot", chart.toLocal(v.body.foot));

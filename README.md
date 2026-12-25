@@ -46,7 +46,9 @@ Press **Esc** for the menu. Closing the client leaves the server running. Use **
 
 ![A third-person view of two other players in Meadow](src/client/assets/guide/third-person.jpg)
 
-You start in third person with a free pointer. Hold the left mouse button and drag to orbit your character. Right-drag to turn and steer. While walking or sprinting forward in third person, use **A** and **D** to turn. With **W** released, or in first person, those keys strafe. The wheel moves the camera up to 24 metres back. Walls and hills pull the camera closer.
+You start in third person with a free pointer. Hold the left mouse button and drag to orbit your character. **A** and **D** turn you gradually, even while standing still or backing up. Hold the right mouse button to steer with the mouse and sidestep with **A** and **D**. In first person those keys always sidestep.
+
+In Play, **tap the wheel button** to start running forward and tap again to stop. **Hold the wheel button** to walk only until you release it. A press of 220 milliseconds or longer counts as a hold. **W**, **S**, opening a panel or switching windows cancels auto-run. Scrolling the wheel moves the camera up to 24 metres back. Walls and hills pull the camera closer.
 
 Zoom all the way in for first-person mouse-look. This puts building tools away. **E** frees the pointer for inventory. Choosing a building item or pressing **Tab** returns you to third person.
 
@@ -123,6 +125,7 @@ After the first build, run the packer from the repository.
 | Left drag / right drag | Orbit in third-person play / turn and steer |
 | Space / Ctrl | Jump on land. Swim up / dive. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
 | V | Show or hide nearby players and their names |
+| Middle button in play | Tap to toggle auto-run. Hold to walk, release to stop. |
 | Wheel in play | Zoom between first person and third person |
 | Enter in play | Open world chat or send the current message |
 | / | Start a client command |
@@ -205,7 +208,13 @@ In **Cove**, look across the water to see the cloud banks catch the light. Turn 
 
 A short runoff pass on each terrain mesh traces drainage paths and loose rock deposits. The renderer projects rock texture from three directions, shades hollows at the foot of cliffs and varies snow cover by slope, altitude and shelter. These surface details are visual. The server and client use the same underlying heights for walking and placing objects.
 
-See the [explorer](src/client/assets/guide/explorer.jpg), [sandstone cliffs](src/client/assets/guide/spires.jpg) and [alpine shoreline](src/client/assets/guide/moraine.jpg) in the in-game gallery captures.
+| The high divide | The explorer |
+| --- | --- |
+| ![A traveler crossing a snow slope below a rocky ridge](src/client/assets/guide/divide.jpg) | ![Close view of the explorer wearing the removable hat and jacket](src/client/assets/guide/head.jpg) |
+
+In cold uplands, long ridges branch into shorter spurs. The terrain generator samples along the downhill direction to cut narrower gullies into the slopes. This approximates erosion without running a full simulation when a player explores a new area. Wind-exposed rock shows through the snow and mist gathers in valleys.
+
+The explorer leans into slopes and changes stride while running or stepping sideways. Compare the [walking pose](src/client/assets/guide/trail.jpg) and [uncovered hair](src/client/assets/guide/hair.jpg), or see the [mountain pass](src/client/assets/guide/cirque.jpg), [sandstone cliffs](src/client/assets/guide/spires.jpg) and [alpine shoreline](src/client/assets/guide/moraine.jpg).
 
 ## Groves and coastal details
 
@@ -269,7 +278,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Let all players teleport using the world map |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 7. Update both executables together so movement, terrain and rotation match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 8. Update both executables together so movement, terrain and rotation match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 

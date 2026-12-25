@@ -19,16 +19,30 @@ uint32_t hash32(uint32_t x) {
     x *= 0x846ca68bU;
     return x ^ (x >> 16);
 }
-double noise(Vec p, uint32_t seed) {
+static double noiseSlope(Vec p, uint32_t seed, Vec* gradient) {
     int ix = int(floor(p.x)), iy = int(floor(p.y)), iz = int(floor(p.z));
     constexpr uint32_t A = 0x9e3779b1U, B = 0x7f4a7c15U, C = 0x94d049bbU;
     uint32_t base = seed + ix * A + iy * B + iz * C;
     auto fade = [](double t) { return t * t * (3 - 2 * t); };
     double x = fade(p.x - ix), y = fade(p.y - iy), z = fade(p.z - iz);
     auto row = [&](uint32_t h) { return mix(hash32(h), hash32(h + A), x); };
+    // Route fine erosion along the gradient of the parent elevation.
+    // The gradient uses the same eight lattice values as the height.
+    if (gradient) {
+        Vec d{p.x-ix,p.y-iy,p.z-iz};
+        auto dx=[&](uint32_t h) {return double(hash32(h+A))-double(hash32(h));};
+        double gx=mix(mix(dx(base),dx(base+B),y),mix(dx(base+C),dx(base+B+C),y),z);
+        double gy=mix(row(base+B)-row(base),row(base+C+B)-row(base+C),z);
+        double gz=mix(row(base+C),row(base+B+C),y)-mix(row(base),row(base+B),y);
+        *gradient=Vec{gx*d.x*(1-d.x),gy*d.y*(1-d.y),gz*d.z*(1-d.z)}*(12./4294967295.);
+    }
     return mix(mix(row(base), row(base + B), y), mix(row(base + C), row(base + C + B), y), z) *
                (2. / 4294967295.) -
            1.;
+}
+
+double noise(Vec p, uint32_t seed) {
+    return noiseSlope(p,seed,nullptr);
 }
 
 // All octaves sample the sphere in metres. There are no longitude seams or
@@ -139,26 +153,54 @@ Sample sample(const Planet& planet, Vec n) {
         double alpine=1.-smooth(.27,.397,heat);
         double basin=desert+strata;
         if (alpine>0.) {
-            // Subordinate ridges inherit their parent's amplitude, leaving
-            // wide floors between craggy divides. Rounded lower slopes
-            // give way to narrower rock ribs above the moraines.
-            Vec ridgePoint=turn(r);
-            double flank=1.-fabs(f(ridgePoint,316,97));
-            double divide=std::clamp(.71*ridged+.48*flank-.16,0.,1.);
-            double shoulders=divide*divide;
-            double range=11.+24.*f(q,483,50)+122.*shoulders;
-            double weight=.26+.68*shoulders;
-            double wavelength=132., amplitude=52.;
-            for(int k=0;k<5;++k) {
-                double fold=1.-fabs(f(ridgePoint,wavelength,98+k));
+            // A long alpine divide intersects shorter tributary ridges. A
+            // rounded cross section near the valley floor gives way to a
+            // much sharper arete. Keep the large folds independent of the
+            // fine domain warp so the ridges read from several km away.
+            Vec crust=p*.72+q*.28;
+            Vec ridgePoint=turn(crust);
+            Vec slope;
+            double trunk=noiseSlope(crust/621.,planet.seed+170*19531,&slope)+.148*f(ridgePoint,242,171);
+            slope=slope-n*dot(n,slope);
+            slope=turn(slope/sqrt(.043+slope.length2()));
+            double spine=std::max(0.,1.044-sqrt(trunk*trunk+.0021)*1.12);
+            double side=std::max(0.,1.-fabs(f(ridgePoint,295,172))*1.08);
+            double uplift=std::clamp(.57+.5*f(p,1320,173)+.205*f(ridgePoint,406,174),.15,1.);
+            double edge=spine*spine;
+            double divide=edge*(.83+.31*side)+side*side*(.31-.18*edge);
+            double bowl=smooth(.16,.805,divide);
+            double base=11.+30.*uplift+191.*divide*uplift;
+            // Extending the same ridge into a smaller fold produces high
+            // horns at intersections, and moraines that run out in the basin.
+            double weight=(.069+.956*bowl)*(.74+.39*uplift);
+            double wavelength=171., amplitude=66.;
+            ridgePoint=turn(p*.52+r*.48);
+            for (int k=0;k<5;++k) {
+                double axis=f(ridgePoint,wavelength,175+k);
+                // A short line filter cuts narrow ribs in the direction of
+                // descent. It is symmetric so opposing faces meet at the crest.
+                if (k>=1 && k<4) {
+                    Vec delta=slope*(wavelength*.68);
+                    double along=f(ridgePoint+delta,wavelength,175+k)+f(ridgePoint-delta,wavelength,175+k);
+                    axis=.67*axis+.277*along;
+                }
+                double fold=std::max(0.,1.025-sqrt(.0014+axis*axis));
                 double crest=fold*fold;
-                range+=amplitude*weight*(crest-.30);
-                weight=std::min(1.,.22*shoulders+.15+weight*(.37+.88*crest));
+                base+=weight*amplitude*(crest-.36);
+                weight=std::min(1.,.034+.24*bowl+weight*(.21+.83*crest));
                 ridgePoint=turn(ridgePoint);
-                wavelength*=.468;
-                amplitude*=.467;
+                slope=turn(slope);
+                wavelength*=.47;
+                amplitude*=.479;
             }
-            mountain=range+drift*.58;
+            // Avalanche chutes incise the exposed rock below the divide.
+            // Keep the trough's centre quiet, and the upper crest irregular.
+            double spur=f(r,43,183)+.26*f(p,16,184);
+            double chute=1.-smooth(.002,.29,std::abs(spur));
+            base+=bowl*(2.37*f(p,25,185)-3.91*chute);
+            // Leave enough clearance below the server's flight ceiling.
+            if (base>288.) base=288.+87.*(base-288.)/(87.+base-288.);
+            mountain=base+drift*(.25+.42*bowl);
         }
         if (grass<1. && alpine<1. && rock>.035) {
             // A weathering front cuts back from the dry river network.

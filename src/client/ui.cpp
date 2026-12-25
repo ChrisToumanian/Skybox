@@ -1247,7 +1247,7 @@ struct Paint : Layout {
         }
 
         if (a.help) {
-            surface({25, 25, 337, 496});
+            surface({25, 25, 337, 516});
             label("Controls", 45, 51, 17, ivory, L"Segoe UI Semibold");
             int row = 0;
             auto hint = [&](std::string key, std::string text) {
@@ -1261,6 +1261,7 @@ struct Paint : Layout {
             hint("1 / 2 - 5", "Place item / build tools");
             hint("Left / right drag", "Orbit / turn");
             hint("Wheel", "Zoom / first person");
+            hint("Middle mouse", "Tap to auto-run, hold to walk");
             hint("Right click", "Remove while building");
             hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");

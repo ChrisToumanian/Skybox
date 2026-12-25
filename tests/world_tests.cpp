@@ -334,17 +334,40 @@ static void checkEnvironment(Planet p) {
           weatherAt(p,weather,here,610).x==0,"rain uses server time");
     std::cout << "Regional sunlight, weather, lightning and thunder delay passed.\n";
 }
+static void checkAlpineDivide() {
+    Planet p;
+    p.seed = 973121;
+    const auto frame = northFrame(unit({.0829,.8294,.5518}));
+    double low = 500., high = -500.;
+    // Cross the same range as the gallery camera. Check a broad relief
+    // range and continuity without prescribing a particular ridge profile.
+    for (int x=-1000; x<=1000; x+=20) {
+        for (int z=-1000; z<=1000; z+=20) {
+            Vec point = frame.y*p.radius + frame.x*x + frame.z*z;
+            double h = sample(p,unit(point)).height;
+            check(h > -500 && h < 440, "alpine terrain outside flight or replication bounds");
+            double adjacent = sample(p,unit(point+frame.x*.001)).height;
+            check(fabs(h-adjacent)<.05, "discontinuous alpine sampler");
+            low = std::min(low,h);
+            high = std::max(high,h);
+        }
+    }
+    check(high-low>140., "lost alpine valley relief");
+    std::cout << "Alpine divide elevations " << low << " to " << high << " m.\n";
+}
 int wmain() {
     try {
         Planet p{};
         checkEnvironment(p);
         checkMovement(p);
         checkSlopes(p);
+        checkAlpineDivide();
         int sea = 0, rivers = 0;
         constexpr int total = 32000;
         for (int i = 0; i < total; ++i) {
             double y = (i + .5) * 2 / total - 1, r = sqrt(1 - y * y), a = i * 2.3999632297;
             auto land=sample(p, {r*cos(a),y,r*sin(a)});
+            check(land.height > -500 && land.height < 440, "world terrain out of bounds");
             sea+=land.height<0;
             if (land.river>.8 && land.height<0) ++rivers;
         }

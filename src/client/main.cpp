@@ -191,10 +191,90 @@ class Game {
     UINT cameraButton = 0;
     int turnX = 0, turnY = 0;
     double orbit = 0;
+    struct KeyboardTurn {
+        int direction = 0;
+        double held = 0;
+        double step(int side) {
+            if (side != direction) held = 0;
+            direction = side;
+            if (!side) return 0.;
+            // A tap makes a fine adjustment. Only a sustained press reaches
+            // full speed. Release stops immediately, reversal starts gently.
+            constexpr double ramp = .22, radians = 3.14159265359 / 180.;
+            double speed = mix(24., 72., smooth(0., ramp, held + .5*tick));
+            held = std::min(ramp, held + tick);
+            return side * speed * radians * tick;
+        }
+    } keyTurn;
+    struct MiddleWalk {
+        bool held = false, latched = false;
+        DWORD pressedAt = 0;
+        bool active() const { return held || latched; }
+    } middleWalk;
+    bool sprintInput() const {
+        return keys[ui.physical(VK_SHIFT)] || (middleWalk.latched && !middleWalk.held);
+    }
+    bool strafing() const { return ui.firstPerson || cameraButton == WM_RBUTTONDOWN; }
+    int forwardInput() const {
+        return int(middleWalk.active() || keys[ui.physical('W')]) - keys[ui.physical('S')];
+    }
+    void finishMiddleWalk(bool tap = false) {
+        const bool release = middleWalk.held && !cameraButton && ui.drag < 0;
+        middleWalk.latched = tap && !middleWalk.latched;
+        middleWalk.held = false;
+        if (release && GetCapture() == win.hwnd) ReleaseCapture();
+    }
     double facing() const { return view.yaw - orbit; }
     static constexpr int followSteps = 4;
     int wheel = 0, zoomSteps = followSteps;
     double zoom = 0, stride = 0, walking = 0;
+    // Resolve the surface under the boots in the local tangent frame.
+    // Distance-based sampling keeps stationary cameras and menus cheap.
+    Vec lastStance{}, supportNormal{};
+    Vec footing(const Body& body) {
+        const Vec up = body.axes.y;
+        if (ui.flying || body.swimming(planet)) return up;
+        if ((body.foot-lastStance).length2() < .0081 && supportNormal.length2() > .5)
+            return supportNormal;
+        lastStance = body.foot;
+        double radius = body.foot.length();
+        double floor = walkRadius(planet,up);
+        // Honor platforms independently of the hillside beneath them.
+        if (fabs(radius-floor) > .09) return supportNormal=up;
+        auto grade = [&](Vec v) {
+            double a = walkRadius(planet,unit(body.foot+v*.237)) - floor;
+            double b = walkRadius(planet,unit(body.foot-v*.237)) - floor;
+            // A drop on just one side is a ledge, not a continuous slope.
+            return (a*b > .001 || fabs(a+b) > .183) ? 0. : std::clamp((a-b)/.474,-.92,.92);
+        };
+        return supportNormal=unit(up-body.axes.x*grade(body.axes.x)-body.axes.z*grade(body.axes.z));
+    }
+    void updateOutfitPose(double dt) {
+        auto& v=view.self;
+        const auto& b=view.body;
+        const bool onLand=!ui.flying && !b.swimming(planet);
+        const bool inAir=onLand && b.velocity.length2()>.001;
+        const double w=1.-exp(-14.*dt);
+        Vec slope=footing(b);
+        if (v.groundNormal.length2()<.5 || (v.foot-b.foot).length2()>4.) v.groundNormal=slope;
+        v.groundNormal=unit(v.groundNormal+(slope-v.groundNormal)*w);
+        v.lift=onLand ? dot(b.velocity,b.axes.y) : 0.;
+        v.air=mix(v.air,inAir ? 1. : 0.,w);
+        v.sprint=mix(v.sprint,walking*double(sprintInput()),w);
+        double side=strafing() ? keys[ui.physical('D')]-keys[ui.physical('A')] : 0.;
+        double forward=forwardInput();
+        double length=std::hypot(side,forward);
+        if(length>0.) {
+            v.strafe=mix(v.strafe,side/length,w);
+            v.advance=mix(v.advance,forward/length,w);
+        }
+        v.foot=b.foot;
+        v.forward=b.axes.forward(facing(),view.pitch);
+        v.stride=stride;
+        v.name=sessionName;
+        v.outfit=ui.outfit;
+        v.movement=walking;
+    }
     void updateCamera(double dt) {
         const double target = zoomSteps ? std::min(24., 2.8*std::pow(1.22,zoomSteps-1)) : 0.;
         const auto& body = view.body;
@@ -205,7 +285,7 @@ class Game {
         if (std::abs(desired-target) < .01) desired = target;
         zoom = cameraRoom(planet,blocks,body.eye(),back,desired);
         view.cameraOffset = zoom >= .85 ? back*zoom : Vec{};
-        view.self = {0,body.foot,body.axes.forward(facing(),view.pitch),stride,sessionName,ui.outfit,walking};
+        updateOutfitPose(dt);
     }
     uint32_t continueId = 0;
     void clearPreview() {
@@ -214,6 +294,8 @@ class Game {
     }
     void releaseControls() {
         std::fill_n(keys, 256, false);
+        keyTurn = {};
+        middleWalk = {};
         win.capture(false);
         wheel = 0;
         jumpPressed = false;
@@ -323,6 +405,7 @@ class Game {
         pendingEnvironment = false;
         nextAdmin = 0;
         orbit = zoom = stride = walking = 0;
+        lastStance = supportNormal = {};
         transition = 0;
         updatingTools = false;
         blocks.clear();
@@ -677,10 +760,13 @@ class Game {
             previousFoot = foot;
             elapsed = 0;
             jumpPressed = false;
+            finishMiddleWalk();
             pending.clear();
             nearby.clear();
             view.visitors.clear();
             orbit = view.yaw = 0;
+            view.self = {};
+            lastStance = supportNormal = {};
             view.pitch = zoomSteps ? -.32 : -.125;
             view.fade = 0;
             view.hit = {};
@@ -940,26 +1026,29 @@ class Game {
             lastLook = now();
         }
         bool swimming = view.body.swimming(planet);
+        const int walkInput = forwardInput();
+        const int sideInput = keys[ui.physical('D')] - keys[ui.physical('A')];
+        const int strafeInput = strafing() ? sideInput : 0;
+        // Using right-click to sidestep is camera control, never a delete click.
+        if (cameraButton == WM_RBUTTONDOWN && strafeInput) turning = true;
         elapsed += dt;
         while (elapsed >= tick) {
             elapsed -= tick;
             previousFoot = view.body.foot;
             Motion m;
-            m.forward = keys[ui.physical('W')] - keys[ui.physical('S')];
-            m.strafe = keys[ui.physical('D')] - keys[ui.physical('A')];
-            m.sprint = keys[ui.physical(VK_SHIFT)];
+            m.forward = walkInput;
+            m.strafe = strafeInput;
+            m.sprint = sprintInput();
             m.flying = ui.flying;
             // Turn on the fixed movement tick so prediction and the server
             // both follow the same arc at any render rate. A held left drag
             // orbits independently, so let the player turn beneath it.
-            if (m.forward > 0 && m.strafe && !ui.firstPerson && !m.flying && !view.body.swimming(planet)) {
-                constexpr double turnRate = 6.28318530718 / 3.;  // 120 degrees per second
-                const double angle = m.strafe * turnRate * tick;
+            const double angle = keyTurn.step(strafing() ? 0 : sideInput);
+            if (angle != 0.) {
                 if (cameraButton == WM_LBUTTONDOWN)
                     orbit = remainder(orbit - angle, 6.28318530718);
                 else
                     view.yaw = remainder(view.yaw + angle, 6.28318530718);
-                m.strafe = 0;
             }
             m.vertical = ui.flying ? keys[ui.physical(VK_SPACE)] - keys[ui.physical(VK_SHIFT)]
                          : view.body.swimming(planet)
@@ -967,7 +1056,8 @@ class Game {
                              : int(jumpPressed);
             jumpPressed = false;
             m.pitch = view.pitch;
-            if (!m.forward && !m.strafe && !m.vertical && !view.body.swimming(planet) && !checkFloor &&
+            // An in-place turn still sends its facing to the server.
+            if (angle == 0. && !m.forward && !m.strafe && !m.vertical && !view.body.swimming(planet) && !checkFloor &&
                 !view.body.jumpBuffer && view.body.velocity.length2() == 0)
                 continue;
             checkFloor = false;
@@ -991,8 +1081,7 @@ class Game {
             net->sendLine("MOVE", m.seq, m.yaw, m.forward, m.strafe, m.sprint, m.vertical, m.pitch);
         }
         bool onFoot = !ui.flying && !swimming && view.body.velocity.length2() < .001;
-        bool moving = keys[ui.physical('W')] != keys[ui.physical('S')] ||
-                      keys[ui.physical('D')] != keys[ui.physical('A')];
+        bool moving = walkInput || strafeInput;
         walking = mix(walking, onFoot && moving ? 1. : 0., 1-std::exp(-15*dt));
         updateCamera(dt);
         if (!ui.flying && !swimming && view.body.swimming(planet))
@@ -1197,6 +1286,7 @@ class Game {
         view.pitch = std::clamp(view.pitch - y * .00195, -1.553, 1.553);
     }
     void setBuilding(bool enabled) {
+        middleWalk = {};
         saveEdit();
         drop();
         clearPreview();
@@ -1213,6 +1303,7 @@ class Game {
         pointer(ui.mx,ui.my);
     }
     void togglePanel(bool player) {
+        middleWalk = {};
         saveEdit();
         drop();
         clearPreview();
@@ -1296,7 +1387,7 @@ class Game {
         ui.edit.handle = -1;
         ui.panning = turning = scrolling = ui.world.sliding = false;
         cameraButton = 0;
-        if (GetCapture() == win.hwnd)
+        if (!middleWalk.held && GetCapture() == win.hwnd)
             ReleaseCapture();
     }
     void setEquipped(int slot, int item) {
@@ -1748,6 +1839,8 @@ class Game {
         }
         if (ui.scene() || ui.page == Page::Map)
             key = ui.logical(key);
+        if (ui.page == Page::Play && (key == 'W' || key == 'S' || key == VK_F1))
+            finishMiddleWalk();
         if (key == VK_F11) {
             win.fullscreen();
             return;
@@ -1961,7 +2054,7 @@ class Game {
         cameraButton = button;
         turnX = turnY = 0;
         clearPreview();
-        if (!testing) SetCapture(win.hwnd);
+        if (!testing && GetCapture() != win.hwnd) SetCapture(win.hwnd);
     }
     LRESULT dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         switch (msg) {
@@ -1984,12 +2077,16 @@ class Game {
             syncCursor();
             break;
         case WM_MOUSEACTIVATE:
-            // Returning to a build with a click must not place or erase an item.
-            if (ui.buildMode() && LOWORD(lp) == HTCLIENT) return MA_ACTIVATEANDEAT;
+            // A click to regain focus must not start walking or edit the world.
+            if (LOWORD(lp) == HTCLIENT && (ui.buildMode() || HIWORD(lp) == WM_MBUTTONDOWN))
+                return MA_ACTIVATEANDEAT;
             break;
         case WM_KEYUP:
-            if (wp < 256)
+            if (wp < 256) {
                 keys[wp] = false;
+                const int key = ui.logical(int(wp));
+                if (key == 'A' || key == 'D') keyTurn = {};
+            }
             break;
         case WM_KEYDOWN:
             if (wp < 256) {
@@ -2018,6 +2115,7 @@ class Game {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             break;
         case WM_CAPTURECHANGED:
+            if (middleWalk.held) middleWalk = {};
             ui.world.sliding = false;
             ui.edit.handle = -1;
             ui.panning = false;
@@ -2114,6 +2212,19 @@ class Game {
             }
             return 0;
         case WM_MBUTTONDOWN:
+            if (ui.page == Page::Play) {
+                const int x=GET_X_LPARAM(lp), y=GET_Y_LPARAM(lp);
+                if (!ui.chatting && !ui.help && !ui.menu() && ui.drag < 0 && !middleWalk.held &&
+                    (testing || GetForegroundWindow() == win.hwnd) &&
+                    (ui.firstPerson || (x>=0 && x<win.w && y>=0 && y<win.h &&
+                                        hitButton(win.w,win.h,x,y,ui) == None))) {
+                    middleWalk.held = true;
+                    middleWalk.pressedAt = DWORD(GetMessageTime());
+                    if (!testing && GetCapture() != win.hwnd) SetCapture(win.hwnd);
+                }
+                return 0;
+            }
+            [[fallthrough]]; // Keep middle drag as an alternate camera control while building.
         case WM_RBUTTONDOWN:
             if (ui.page == Page::Map) ui.targetMap = false;
             if (ui.scene() && !win.captured && !ui.chatting && !cameraButton && ui.drag < 0 &&
@@ -2129,8 +2240,14 @@ class Game {
                     beginTurn(msg);
             }
             return 0;
-        case WM_RBUTTONUP:
         case WM_MBUTTONUP:
+            if (middleWalk.held) {
+                // Message times keep the tap threshold independent of frame stalls.
+                finishMiddleWalk(DWORD(GetMessageTime()) - middleWalk.pressedAt < 220);
+                return 0;
+            }
+            [[fallthrough]];
+        case WM_RBUTTONUP:
             if (cameraButton == UINT(msg == WM_RBUTTONUP ? WM_RBUTTONDOWN : WM_MBUTTONDOWN)) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
                 bool remove = !turning && msg == WM_RBUTTONUP;
@@ -2218,25 +2335,118 @@ class Game {
         const double initialYaw = facing();
         keys[ui.physical('W')] = keys[ui.physical('D')] = true;
         simulate(tick);
+        const double tap = remainder(facing() - initialYaw, 6.28318530718);
         if (pending.empty() || pending.back().strafe || pending.back().forward != 1 ||
-            remainder(pending.back().yaw - initialYaw, 6.28318530718) < .01)
-            throw std::runtime_error("Expected W+D to turn right while walking");
-        keys[ui.physical('D')] = false;
+            tap < .006 || tap > .008 || fabs(pending.back().yaw-facing()) > .00001)
+            throw std::runtime_error("Expected a gentle W+D tap while walking");
+        simulate(2*tick);  // Two more steps at 30 fps.
+        const double arc = remainder(facing()-initialYaw,6.28318530718);
+        if (arc <= 3*tap) throw std::runtime_error("Turn did not ease up to speed");
+        dispatch(WM_KEYUP,ui.physical('D'),0);
+        simulate(tick);
+        if (fabs(remainder(facing()-initialYaw,6.28318530718)-arc) > .00001)
+            throw std::runtime_error("Turn drifted after release");
+        keys[ui.physical('A')] = true;
+        for (int i=0; i<6; ++i) simulate(.5*tick);  // Same three steps at 120 fps.
+        if (pending.back().strafe || fabs(remainder(facing()-initialYaw,6.28318530718)) > .00001)
+            throw std::runtime_error("Unequal left and right turns at different frame rates");
+        KeyboardTurn heldTurn;
+        for (int i=0; i<14; ++i) heldTurn.step(1);
+        if (fabs(heldTurn.step(1)/tick - 6.28318530718/5.) > .00001 ||
+            fabs(heldTurn.step(-1)+tap) > .00001 || heldTurn.step(0) != 0.)
+            throw std::runtime_error("Held turn speed, reversal or release");
+        dispatch(WM_KEYUP,ui.physical('W'),0);
+        dispatch(WM_KEYUP,ui.physical('A'),0);
+        const Vec stationaryFoot = view.body.foot;
+        const double walkBlend = walking, restingStride = stride;
+        const auto beforeTurn = sequence;
         keys[ui.physical('A')] = true;
         simulate(tick);
-        if (pending.back().strafe || fabs(remainder(facing()-initialYaw,6.28318530718)) > .001)
-            throw std::runtime_error("Expected W+A to turn left while walking");
-        keys[ui.physical('W')] = false;
+        if (pending.back().seq != beforeTurn+1 || pending.back().forward || pending.back().strafe ||
+            fabs(remainder(pending.back().yaw-initialYaw,6.28318530718)+tap) > .00001 ||
+            cross(view.body.axes.y, stationaryFoot).length() > .001 ||
+            walking > walkBlend || stride != restingStride)
+            throw std::runtime_error("Turning in place must send facing without walking");
+        dispatch(WM_KEYUP,ui.physical('A'),0);
+        keys[ui.physical('S')] = keys[ui.physical('D')] = true;
         simulate(tick);
-        if (pending.back().strafe != -1 || fabs(remainder(facing()-initialYaw,6.28318530718)) > .001)
-            throw std::runtime_error("Expected A alone to strafe");
+        if (pending.back().forward != -1 || pending.back().strafe ||
+            fabs(remainder(facing()-initialYaw,6.28318530718)) > .00001)
+            throw std::runtime_error("Expected D to turn while walking backwards");
         beginTurn(WM_LBUTTONDOWN);
         dispatch(WM_KILLFOCUS,0,0);
         dispatch(WM_SETFOCUS,0,0);
-        if (ui.page != Page::Play || cameraButton || keys[ui.physical('A')])
+        if (ui.page != Page::Play || cameraButton || keys[ui.physical('D')] || keys[ui.physical('S')])
             throw std::runtime_error("Lost focus while steering");
+        const auto playCenter = MAKELPARAM(win.w/2,win.h/2);
+        const auto lookRight = MAKELPARAM(win.w/2+32,win.h/2);
+        dispatch(WM_RBUTTONDOWN,0,playCenter);
+        keys[ui.physical('A')] = true;
+        simulate(tick);
+        if (pending.back().forward || pending.back().strafe != -1 || view.self.strafe >= 0. ||
+            fabs(remainder(facing()-initialYaw,6.28318530718)) > .00001)
+            throw std::runtime_error("Right mouse + A should sidestep without turning");
+        keys[ui.physical('W')] = true;
+        dispatch(WM_MOUSEMOVE,MK_RBUTTON,lookRight);
+        const double mouseHeading = facing();
+        simulate(tick);
+        if (pending.back().forward != 1 || pending.back().strafe != -1 ||
+            remainder(mouseHeading-initialYaw,6.28318530718) < .1 ||
+            fabs(remainder(pending.back().yaw-mouseHeading,6.28318530718)) > .00001)
+            throw std::runtime_error("Keyboard turn fought right-drag steering");
+        dispatch(WM_MOUSEMOVE,MK_RBUTTON,playCenter);
+        dispatch(WM_RBUTTONUP,0,playCenter);
+        dispatch(WM_KEYUP,ui.physical('W'),0);
+        dispatch(WM_KEYUP,ui.physical('A'),0);
+        if (strafing()) throw std::runtime_error("Right mouse release left sidestepping active");
+
+        auto middleTap = [&](LPARAM at) {
+            dispatch(WM_MBUTTONDOWN,MK_MBUTTON,at);
+            dispatch(WM_MBUTTONUP,0,at);
+        };
+        middleTap(playCenter);
+        simulate(tick);
+        if (!middleWalk.latched || pending.back().forward != 1 || !pending.back().sprint)
+            throw std::runtime_error("Middle tap did not start auto-run");
+        middleTap(playCenter);
+        if (forwardInput() || sprintInput()) throw std::runtime_error("Second middle tap did not stop");
+        middleTap(playCenter);
+        dispatch(WM_MBUTTONDOWN,MK_MBUTTON,playCenter);
+        middleWalk.pressedAt -= 300; // Emulate a long press without waiting.
+        simulate(tick);
+        if (!middleWalk.held || pending.back().forward != 1 || pending.back().sprint)
+            throw std::runtime_error("Middle hold did not switch from auto-run to walking");
+        keys[ui.physical(VK_SHIFT)] = true;
+        simulate(tick);
+        if (!middleWalk.held || pending.back().forward != 1 || !pending.back().sprint)
+            throw std::runtime_error("Middle hold with Shift did not sprint");
+        dispatch(WM_MBUTTONUP,0,playCenter);
+        dispatch(WM_KEYUP,ui.physical(VK_SHIFT),0);
+        if (forwardInput()) throw std::runtime_error("Long middle press latched after release");
+        for (int key : {'W','S'}) {
+            middleTap(playCenter);
+            dispatch(WM_KEYDOWN,ui.physical(key),0);
+            dispatch(WM_KEYUP,ui.physical(key),0);
+            if (forwardInput()) throw std::runtime_error("Movement key did not cancel automatic walking");
+        }
+        middleTap(playCenter);
+        keyDown('E');
+        middleTap(playCenter);
+        if (forwardInput()) throw std::runtime_error("Middle walk active with backpack open");
+        keyDown('E');
+        dispatch(WM_MBUTTONDOWN,MK_MBUTTON,playCenter);
+        dispatch(WM_KILLFOCUS,0,0);
+        dispatch(WM_SETFOCUS,0,0);
+        dispatch(WM_MBUTTONUP,0,playCenter);
+        if (forwardInput()) throw std::runtime_error("Middle walk survived focus loss");
+        report << "PASS: right-drag steering, lateral steps, middle tap, hold and cancellation" << std::endl;
         dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,24*WHEEL_DELTA),0);
-        keys[ui.physical('W')] = keys[ui.physical('D')] = true;
+        keys[ui.physical('D')] = true;
+        simulate(tick);
+        if (pending.back().forward || pending.back().strafe != 1 ||
+            fabs(remainder(facing()-initialYaw,6.28318530718)) > .001)
+            throw std::runtime_error("Expected D alone to sidestep in first person");
+        keys[ui.physical('W')] = true;
         simulate(tick);
         if (!ui.firstPerson || pending.back().strafe != 1 ||
             fabs(remainder(facing()-initialYaw,6.28318530718)) > .001)
@@ -2247,7 +2457,7 @@ class Game {
             throw std::runtime_error("Lost focus in first person");
         dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,-followSteps*WHEEL_DELTA),0);
         waitFor([&] { return pending.empty(); });
-        report << "PASS: third-person turning, strafing and focus changes" << std::endl;
+        report << "PASS: gentle turns at 30/60/120 fps, release, strafing and focus changes" << std::endl;
         net->sendLine("GO", "Meadow");
         waitFor([&]() { return ui.message == "Meadow"; });
         waitFor([&]() { return nearby.size() == 2; });
@@ -2369,6 +2579,8 @@ class Game {
             dispatch(WM_LBUTTONDOWN, 0, xy);
             dispatch(WM_LBUTTONUP, 0, xy);
         };
+        middleTap(locate(ClothingTab));
+        if (forwardInput()) throw std::runtime_error("Backpack click started automatic walking");
         mouseDrag(Hand, Hand + 1);
         if (ui.hands[0] != -1 || ui.hands[1] != 1)
             throw std::runtime_error("Hand swap");
@@ -3355,6 +3567,9 @@ class Game {
             timings << " average frame ms " << (now()-start)*1000/48 << '\n';
             view.seconds = 0;
         };
+        vista("divide",{.0829,.8294,.5518},.2,-.12,12.2);
+        vista("arete",{7685.76682909,31421.11998969,31426.43987404},5.2264,-.12,12.6);
+        vista("cirque",{7790.07523463,31400.9074965,31404.79165419},3.9698,-.12,11.2);
         vista("glacial", {-.2147315502311,-.9419525128906,.2581004161068},1.36,-.09,7.65);
         vista("icefall", {-.2147315502311,-.9419525128906,.2581004161068},2.1,.025,16.);
         vista("icefields", {-.2147315502311,-.9419525128906,.2581004161068},2.49,-.094,10.2);
@@ -3381,6 +3596,34 @@ class Game {
         updateCamera(1);
         view.self.forward = view.body.axes.forward(view.yaw+2.81,-.025);
         capture("explorer");
+        auto expedition=[&](const char* name,double angle,double move,double speed=0.) {
+            zoomSteps=2;
+            view.pitch=-.26;
+            view.yaw=3.14;
+            updateCamera(1);
+            view.self.forward=view.body.axes.forward(view.yaw+angle,-.016);
+            view.self.movement=move;
+            view.self.stride=.98;
+            view.self.sprint=speed;
+            capture(name);
+        };
+        expedition("field-front",2.82,0.);
+        expedition("field-back",-.36,0.);
+        expedition("field-side",-1.44,0.);
+        expedition("trail",1.4,1.);
+        expedition("run",.56,1.,1.);
+        expedition("run-front",2.42,1.,1.);
+        ui.outfit=0;
+        capture("base-layers");
+        ui.outfit=63;
+        zoomSteps=1;
+        updateCamera(1);
+        view.cameraOffset=view.body.axes.forward(view.yaw,-.09)*(-1.19);
+        view.pitch=-.21;
+        view.self.forward=view.body.axes.forward(view.yaw+2.81,-.024);
+        capture("head");
+        ui.outfit &= ~1;
+        capture("hair");
     }
 
 public:

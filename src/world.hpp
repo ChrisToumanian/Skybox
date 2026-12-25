@@ -153,6 +153,9 @@ struct Visitor {
     std::string name;
     int outfit = 63;
     double movement = 1;
+    // Client-side pose hints. They do not affect collisions or the network pose.
+    Vec groundNormal{};
+    double sprint=0, air=0, lift=0, strafe=0, advance=1;
 };
 enum class Region { Coast, Desert, Meadow, Forest, Island, Alpine };
 inline constexpr const char* locations[] = {"Cove", "Badlands", "Meadow", "Pines", "Islands", "Summit"};

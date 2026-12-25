@@ -6,7 +6,8 @@ in vec3 erosion;
 flat in vec4 coating;
 out vec4 color;
 uniform vec3 climate,weather,tileColor;
-uniform float phase,radius;
+uniform float phase,radius,alpineAir,eyeHeight;
+float snowCover=0.;
 uniform int lampCount,flashlight,thirdPerson;
 uniform vec3 cameraOffset,localFoot;
 uniform vec3 front,rightDir,upDir;
@@ -78,7 +79,8 @@ vec3 sandstone(inout vec3 n,float dist){
     vec2 st=pos.xz+pos.y*vec2(.29,.51);
     float rough=layer(st*.24),wav=layer(st*.049);
     float stone=smoothstep(.04,.434,1.-n.y+mat.z*.32+(rough-.55)*.22);
-    float steep=1.-clamp(n.y,0.,1.);
+    vec3 bedNormal=normalize(norm);
+    float steep=1.-clamp(.21*n.y+.79*bedNormal.y,0.,1.);
     float cold=radius>0. ? 1.-smoothstep(.302,.414,uv.y) : 0.;
     float cliff=smoothstep(.033,.32,steep+mat.z*.12);
     // Intersect two fields of nearly vertical joints. Displace the strata
@@ -166,22 +168,32 @@ vec3 sandstone(inout vec3 n,float dist){
         meadow=mix(meadow,floorTint,smoothstep(.62,.95,uv.z));
         meadow*=(.797+.39*litter+.079*(texture(groundMap,st*.91).b-.5));
         albedo=mix(albedo,meadow*(.82+.35*rough),green);
-        // Wind-scoured dark ribs break through the snow. Snow lies on
-        // benches and in sheltered gullies and thins on steep walls.
-        float elevation=uv.x+13.*(wav-.5)+8.*(rough-.5);
-        float sheltered=.19*erosion.x-.08*erosion.y-.52*crag;
-        float retention=n.y+.14*(rough-.5)+sheltered;
-        float meltLine=32.+uv.y*188.;
-        float snow=smoothstep(meltLine,meltLine+32.,elevation)*
-            smoothstep(.618,.816,retention+.00161*(elevation-67.));
-        snow=max(snow,.96*smoothstep(159.,223.,elevation)*smoothstep(.16,.55,retention));
-        vec3 slate=mix(vec3(.302,.325,.384),vec3(.532,.501,.475),wav);
-        slate=mix(slate,vec3(.248,.257,.299),.55*cliff);
-        slate*=.86+.29*rough+(.28+.72*cliff)*crag-.17*groove;
-        vec3 powder=mix(vec3(.598,.712,.82),vec3(.942,.933,.912),smoothstep(.33,.93,n.y));
-        powder*=(.96+.076*rough+.12*crag)*(1.-.146*climate.y);
+        // Snow settles on benches and in lee gullies. Cut back to bedrock
+        // along the exposed ribs. Use the shape of the ground before the
+        // detail normal is applied, so the mask remains stable at a distance.
+        float height=uv.x+9.*(wav-.5)+4.*(rough-.5);
+        // Parallel cleavage in the rock leaves narrow snow ribbons down
+        // couloirs. Vary their strike and break them at cross fractures.
+        vec2 dip=pos.xz+vec2(.17,-.09)*uv.x+vec2(wav,rough)*vec2(2.9,.76);
+        float riblets=noise(.68*dip+2.4*flutes)-.5;
+        float blade=smoothstep(.37,.56,plates+.52*flute+.27*riblets)-.5;
+        float reliefIce=cliff*(.46*blade+.71*riblets+.78*flute);
+        float shelter=.13*erosion.x+.073*erosion.y-.61*crag-.25*reliefIce;
+        float retention=(1.-steep)*.72+.28*n.y+shelter+.074*(rough-.5);
+        float meltLine=42.+uv.y*169.;
+        float high=smoothstep(meltLine,meltLine+72.,height);
+        float snow=smoothstep(meltLine-13.,meltLine+28.,height)
+                    *smoothstep(.75-.132*high,.85-.134*high,retention);
+        snow=max(snow,smoothstep(277.,353.,height)*smoothstep(.483,.712,retention));
+        snowCover=snow*cold;
+        float striae=smoothstep(.26,.68,facets.b+.18*(grain.b-.51));
+        vec3 slate=mix(vec3(.296,.304,.33),vec3(.472,.454,.437),wav);
+        slate=mix(slate,mix(vec3(.17,.182,.199),vec3(.407,.391,.377),striae),.82*cliff);
+        slate*=.89+.21*rough+(.25+.65*cliff)*crag-.22*groove+.51*reliefIce;
+        vec3 powder=mix(vec3(.686,.747,.819),vec3(.883,.886,.879),smoothstep(.27,.86,1.-steep));
+        powder*=.989+.021*rough+.05*crag*cliff;
         albedo=mix(albedo,mix(slate,powder,snow),cold);
-        n=normalize(mix(n,vec3(0.,1.,0.),.21*cold*snow));
+        n=normalize(mix(n,bedNormal,.955*snowCover));
         vec3 beach=mix(vec3(.705,.55,.381),vec3(.996,.86,.646),.23+.52*wav+.28*rough);
         beach*=.74+.26*smoothstep(.13,.86,uv.x);
         albedo=mix(beach,albedo,smoothstep(.72,4.6,uv.x+rough*.69));
@@ -202,6 +214,7 @@ vec3 sandstone(inout vec3 n,float dist){
         strength*=mix(.79,1.,smoothstep(.2,2.9,uv.x));
         strength*=1.08+.13*cold;
     }
+    strength*=(1.-.91*snowCover)*(1.-cold*.78*cliff);
     vec3 bump=vec3(grad.x,dot(grad,vec2(.29,.51)),grad.y);
     n=normalize(n+(bump-n*dot(bump,n))*(strength*.64));
     // A few small wind-scoured patches in dry sand. Let the crests
@@ -233,9 +246,9 @@ vec3 sandstone(inout vec3 n,float dist){
     float veinLight=1.+cliff*(.32*crag-.11*groove)+jointMask*(highlight-.28*fineCracks-.42*cleft);
     veinLight+=cliff*.051*(noise(st*1.32)-.5);
     float carved=1.-.28*erosion.x*(.36+.64*cliff)-.263*erosion.z;
-    albedo*=veinLight*carved*(1.+.16*erosion.y);
+    albedo*=mix(veinLight*carved*(1.+.16*erosion.y),1.,snowCover*.87);
     albedo+=strength*(.19*mineral+.084*grit);
-    return albedo*(.876+.168*rough+.087*noise(st*.96));
+    return albedo*mix(.876+.168*rough+.087*noise(st*.96),.997+.014*(rough-.5),snowCover);
 }
 vec3 concrete(float dist){
     vec2 st=uv.xy*mat.z*.5;
@@ -343,6 +356,11 @@ void shadeScene(){
         vec3 rock=mix(vec3(.467,.259,.198),vec3(.9,.665,.495),mat.z);
         vec3 slate=mix(vec3(.29,.327,.349),vec3(.606,.563,.485),mat.z);
         albedo=mix(rock,slate,smoothstep(.29,.55,mat.y));
+        if(uv.x>0.) {
+            float retention=smoothstep(.19,.62,n.y+.17*(noise(pos.xz*4.)-.5));
+            snowCover=uv.x*retention;
+            albedo=mix(albedo,vec3(.812,.822,.848),snowCover);
+        }
         vec2 st=pos.xz+pos.y*vec2(.51,.84);
         float grit=layer(st*3.3);
         float bed=noise(vec2((pos.y+dot(pos.xz,vec2(.21,.13)))*9.+.81*grit,mat.z*31.));
@@ -483,7 +501,7 @@ void shadeScene(){
 
     if(coating.a>0.&&!(mat.x>2.5&&mat.x<3.5&&mat.y>3.5&&mat.y<5.5))albedo=mix(albedo,coating.rgb*(.44+.83*dot(albedo,vec3(.28,.56,.16))),.91);
     float nl=dot(n,sun);
-    float light=visibility(n);
+    float light=visibility(mat.x<.5 ? face : n);
     if(thirdPerson!=0 && sun.y>.01){
         vec3 q=pos-localFoot-vec3(0.,.94,0.);
         vec3 p=vec3(dot(q,lightX),dot(q,lightY),-dot(q,sun));
@@ -511,12 +529,44 @@ void shadeScene(){
         float bounce=.56+.44*dot(n,normalize(vec3(-.65,.66,.38)));
         rgb+=climate.x*skylight*albedo*(vec3(.127,.215,.287)*bounce+vec3(.12,.12,.134)*rim)*(1.-.84*climate.y);
     }
-    // Soft reflected skylight and a sunlit fabric rim on the traveler.
-    if (mat.x>=5. && mat.x<6.) {
+    if(snowCover>0.) {
+        // Blue skylight on the shaded side and warmer diffuse sun on snow.
+        float direct=(.28*smoothstep(-.06,.34,nl)+.72*max(nl,0.))*light;
+        vec3 fill=mix(vec3(.186,.247,.344),vec3(.382,.473,.597),shade);
+        vec3 warm=mix(vec3(.837,.574,.381),vec3(.64,.535,.42),climate.y);
+        float dust=(noise(uv.x*vec2(9.,-3.)+pos.xz*127.)-.5)*(1.-smoothstep(1.6,6.,d));
+        vec3 snowLight=albedo*(fill+warm*direct)+.026*dust;
+        snowLight=mix(albedo*vec3(.165,.228,.338),snowLight,climate.x);
+        rgb=mix(rgb,snowLight,snowCover*.92);
+    }
+    // Material coordinates move with the cut of the garment. Filter
+    // small details by distance to keep distant players steady in motion.
+    if(mat.x>=5.&&mat.x<6.) {
         float nap=pow(1.-clamp(dot(n,-ray),0.,1.),2.7);
-        float edge=nap*smoothstep(-.44,.48,nl)*light;
-        rgb+=climate.x*(.147*albedo*(1.-.52*light)+vec3(.22,.154,.083)*edge
-            +vec3(.033,.047,.066)*nap*shade);
+        float edge=nap*smoothstep(-.42,.55,nl)*light;
+        float sunlit=light*max(0.,nl);
+        float glint=max(0.,dot(n,normalize(sun-ray)));
+        vec3 tint=vec3(1.,.859,.661);
+        vec3 finish=.14*albedo*(1.-.66*light)+vec3(.032,.045,.062)*nap*shade;
+        float detail=1.-smoothstep(2.,9.,d);
+        vec2 p=uv.xy;
+        if (uv.z>4.5) {
+            float fibers=noise(p*vec2(373.,14.))-.5;
+            rgb*=1.+.26*detail*fibers;
+            finish+=tint*(.155+.18*detail*fibers)*pow(glint,28.)*light+.23*tint*edge;
+        } else if (uv.z>3.5) {
+            finish+=vec3(.138,.077,.049)*albedo*(1.-sunlit)+.065*tint*pow(glint,23.)*light;
+        } else if (uv.z>.5) {
+            float wear=layer(p*vec2(58.,39.))-.5;
+            float fiber=noise(p*183.)-.5;
+            float leather=step(2.5,uv.z);
+            float pants=step(1.5,uv.z)*(1.-leather);
+            rgb*=1.+(.106*wear+.113*fiber)*detail;
+            finish+=tint*edge*(.21-.073*leather);
+            finish+=tint*(.081+.045*leather-.036*pants)*pow(glint,mix(14.,32.,leather))*light;
+            finish+=vec3(.034,.026,.016)*nap*(.36+.64*sunlit);
+        }
+        rgb+=climate.x*finish;
     }
     if(vegetation&&!wood){
         // Thin leaves transmit warm light, particularly along a sunlit edge.
@@ -609,7 +659,33 @@ void shadeScene(){
     vec3 air=mix(vec3(.687,.515,.625),vec3(1.,.657,.394),pow(facing,4.));
     air=mix(air,vec3(.77,.856,.94),climate.y);
     air=mix(vec3(.097,.139,.225),air,climate.x);
+    // A valley often sits in much more haze than the adjoining ridges.
+    // Integrate a low mist layer at three points on the view ray. Anchor
+    // its wisps to the landscape, not to screen coordinates.
     float fog=1.-exp(-d*(.000875-.00023*smoothstep(12.,176.,pos.y)));
+    if(alpineAir>.001 && d>60.) {
+        float farHeight=eyeHeight+pos.y-eye.y+.5*dot(v.xz,v.xz)/max(1.,radius);
+        float bank=0.;
+        vec2 drift=phase*vec2(.00157,-.00059);
+        for(int k=0;k<3;k++) {
+            float a=.18+.32*float(k);
+            vec2 p=eye.xz+a*v.xz;
+            float local=mix(eyeHeight,farHeight,a);
+            vec2 f=p*vec2(.00235,.0031)+drift;
+            float wisps=noise(f)*.68+noise(f*2.26+drift)*.32;
+            float band=(local-83.-126.*wisps)/39.;
+            bank+=exp(-band*band)*smoothstep(.29,.66,wisps);
+        }
+        vec3 polar=mix(vec3(.518,.461,.55),vec3(.579,.698,.82),climate.y);
+        polar+=vec3(.204,.184,.137)*pow(facing,3.);
+        polar=mix(vec3(.073,.111,.18),polar,climate.x);
+        float heightHaze=1.-exp(-d*(.000642+.00022*bank));
+        float w=alpineAir*smoothstep(60.,360.,d);
+        fog=mix(fog,heightHaze,w);
+        air=mix(air,polar,w*(1.-smoothstep(2000.,3650.,d)));
+        vec3 mist=mix(polar,vec3(.848,.872,.915),.47*climate.x);
+        rgb=mix(rgb,mist,min(.46,.235*bank)*w*climate.x);
+    }
     rgb=mix(rgb,air,fog);
     rgb+=climate.x*vec3(.24,.142,.067)*pow(facing,10.)*(.05+.95*smoothstep(9.,400.,d));
     rgb+=climate.x*vec3(.21,.136,.073)*pow(facing,115.)*smoothstep(7.,190.,d);
