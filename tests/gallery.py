@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
     subprocess.run([stage / "Skybox.exe", "--gallery", folder], check=True, timeout=90)
     assert (folder / "screen-warm.png").read_bytes() != (folder / "screen-blue.png").read_bytes()
     assert (folder / "studio-blue.png").read_bytes() != (folder / "studio-off.png").read_bytes()
+    print((folder / "landscapes.txt").read_text())
     for screenshot in folder.glob("*.png"):
         screenshot.replace(dest / screenshot.name)
 print(f"PASS: gallery, GIF animation and lighting in {dest}")

@@ -33,6 +33,7 @@ Renderer::Renderer() {
     tags.init("tags.vert", "tags.frag");
     particles.init("particles.vert", "particles.frag");
     shelter.init(512);
+    travelerShadow.init(384);
     for (auto& layer : shadows) {
         layer[0].init(2048);
         layer[1].init(3072);
@@ -49,6 +50,7 @@ Renderer::Renderer() {
     glTexParameteri(GL_TEXTURE_2D, 0x813D, 5);
     detailTexture(cloudMap, 4, 0x8227, textures::clouds());
     detailTexture(groundMap, 5, GL_RGBA, textures::ground());
+    detailTexture(rockMap, 11, GL_RGBA, textures::strata());
     glGenTextures(1, &noiseMap);
     texture(0, noiseMap);
     std::vector<unsigned char> noise(256 * 256);
@@ -66,6 +68,7 @@ Renderer::~Renderer() {
     glDeleteTextures(1, &foliageMap);
     glDeleteTextures(1, &cloudMap);
     glDeleteTextures(1, &groundMap);
+    glDeleteTextures(1, &rockMap);
 }
 void Renderer::resize(int w, int h) {
     width = w;
@@ -302,6 +305,28 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             if (screenMesh.count) screenMesh.draw();
         dirty = false;
     }
+    const bool thirdPerson = v.cameraOffset.length2() > 0;
+    const bool drawPeople = thirdPerson || (planet.avatars && !v.visitors.empty());
+    if (drawPeople) {
+        Mesh avatars;
+        if (thirdPerson) traveler(avatars, chart, v.self);
+        GLsizei localCount = GLsizei(avatars.indices.size());
+        for (auto& peer : v.visitors) traveler(avatars, chart, peer);
+        people.upload(avatars);
+        // The walker changes pose every frame. Only her own triangles are
+        // redrawn here, keeping the two static landscape cascades cached.
+        if (thirdPerson && sun.y > .01) {
+            BindFramebuffer(framebuffer, travelerShadow.fbo);
+            glViewport(0,0,travelerShadow.res,travelerShadow.res);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            depth.use();
+            lighting(depth);
+            depth.set("center",center+Vec{0,.94,0});
+            depth.set("span",1.24);
+            BindVertexArray(people.vao);
+            glDrawElements(GL_TRIANGLES,localCount,GL_UNSIGNED_INT,nullptr);
+        }
+    }
     BindFramebuffer(framebuffer, target);
     int rw = state.aa == 2 ? w * 3 / 2 : w, rh = state.aa == 2 ? h * 3 / 2 : h;
     if (rw != width || rh != height)
@@ -368,9 +393,13 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("flashlight", int(state.flash));
     scene.set("cameraOffset", chart.axes.local(v.cameraOffset));
     scene.set("localFoot", chart.toLocal(v.body.foot));
-    scene.set("thirdPerson", int(v.cameraOffset.length2() > 0));
+    scene.set("thirdPerson", int(thirdPerson));
+    texture(6,travelerShadow.depth);
+    scene.set("travelerMap",6);
     texture(5, groundMap);
     scene.set("groundMap", 5);
+    texture(11,rockMap);
+    scene.set("rockMap",11);
     scene.set("tileColor", planet.tile);
     scene.set("leaves", 3);
     scene.set("nearMap", 1);
@@ -392,14 +421,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         furniture.bind(scene, clock, i);
         screens[i].draw();
     }
-    if ((planet.avatars && !v.visitors.empty()) || v.cameraOffset.length2() > 0) {
-        Mesh avatars;
-        if (v.cameraOffset.length2() > 0) traveler(avatars, chart, v.self);
-        for (auto& peer : v.visitors)
-            traveler(avatars, chart, peer);
-        people.upload(avatars);
-        people.draw();
-    }
+    if (drawPeople) people.draw();
     glEnable(GL_BLEND);
     if (v.fade > .002 && v.hit.valid && b.center.length2()>1.) {
         // Only the local view owns this mesh. Use the real material, paint

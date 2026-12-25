@@ -5,12 +5,11 @@
 #include "environment.hpp"
 namespace skybox {
 
-enum class Page { Welcome, Connecting, Play, Paused, Settings, Build, Map, Edit };
-enum class Dock { Closed, Inventory, Player, Environment };
+enum class Page { Welcome, Connecting, Play, Paused, Settings, Build, Map, Edit, Environment };
 using KeySet = std::array<int, 15>;
 inline constexpr KeySet defaultKeys = {'E', VK_TAB, 'F', VK_SPACE, 'R', 'M', 'V', 'W',
                                        'S', 'A', 'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
-inline constexpr const char* actions[] = {"Inventory", "Building", "Accessory", "Jump / Rise",
+inline constexpr const char* actions[] = {"Backpack", "Play / Build", "Accessory", "Jump / Rise",
                                           "Finish", "Map", "Show players", "Forward",
                                           "Back", "Left", "Right", "Sprint", "Dive", "Player gear", "Fly"};
 inline bool bindable(int code) {
@@ -87,13 +86,16 @@ struct UiState {
     }
 
     Page page = Page::Welcome;
-    Dock dock = Dock::Closed;
+    bool backpackOpen = false, playerOpen = false, toolsOpen = false;
+    static constexpr int actionCount = 10;
+    std::array<int, actionCount> shortcuts{materialCount + 1};
     bool firstPerson = false;
     bool buildMode() const { return page == Page::Build || page == Page::Edit; }
     bool scene() const { return page == Page::Play || buildMode(); }
-    bool menu() const { return scene() && dock != Dock::Closed; }
-    bool catalog() const { return menu() && dock != Dock::Environment; }
-    bool environment() const { return menu() && dock == Dock::Environment; }
+    bool catalog() const { return scene() && backpackOpen; }
+    bool gear() const { return scene() && playerOpen; }
+    bool menu() const { return catalog() || gear(); }
+    bool environment() const { return page == Page::Environment; }
     bool worldInput() const { return environment() && (world.typing || world.confirm); }
     std::string address = "127.0.0.1:25565", message;
     bool editing = false, selectAll = false, hasBlocks = true, tool = false, help = false;
@@ -117,6 +119,7 @@ struct UiState {
     bool canBuild() const { return hasBlocks || (canFurnish && std::any_of(
         assets.begin()+tv, assets.end(), [](const auto& asset) {return asset.ready;})); }
     bool available(int index) const {
+        if (index < 0 || index >= materialCount) return false;
         if (index < tv && !hasBlocks) return false;
         if (index == 4)
             return hasModel;
@@ -160,7 +163,7 @@ enum Button {
     Name,
     Connect,
     OpenSettings,
-    Resume,
+    OpenWorld,
     Disconnect,
     Quit,
     ToggleTags,
@@ -176,7 +179,7 @@ enum Button {
     DockBody,
     Accessory,
     ScrollTrack,
-    CatalogTab, PlayerTab, OpenWorld, AttachedItem,
+    PlayerClose, MenuBody, MenuClose, MenuButton, BackpackButton, UtilityBody, AttachedItem,
     Control = 40,
     Axis = 50,
     Garment = 60,
@@ -192,8 +195,12 @@ enum Button {
     Item = 130,
     Teleport = 210,
     WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
-    TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn
+    TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
+    ActionSlot = 240
 };
+inline bool isAction(int id) {
+    return id >= ActionSlot && id < ActionSlot + UiState::actionCount;
+}
 // Item indices map to stable material IDs plus one. Player slots use the
 // same indices for drag and drop, independently of their screen positions.
 constexpr int flashlightItem = materialCount + 1, firstClothing = flashlightItem + 1,

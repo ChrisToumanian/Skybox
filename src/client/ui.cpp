@@ -84,22 +84,9 @@ struct Layout {
         Y = H * .69f;
     }
     RectF rect(int id, const UiState& a) const {
-        constexpr float left = 18;
-        const float top = std::clamp((H-866)*.5f, 16.f, 90.f);
-        if (a.menu()) {
-            if (id == DockBody)
-                return {left, top, 526, a.dock == Dock::Player ? 866.f : a.environment() ? 495.f : 457.f};
-            if (id == (a.environment() ? WorldBack : ClosePanel))
-                return {left + 481, top + 8, 34, 34};
-            if (id >= CatalogTab && id <= OpenWorld) {
-                int n = a.admin ? 3 : 2;
-                if (id - CatalogTab >= n) return {};
-                float width = 462.f/n;
-                return {left+10+width*(id-CatalogTab),top+7,width-4,36};
-            }
-        }
-        if (a.catalog() && a.dock == Dock::Player) {
-            float x = left+81, y = top+457;
+        if (a.gear()) {
+            float x = 24, y = (H - 409) * .5f;
+            if (id == PlayerClose) return {x+319, y+12, 34, 34};
             if (id == PlayerBody)
                 return {x, y, 364, 409};
             if (id >= Garment && id < Garment + 6)
@@ -107,8 +94,19 @@ struct Layout {
             if (id == Accessory || id == Hand || id == Hand + 1)
                 return {x + 18 + 111 * (id == Accessory ? 2 : id - Hand), y + 316, 105, 74};
         }
-        if (a.buildMode()) {
-            const float toolsCenter = W*.5f + (a.attached ? 24.5f : 0.f);
+        if (a.inWorld) {
+            const float width = a.toolsOpen ? (a.attached ? 223.f : 174.f) : 6.f + 42 * UiState::actionCount;
+            const float left = (W-width-98)*.5f, utility = left + width + 8;
+            if (id == UtilityBody) return {utility,H-56,90,42};
+            if (id == MenuButton || id == BackpackButton)
+                return {utility + (id == MenuButton ? 4 : 46),H-52,40,34};
+            if (!a.toolsOpen) {
+                if (id == BarBody) return {left,H-56,width,42};
+                if (isAction(id)) return {left+4+42*(id-ActionSlot),H-52,40,34};
+            }
+        }
+        if (a.toolsOpen) {
+            const float toolsCenter = W*.5f - 49 + (a.attached ? 24.5f : 0.f);
             if (id == AttachedItem && a.attached)
                 return {toolsCenter-136, H-56, 42, 42};
             if (id == BarBody)
@@ -124,7 +122,8 @@ struct Layout {
             }
         }
         if (a.catalog()) {
-            float x = left, y = top+48;
+            float x = W-550, y = H-550;
+            if (id == ClosePanel) return {x+481, y+10, 34, 34};
             if (id == PanelBody)
                 return {x, y, 526, 409};
             if (id >= BuildingTab && id <= ClothingTab)
@@ -163,7 +162,9 @@ struct Layout {
             return {};
         }
         if (a.environment()) {
-            float x = left+50, y = top+64;
+            float x = W*.5f-213, y = H*.5f-184;
+            if (id == DockBody) return {x-28,y-58,482,484};
+            if (id == WorldBack) return {x+409,y-47,34,34};
             if (a.world.confirm) {
                 if (id == WorldNameInput) return {x,y+95,426,38};
                 if (id == WorldCancel) return {x,y+343,202,40};
@@ -209,6 +210,17 @@ struct Layout {
                 return {};
             }
         }
+        if (a.page == Page::Paused) {
+            const float height = 76.f + 46*(a.admin ? 4 : 3);
+            const float x = (W-276)*.5f, y = (H-height)*.5f;
+            if (id == MenuBody) return {x,y,276,height};
+            if (id == MenuClose) return {x+230,y+12,34,34};
+            if (id >= OpenSettings && id <= Quit && (id != OpenWorld || a.admin)) {
+                int row = id-OpenSettings-(!a.admin && id > OpenWorld);
+                return {x+16,y+68+46*row,244,38};
+            }
+            return {};
+        }
         switch (id) {
         case Name:
             return {W - L - 204, 34, 204, 40};
@@ -217,13 +229,7 @@ struct Layout {
         case Connect:
             return {L + 328, Y, 138, 56};
         case OpenSettings:
-            return a.page == Page::Paused ? RectF(L, H * .45f + 44, 189, 37) : RectF(L, Y + 67, 138, 40);
-        case Resume:
-            return {L, H * .45f, 189, 37};
-        case Disconnect:
-            return {L, H * .45f + 88, 189, 37};
-        case Quit:
-            return {L, H * .45f + 132, 189, 37};
+            return {L, Y + 67, 138, 40};
         default:
             return {};
         }
@@ -393,10 +399,8 @@ struct Paint : Layout {
                                  Color(0, 19, 15, 23));
         base.SetWrapMode(WrapModeTileFlipY);
         g.FillRectangle(&base, 0.f, 0.f, W, H);
-        bool paused = a.page == Page::Paused;
-        auto logo = paused ? brand.compactLogo.get() : brand.title.get();
-        float width = paused ? 130.f : 328.f;
-        float center = paused ? 54.f : Y - 106;
+        auto logo = brand.title.get();
+        float width = 328.f, center = Y - 106;
         if (logo) {
             float height = width * logo->GetHeight() / logo->GetWidth();
             auto saved = g.Save();
@@ -405,8 +409,8 @@ struct Paint : Layout {
             g.DrawImage(logo, RectF(L - 3, center - height * .5f, width, height));
             g.Restore(saved);
         } else
-            label("Skybox", L - 2, center, paused ? 27.f : 60.f, ivory, L"Segoe UI Semibold");
-        label("0.3.1", paused ? L + 142 : W - L - 36, paused ? 54 : H - 43, 13, ivory,
+            label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
+        label("0.3.1", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -416,21 +420,6 @@ struct Paint : Layout {
         circle(left + 17, profile.Y + 20, 4, 0xff59e1d6);
         label(user + (a.naming && !a.selectAll ? "|" : ""), left + 30, profile.Y + 19, 16, ivory,
               L"Consolas");
-        if (a.page == Page::Paused) {
-            label("Paused", L - 2, H * .45f - 46, 37);
-            for (int id : {Resume, OpenSettings, Disconnect, Quit}) {
-                RectF r = rect(id, a);
-                bool light = a.hover == id;
-                keycap(r,light);
-                label(id == Resume         ? "Resume"
-                      : id == OpenSettings ? "Settings"
-                      : id == Disconnect   ? "Disconnect"
-                                           : "Quit",
-                      L + 14, r.Y + 18, 14, ivory, L"Segoe UI Semibold");
-            }
-
-            return;
-        }
         label("SERVER ADDRESS", L + 1, Y - 22, 12, muted, L"Segoe UI Semibold");
         RectF r = rect(Address, a);
         matte(r,0xff171819,0xff242629,a.editing ? 0xff92ddea : 0xff101112,true);
@@ -459,25 +448,16 @@ struct Paint : Layout {
         label("Enter   Connect      /      F11   Fullscreen      /      Esc   Quit", L, H - 43, 13,
               muted);
     }
-    void menuTabs(const UiState& a) {
-        auto bounds = rect(DockBody,a);
-        surface(bounds);
-        line(bounds.X+1,bounds.Y+49,bounds.GetRight()-1,bounds.Y+49,0xff141517,1);
-        line(bounds.X+1,bounds.Y+50,bounds.GetRight()-1,bounds.Y+50,0x18ffffff,1);
-        auto close = rect(a.environment() ? WorldBack : ClosePanel,a);
-        float cx = close.X + 17, cy = close.Y + 17;
-        if (a.hover == ClosePanel || a.hover == WorldBack)
-            circle(cx, cy, 16, 0x30ffffff);
-        line(cx - 5, cy - 5, cx + 5, cy + 5, ivory, 1.5f);
-        line(cx - 5, cy + 5, cx + 5, cy - 5, ivory, 1.5f);
-        int active = a.dock == Dock::Player ? PlayerTab : a.environment() ? OpenWorld : CatalogTab;
-        for (int id : {CatalogTab,PlayerTab,OpenWorld}) {
+    void pause(const UiState& a) {
+        SolidBrush dim(Color(62, 18, 16, 24));
+        g.FillRectangle(&dim,0.f,0.f,W,H);
+        panel(rect(MenuBody,a),a,"Menu",MenuClose);
+        constexpr const char* titles[] = {"Settings","Environment","Disconnect","Quit"};
+        for (int id=OpenSettings; id<=Quit; ++id) {
             auto r = rect(id,a);
             if (!r.Width) continue;
-            bool selected = id == active;
-            if (a.hover == id || selected) keycap(r, a.hover == id, selected);
-            label(id == CatalogTab ? "Inventory" : id == PlayerTab ? "Player" : "Environment",
-                  r.X+r.Width/2,r.Y+18,15,selected ? 0xff80e6d7 : ivory,L"Segoe UI Semibold",true);
+            keycap(r,a.hover==id);
+            label(titles[id-OpenSettings],r.X+r.Width*.5f,r.Y+19,15,ivory,L"Segoe UI Semibold",true);
         }
     }
     void worldPanel(const UiState& a) {
@@ -485,7 +465,8 @@ struct Paint : Layout {
         constexpr DWORD teal = 0xff60e0d1, soft = 0xffb2bac9;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
         auto bounds = rect(DockBody, a);
-        float x = bounds.X+50, y = bounds.Y+64;
+        panel(bounds,a,"Environment",WorldBack);
+        float x = bounds.X+28, y = bounds.Y+58;
         auto button = [&](int id, const std::string& text, bool active = false, DWORD fill = 0) {
             auto r = rect(id, a);
             bool hover = id == a.hover;
@@ -631,9 +612,63 @@ struct Paint : Layout {
         }
         g.Restore(saved);
     }
+    std::string itemName(const UiState& a, int item) {
+        if (item == flashlightItem) return "Flashlight";
+        if (item >= firstClothing) return garments[item-firstClothing];
+        if (!a.available(item-1)) return "Unavailable";
+        return item == 1 ? a.labels[0] : materialName(item-1);
+    }
+    void backpack(float x, float y, DWORD ink) {
+        box({x-4,y-11,8,6},2,0,ink,1.7f);
+        box({x-9,y-8,18,18},5,ink);
+        box({x-7,y+1,14,7},2,0,0xff362f2c,1.4f);
+        line(x-6,y-4,x+6,y-4,0xff362f2c);
+        line(x+3,y-4,x+3,y-2,0xff362f2c);
+    }
+    void tip(float x, float y, const std::string& title) {
+        float width = 28 + 7.f*float(title.size());
+        box({x-width/2,y-34,width,26},6,0xf51a1922,0x72eec99d);
+        label(title,x,y-21,13,ivory,L"Segoe UI Semibold",true);
+    }
+    void utilities(const UiState& a) {
+        box(rect(UtilityBody,a),12,0xf2191923,0x99e6c397);
+        for (int id : {MenuButton, BackpackButton}) {
+            auto r = rect(id,a);
+            bool pack = id==BackpackButton, active = pack && a.catalog(), over = id==a.hover;
+            box(r,5,active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,active ? accent : 0);
+            float x = r.X+20, y = r.Y+17;
+            if (pack) {
+                backpack(x+2,y,ivory);
+                label(keyName(a.physical('E')),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
+            } else {
+                for (int k=0;k<8;k++) {
+                    float u=cosf(k*.78539816f), v=sinf(k*.78539816f);
+                    line(x+7*u,y+7*v,x+9*u,y+9*v,ivory,3.4f);
+                }
+                circle(x,y,8.2f,ivory);
+                circle(x,y,3.6f,0xff292932);
+            }
+            if (over && !a.showPalette()) tip(x,r.Y,pack ? "Backpack" : "Menu   Esc");
+        }
+    }
+    void actionBar(const UiState& a) {
+        box(rect(BarBody,a),12,0xf2191923,0x99e6c397);
+        for (int i=0; i<UiState::actionCount; ++i) {
+            auto r=rect(ActionSlot+i,a);
+            const int item=a.shortcuts[i];
+            bool over=a.hover==ActionSlot+i;
+            bool active=item==flashlightItem ? a.flash : item>=firstClothing && holds(a,item);
+            box(r,5,active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,active ? accent : 0);
+            if (item >= flashlightItem || a.available(item-1)) icon(r.X+22,r.Y+18,item,.60f);
+            else if (item) label("?",r.X+21,r.Y+17,15,muted,L"Segoe UI",true);
+            label(std::to_string(i+1),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
+            if (over && !a.dragging()) {
+                std::string name = item ? itemName(a,item) : "Assign from backpack";
+                tip(r.X+20,r.Y,name+(i==9 ? "   [0]" : ""));
+            }
+        }
+    }
     void bar(const UiState& a) {
-        if (!a.canBuild())
-            return;
         box(rect(BarBody, a), 12, 0xf2191923, 0x99e6c397);
         if (a.attached) {
             auto r = rect(AttachedItem,a);
@@ -692,11 +727,13 @@ struct Paint : Layout {
             g.FillRectangle(&dim, 0.f, 0.f, W, H);
         }
         surface(r);
-        bool inventory = closeButton == ClosePanel && a.catalog();
-        float top = inventory ? 54.f : 58.f;
+        float top = 58;
         line(r.X+1,r.Y+top,r.GetRight()-1,r.Y+top,0xff141517,1);
         line(r.X+1,r.Y+top+1,r.GetRight()-1,r.Y+top+1,0x18ffffff,1);
-        label(heading, r.X + (inventory ? 18 : 24), r.Y + top/2, 19, ivory, L"Segoe UI Semibold");
+        label(heading, r.X + 22, r.Y + top/2, 19, ivory, L"Segoe UI Semibold");
+        closeIcon(a, closeButton);
+    }
+    void closeIcon(const UiState& a, int closeButton) {
         auto close = rect(closeButton, a);
         float cx = close.X + 17, cy = close.Y + 17;
         if (a.hover == closeButton)
@@ -706,14 +743,13 @@ struct Paint : Layout {
     }
     void wear(const UiState& a) {
         auto body = rect(PlayerBody, a);
-        line(body.X-80,body.Y,body.X+443,body.Y,0x26ffffff,1);
-        label("Equipped",body.X-62,body.Y+29,17,ivory,L"Segoe UI Semibold");
+        panel(body,a,"Player",PlayerClose);
         // Same six layers and palette as the traveler in the world.
         float center = body.X + 182;
         auto pose = g.Save();
         g.TranslateTransform(center, body.Y + 80);
         DWORD leather = 0xff764d39, linen = 0xffebd4a7, neutral = 0xff938375;
-        DWORD shirt = (a.outfit & 2) ? linen : neutral, coat = (a.outfit & 4) ? 0xff4b8585 : shirt;
+        DWORD shirt = (a.outfit & 2) ? linen : neutral, coat = (a.outfit & 4) ? 0xffc45135 : shirt;
         DWORD pants = (a.outfit & 16) ? 0xff535366 : neutral;
         SolidBrush shadow(Color(0x890e101a));
         g.FillEllipse(&shadow, -43.f, 200.f, 86.f, 14.f);
@@ -734,10 +770,17 @@ struct Paint : Layout {
         line(0, 58, 0, 123, 0x71fff6da, 2);
         line(-20, 96, 20, 96, leather, 7);
         box({-5, 92, 10, 8}, 2, accent);
+        for (float side : {-1.f,1.f}) {
+            if (a.outfit & 4) line(19*side,55,14*side,81,leather,5);
+            line(13*side,17,16*side,44,0xff442d26,9);
+            line(16*side,36,21*side,47,0xff57352a,6);
+        }
         box({-15, 12, 30, 34}, 12, 0xffa0694e);
         poly({{-15, 22}, {15, 17}, {15, 31}, {7, 42}, {-3, 42}}, 0xffc78963);
         poly({{-21, 43}, {-10, 38}, {11, 40}, {20, 46}, {-2, 65}}, shirt);
         poly({{-20, 44}, {17, 47}, {-7, 54}}, 0x577c3929);
+        for (float side : {-1.f,1.f}) circle(6*side,28,1.4f,0xff332523);
+        line(-3,35,3,35,0xff8b4038,1.6f);
         box({-15, 6, 30, 15}, 6, 0xff624439);
         if (a.outfit & 1) {
             box({-18, 0, 36, 16}, 5, linen);
@@ -791,8 +834,15 @@ struct Paint : Layout {
         constexpr const char* categories[] = {"Building", "Equipment", "Clothing"};
         constexpr DWORD cyan = 0xff92ddea, grey = 0xffc3c8cc;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
-        label(categories[a.category], x+18, y+28, 17, ivory, bold);
-        line(x+1,y+54,bounds.GetRight()-1,y+54,0x20ffffff,1);
+        surface(bounds);
+        box({x+6,y+6,514,397},9,0x0cd4a56e,0x46c5986a);
+        box({x+8,y+8,510,42},7,0xff473c36,0x55dfb987);
+        backpack(x+32,y+28,0xffffd7a3);
+        label("Backpack",x+54,y+28,17,ivory,bold);
+        label(categories[a.category],x+158,y+29,14,0xffdcc6ae,bold);
+        closeIcon(a,ClosePanel);
+        for (float i=x+15;i<x+507;i+=8)
+            line(i,y+54,i+4,y+54,0x91d0ac7c,1);
         line(x+57,y+55,x+57,y+370,0xff151618,1);
         line(x+58,y+55,x+58,y+370,0x12ffffff,1);
         for (int id : {BuildingTab, EquipmentTab, ClothingTab}) {
@@ -812,10 +862,7 @@ struct Paint : Layout {
                      selected ? cyan : over ? 0xff8d9599 : 0xff111214, true);
             float cx = r.X+r.Width/2;
             icon(cx, r.Y+r.Width/2, i, .78f);
-            std::string name = i == 1                ? a.labels[0]
-                               : i == flashlightItem ? "Flashlight"
-                               : i >= firstClothing  ? garments[i-firstClothing]
-                                                     : materialName(i-1);
+            std::string name = itemName(a,i);
             bool equipped = i >= flashlightItem && holds(a,i);
             if (over || (selected && detail.empty())) {
                 detail = name;
@@ -1109,7 +1156,7 @@ struct Paint : Layout {
     void chat(const UiState& a) {
         if (!a.chatting && (!a.chatVisible || a.chat.empty())) return;
         constexpr float width = 440;
-        float base = H-23;
+        float base = W < 1470 ? H-66 : H-23;
         Font body(L"Segoe UI", 15.f, FontStyleRegular, UnitPixel);
         auto row = [&](const std::wstring& text, bool input, DWORD tint) {
             StringFormat fmt(StringFormat::GenericDefault());
@@ -1165,6 +1212,7 @@ struct Paint : Layout {
             };
             for (int i = 0; i < int(a.bindings.size()); ++i)
                 hint(keyName(a.bindings[i]), actions[i]);
+            hint("1 - 0", "Actions");
             hint("1 / 2 - 5", "Place item / build tools");
             hint("Left / right drag", "Orbit / turn");
             hint("Wheel", "Zoom / first person");
@@ -1190,7 +1238,8 @@ void upload(Bitmap& bitmap, int w, int h) {
 } // namespace
 bool overDock(const UiState& a, int w, int h, int x, int y) {
     Layout m(w, h, true);
-    return a.menu() && m.rect(DockBody, a).Contains(x / m.s, y / m.s);
+    return (a.catalog() && m.rect(PanelBody,a).Contains(x/m.s,y/m.s)) ||
+           (a.gear() && m.rect(PlayerBody,a).Contains(x/m.s,y/m.s));
 }
 void scrollList(UiState& a, int w, int h, int y) {
     Layout m(w, h, true);
@@ -1233,12 +1282,9 @@ void Ui::prepareMap(const Planet& p) {
 }
 int hitButton(int w, int h, int x, int y, const UiState& a) {
     const bool dock = overDock(a,w,h,x,y);
-    Layout m(w, h, dock);
+    Layout m(w, h, dock || a.environment());
     auto hit = [&](int id) { return m.rect(id, a).Contains(x / m.s, y / m.s); };
-    if (dock && !a.world.confirm && !a.world.waiting)
-        for (int id : {CatalogTab,PlayerTab,OpenWorld})
-            if (hit(id)) return id;
-    if (dock && a.environment()) {
+    if (a.environment()) {
         for (int id = WorldBack; id <= SetSpawn; ++id)
             if (hit(id)) return id;
         return DockBody;
@@ -1254,7 +1300,8 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                     return KeyButton + i;
         }
     }
-    if (dock && a.dock == Dock::Player) {
+    if (dock && a.gear()) {
+        if (hit(PlayerClose)) return PlayerClose;
         for (int id : {int(Accessory), int(Hand), Hand + 1})
             if (hit(id))
                 return id;
@@ -1279,6 +1326,16 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
             return PanelBody;
         return DockBody;
     }
+    if (a.scene()) {
+        for (int id : {MenuButton,BackpackButton,UtilityBody})
+            if (hit(id)) return id;
+        if (a.page == Page::Play && hit(BarBody)) {
+            for (int i=0; i<UiState::actionCount; ++i)
+                if (hit(ActionSlot+i)) return ActionSlot+i;
+            return BarBody;
+        }
+    }
+    if (a.page == Page::Paused && hit(MenuClose)) return MenuClose;
     if (a.buildMode()) {
         if (hit(AttachedItem)) return AttachedItem;
         if (!a.canBuild())
@@ -1360,7 +1417,9 @@ void Ui::draw(int w, int h, const UiState& a) {
     std::ostringstream key;
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
-    key << '|' << a.naming << a.player << '|' << a.material << '|' << int(a.dock) << a.firstPerson;
+    key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
+        << a.toolsOpen << a.firstPerson;
+    for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld;
     for (auto& l : a.labels)
         key << '|' << l;
@@ -1417,33 +1476,32 @@ void Ui::draw(int w, int h, const UiState& a) {
         Graphics g(&bitmap);
         Paint paint(w, h, g);
         paint.art = brand.get();
-        if (a.buildMode()) {
-            if (a.page == Page::Edit)
-                paint.editor(a);
-            paint.buildBar(a);
-        } else if (a.page == Page::Map)
-            paint.map(a, atlas, detail, mapPlanet);
-        else if (a.page == Page::Settings)
-            paint.settings(a);
-        else if (a.page == Page::Play) {
+        if (a.page == Page::Play) {
             paint.play(a);
-            chatTop=paint.chatTop;
-        } else
-            paint.menu(a, *brand);
-        if (a.menu()) {
+            chatTop = paint.chatTop;
+        } else if (a.page == Page::Edit)
+            paint.editor(a);
+        if (a.inWorld) {
+            if (a.buildMode()) paint.buildBar(a);
+            else if (a.toolsOpen) paint.bar(a);
+            else paint.actionBar(a);
+            paint.utilities(a);
+        }
+        if (a.page == Page::Map) paint.map(a,atlas,detail,mapPlanet);
+        else if (a.page == Page::Settings) paint.settings(a);
+        else if (a.page == Page::Paused) paint.pause(a);
+        else if (a.page == Page::Welcome || a.page == Page::Connecting) paint.menu(a,*brand);
+        if (a.menu() || a.environment()) {
             auto saved = g.Save();
             g.ResetTransform();
             Paint dock(w,h,g,true);
             dock.art = brand.get();
-            dock.menuTabs(a);
-            if (a.catalog()) {
-                dock.inventory(a);
-                if (a.dock == Dock::Player) dock.wear(a);
-            } else
-                dock.worldPanel(a);
+            if (a.catalog()) dock.inventory(a);
+            if (a.gear()) dock.wear(a);
+            if (a.environment()) dock.worldPanel(a);
             g.Restore(saved);
-            paint.dragged(a);
         }
+        paint.dragged(a);
     }
     upload(bitmap, w, h);
 }

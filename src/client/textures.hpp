@@ -6,4 +6,5 @@ namespace skybox::textures {
 constexpr int size = 512;
 std::vector<uint8_t> clouds(); // RG: height and fine erosion
 std::vector<uint8_t> ground(); // RGBA: slope X/Z, pigment, grit
+std::vector<uint8_t> strata(); // RGBA: slope, mineral tint and joints
 } // namespace skybox::textures

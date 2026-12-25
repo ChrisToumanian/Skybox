@@ -9,6 +9,28 @@ static void require(bool condition, const char* problem) {
         throw std::runtime_error(problem);
 }
 
+// Exercise the near/far split off the chart origin and both sides of a
+// change in ring width. A triangle must never reference the hollow part
+// of a coarser ring or an empty vertex after the worker results are joined.
+static void landscapeCheck() {
+    Planet p;
+    p.seed=973121;
+    Vec n=unit({.65404329659,-.33190102731,.6797566287});
+    Chart chart{northFrame(n),surface(p,n)};
+    auto landscape=buildLandscape(p,chart,{17.5,0,-23.125});
+    auto& mesh=landscape.terrain;
+    int runoff=0, debris=0;
+    for (auto index:mesh.indices) {
+        require(index<mesh.vertices.size(),"invalid terrain index");
+        const auto& v=mesh.vertices[index];
+        if (v.material.x>.5f) continue;
+        require(Vec(v.normal).length2()>.92 && Vec(v.pos).length()<12000,"invalid ground vertex");
+        runoff+=bool(v.paint&255);
+        debris+=bool(v.paint&65280);
+    }
+    require(runoff>100 && debris>100,"missing drainage or talus");
+}
+
 static Mesh garden(double distance) {
     Mesh m;
     for (uint32_t i = 1; i <= 24; ++i) {
@@ -39,6 +61,7 @@ int main() {
         }
         for (int n : samples)
             require(n > 500 && n < 120000, "missing foliage cutout");
+        landscapeCheck();
         auto a = garden(4), b = garden(4), farMesh = garden(96);
         require(a.vertices.size() == b.vertices.size() && a.indices == b.indices,
                 "non-repeatable plant geometry");

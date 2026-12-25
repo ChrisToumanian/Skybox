@@ -418,7 +418,7 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         return;
     }
     bool lush = moisture > .64;
-    Vec green = lush ? Vec{.237, .433, .196} : Vec{.428, .574, .201};
+    Vec green = moisture < .28 ? Vec{.799,.626,.354} : lush ? Vec{.237, .433, .196} : Vec{.428, .574, .201};
     green = green * rng.between(.84, 1.18) + Vec{.115, .044, .02} * patch;
     Vec root = base - up * (.14 * h);
     bool oats = rng.roll() > .906;
@@ -472,7 +472,7 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
             m.indices.insert(m.indices.end(), {v + 4, v + 5, v + 6});
         }
     }
-    if (dist < 26 && patch > .08 && hash32(seed + 509u) % 100 < (lush ? 7u : 48u)) {
+    if (moisture >= .28 && dist < 26 && patch > .08 && hash32(seed + 509u) % 100 < (lush ? 7u : 48u)) {
         Vec petal = rng.roll() > .43 ? Vec{.986, .764, .128} : Vec{.988, .972, .858};
         if (patch > .33)
             petal = {.676, .488, .968};

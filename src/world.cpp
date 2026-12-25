@@ -128,6 +128,40 @@ Sample sample(const Planet& planet, Vec n) {
         river = geography(planet.seed).valley(n,q-p,planet.radius,height);
         humidity = std::max(humidity,.65*river);
     }
+    // Keep old coastal worlds, beaches, and valley floors on their original
+    // surface. Use the carved valley floor to protect low riverbanks. These fields drive
+    // the collision surface, streamed mesh, spawn search and map samples.
+    if (planet.continents && height > 22. && inland > 0.) {
+        if (cold > 0. && mountain > 28. && inland > .20) {
+            // A broad glacial trough with interleaving, sharp arêtes. Side
+            // spurs feed into the main divide instead of tracing its contour.
+            double spine = f(r, 102, 81) + .23*f(q, 39, 82);
+            double ridge = 1. - std::min(1., fabs(spine));
+            double spur = f(r, 51, 83) + .24*f(q, 18, 84);
+            double cirque = smooth(.08,.73,ridged);
+            double split = fabs(f(q, 24, 85) + .24*f(p, 11, 86));
+            double relief = 51.*(ridge*ridge-.39) + 28.*(.37-fabs(spur)) +
+                            13.*(.31-split) + 3.2*f(p, 8, 87);
+            mountain += smooth(.20,.83,inland)*smooth(28., 94., mountain) *
+                        (cirque*(relief+23.*ridged*ridge) - 12.*(1.-cirque));
+        }
+        if (grass < 1. && cold < 1. && rock > .10 && mesa > 6.) {
+            // Resistant cap rock survives in broad remnants bounded by
+            // vertical joints. Softer beds retreat as two stepped aprons.
+            double joint = fabs(f(r, 40, 88) + .16*f(q, 13, 89));
+            double incision = 1. - smooth(.01, .23, joint);
+            double edge = mesa + 6.*f(q, 80, 90) + 2.3*f(r, 22, 91) - 3.6*incision;
+            double capField = smooth(24., 33., edge);
+            double tower = smooth(37., 45., edge);
+            double apron = 3.*smooth(9.,13.,edge) + 5.*smooth(16.,19.,edge);
+            double plateau = cap + 10. + 13.*tower + 1.4*f(r, 21, 92) -
+                             (2.5+2.*tower)*incision + .17*std::max(0.,h-cap);
+            double base = mesa + .56*(strata+h-mesa) + apron - 3.1*incision;
+            strata = mix(strata,mix(base,plateau,capField)-h,smooth(.10,.92,rock)*smooth(6.,18.,mesa));
+        }
+        double upland = mix(mix(desert + strata, rolling, grass), mountain, cold);
+        height += smooth(22.,81.,height) * inland * (upland-land);
+    }
     return {height, wash * inland, rock * inland * (1 - grass), heat, humidity, river};
 }
 double walkRadius(const Planet& p, Vec up, double terrain) {

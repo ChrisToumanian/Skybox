@@ -104,14 +104,27 @@ vec3 ocean(vec3 base, vec3 ray, float d){
     vec3 sky=mix(vec3(.96,.677,.566),vec3(.594,.786,.94),climate.y);
     sky=mix(sky,vec3(.263,.424,.649),smoothstep(.0,.86,refl.y));
     sky=mix(vec3(.054,.087,.169),sky,day);
-    vec3 c=mix(sea,sky,fresnel);
+    // Reproject the far bank in the water, using the existing scene and
+    // depth buffers. Reject foreground silhouettes and off-screen samples.
+    vec3 reflected=reflect(ray,radial);
+    vec2 q=vec2(dot(reflected,rightDir)/aspect,dot(reflected,upDir));
+    q=.5+.5*q/(scale*max(.1,dot(reflected,front)));
+    q+=vec2(dot(n,rightDir),dot(n,front))*vec2(.042,.09);
+    float ripple=noise(vec2(dot(p,rightDir.xz)*.071,t*.74+phase*.46))-.5;
+    q.y+=ripple*.078-.008;
+    float inside=smoothstep(0.,.055,min(min(q.x,1.-q.x),min(q.y,1.-q.y)));
+    float farBank=depth(clamp(q,.001,.999));
+    float valid=inside*smoothstep(t*.83,t*1.19,farBank)*(1.-smoothstep(1900.,4000.,farBank));
+    vec3 reflection=textureLod(sceneTex,clamp(q,.001,.999),0.).rgb;
+    sky=mix(sky,reflection,.38*valid);
+    vec3 c=mix(sea,sky,clamp(fresnel+.05*ripple,0.,1.));
     c+=day*vec3(1.,.788,.47)*(1.12*pow(sunlit,760.)+.34*pow(sunlit,78.));
     float crest=noise(p*1.29+phase*.29)*.58+noise(p*4.6-phase*.38)*.42;
     float edge=vertical+.133*sin(phase*1.48+noise(p*.47)*5.)-.165*crest;
     float foam=(1.-smoothstep(.02,.41,edge))*smoothstep(.20,.54,crest);
     foam+=.38*(1.-smoothstep(.005,.093,abs(edge-.42)))*crest;
-    c=mix(c,vec3(.933,.983,.941)*(.23+.77*day),clamp(foam,0.,1.));
-    return mix(c,sky,smoothstep(135.,2100.,t)*.85);
+    c=mix(c,vec3(.933,.983,.941)*(.23+.77*day),clamp(foam,0.,1.)*(.17+.81*(1.-smoothstep(18.,136.,t))));
+    return mix(c,sky,smoothstep(135.,2100.,t)*.68);
 }
 
 void main(){

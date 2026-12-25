@@ -187,7 +187,7 @@ class Game {
     uint32_t sequence = 0;
     std::deque<Motion> pending;
     double pickYaw = 0, pickPitch = 0;
-    bool turning = false, scrolling = false, toolsOpen = false;
+    bool turning = false, scrolling = false;
     UINT cameraButton = 0;
     int turnX = 0, turnY = 0;
     double orbit = 0;
@@ -243,7 +243,7 @@ class Game {
     }
     void play() {
         clearInput();
-        ui.page = toolsOpen ? Page::Build : Page::Play;
+        ui.page = ui.toolsOpen ? Page::Build : Page::Play;
         if (!testing && GetForegroundWindow() != win.hwnd)
             ui.page = Page::Paused;
         syncCursor();
@@ -291,6 +291,12 @@ class Game {
                 return;
         }
         ui.bindings = loaded;
+        if (file >> format && format == "actions") {
+            auto slots = ui.shortcuts;
+            for (auto& item : slots)
+                if (!(file >> item) || item < 0 || item > lastItem) return;
+            ui.shortcuts = slots;
+        }
     }
     bool saveProfile() {
         std::ofstream file(profile);
@@ -302,6 +308,8 @@ class Game {
         file << " keys2";
         for (auto code : ui.bindings)
             file << ' ' << code;
+        file << "\nactions";
+        for (auto item : ui.shortcuts) file << ' ' << item;
         file << '\n';
         file.close();
         return bool(file);
@@ -310,7 +318,7 @@ class Game {
         clearInput();
         net.reset();
         zoomSteps = followSteps;
-        toolsOpen = false;
+        ui.toolsOpen = false;
         pendingEnvironment = false;
         nextAdmin = 0;
         orbit = zoom = stride = walking = 0;
@@ -332,6 +340,7 @@ class Game {
         iconBytes=0;
         for (int i=0;i<materialCount;++i) renderer->ui.loadIcon(i,{});
         auto hands = ui.hands;
+        auto shortcuts = ui.shortcuts;
         bool flashlight = ui.hasFlashlight;
         auto bindings = ui.bindings;
         int outfit = ui.outfit;
@@ -341,6 +350,7 @@ class Game {
         auto address = ui.address;
         ui = {};
         ui.hands = hands;
+        ui.shortcuts = shortcuts;
         ui.hasFlashlight = flashlight;
         ui.outfit = outfit;
         ui.bindings = bindings;
@@ -514,8 +524,8 @@ class Game {
             ui.world = {};
             spawnCommand = false;
             ui.inWorld = ui.flying = ui.targetMap = ui.attached = ui.tool = false;
-            ui.dock = Dock::Closed;
-            toolsOpen = pendingEnvironment = false;
+            ui.playerOpen = ui.backpackOpen = false;
+            ui.toolsOpen = pendingEnvironment = false;
             ui.edit = {};
             ui.scroll = 0;
             orbit = 0;
@@ -623,7 +633,7 @@ class Game {
             ui.admin = allowed;
             if (!ui.canTeleport) ui.targetMap = false;
             if (!allowed) {
-                if (ui.environment()) setDock(Dock::Closed);
+                if (ui.environment()) panel(Page::Paused);
                 pendingEnvironment = spawnCommand = false;
                 ui.world = {};
             }
@@ -1174,7 +1184,7 @@ class Game {
         ui.help = false;
         ui.mode = 0;
         ui.tool = false;
-        toolsOpen = enabled;
+        ui.toolsOpen = enabled;
         ui.page = enabled ? Page::Build : Page::Play;
         if (enabled && !zoomSteps) {
             zoomSteps = followSteps;
@@ -1183,13 +1193,22 @@ class Game {
         syncCursor();
         pointer(ui.mx,ui.my);
     }
-    void setDock(Dock dock) {
+    void togglePanel(bool player) {
+        saveEdit();
         drop();
         clearPreview();
-        ui.world.typing = ui.world.naming = ui.selectAll = ui.help = false;
+        ui.help = false;
+        auto& open = player ? ui.playerOpen : ui.backpackOpen;
+        open = !open;
+        syncCursor();
+        pointer(ui.mx,ui.my);
+    }
+    void openWorld() {
+        if (!ui.admin || ui.page != Page::Paused) return;
+        panel(Page::Environment);
+        ui.world.typing = ui.world.naming = ui.selectAll = false;
         if (!ui.world.waiting) ui.world.confirm = false;
-        ui.dock = dock;
-        if (ui.environment() && !pendingEnvironment && !worldDirty() && !ui.world.waiting) {
+        if (!pendingEnvironment && !worldDirty() && !ui.world.waiting) {
             auto& d = ui.world;
             d = {};
             d.name = ui.worldName;
@@ -1280,7 +1299,12 @@ class Game {
     void releaseItem() {
         const int id = ui.hover, item = ui.drag;
         if (ui.dragging()) {
-            if (ui.dock == Dock::Player && accepts(id, item)) {
+            if (isAction(id)) {
+                auto& target = ui.shortcuts[id-ActionSlot];
+                if (isAction(ui.origin)) std::swap(target,ui.shortcuts[ui.origin-ActionSlot]);
+                else target = item;
+                saveProfile();
+            } else if (ui.gear() && accepts(id, item)) {
                 if (isHand(id) && isHand(ui.origin)) {
                     std::swap(ui.hands[id - Hand], ui.hands[ui.origin - Hand]);
                     saveProfile();
@@ -1288,7 +1312,10 @@ class Game {
                     setEquipped(id, item);
             } else if (ui.origin >= 0 && ui.catalog() &&
                        (id == PanelBody || isItem(id) || (id >= BuildingTab && id <= ClothingTab))) {
-                setEquipped(ui.origin, -1);
+                if (isAction(ui.origin)) {
+                    ui.shortcuts[ui.origin-ActionSlot] = 0;
+                    saveProfile();
+                } else setEquipped(ui.origin, -1);
                 button(item < flashlightItem    ? BuildingTab
                        : item == flashlightItem ? EquipmentTab
                                                 : ClothingTab);
@@ -1297,7 +1324,9 @@ class Game {
             button(Accessory);
         } else if (isGarment(ui.origin)) {
             setEquipped(ui.origin, -1);
-        } else if (ui.catalog() && (isHand(ui.origin) || id == Item + item)) {
+        } else if (isAction(ui.origin) && ui.origin == id) {
+            button(id);
+        } else if (isHand(ui.origin) || (ui.catalog() && id == Item + item)) {
             button(Item + item);
         }
         drop();
@@ -1320,7 +1349,7 @@ class Game {
         return d.changed || d.weatherChanged;
     }
     // Keep the most recent slider position, including changes queued while
-    // the server acknowledges the last update. Closing the dock never drops it.
+    // the server acknowledges the last update. Closing the window never drops it.
     void sendWorldChanges() {
         if (!net || !ui.admin || !ui.inWorld || pendingEnvironment || now() < nextAdmin) return;
         auto& d = ui.world;
@@ -1341,7 +1370,7 @@ class Game {
             if (d.confirm && ui.admin)
                 d.confirm = false;
             else
-                setDock(Dock::Closed);
+                panel(Page::Paused);
             d.typing = d.naming = d.sliding = ui.selectAll = false;
             return;
         }
@@ -1436,10 +1465,25 @@ class Game {
         }
     }
     void button(int id) {
-        if (ui.menu() && (id == CatalogTab || id == PlayerTab || id == OpenWorld)) {
-            if (ui.world.confirm || ui.world.waiting || (id == OpenWorld && !ui.admin)) return;
-            setDock(id == OpenWorld ? Dock::Environment : id == PlayerTab ? Dock::Player : Dock::Inventory);
-            return;
+        if (id == OpenWorld) return openWorld();
+        if (ui.scene() && id == MenuButton) {
+            saveEdit();
+            return panel(Page::Paused);
+        }
+        if (ui.scene() && id == BackpackButton) return togglePanel(false);
+        if (ui.page == Page::Play && isAction(id)) {
+            int item = ui.shortcuts[id-ActionSlot];
+            if (!item) {
+                if (!ui.catalog()) togglePanel(false);
+                return;
+            }
+            if (item == flashlightItem) {
+                if (!ui.hasFlashlight) setEquipped(Accessory,item);
+                ui.flash = !ui.flash;
+                return;
+            }
+            if (item < flashlightItem && !ui.available(item-1)) return;
+            id = Item + item;
         }
         if (ui.environment()) {
             if (id >= WorldBack) {
@@ -1449,7 +1493,8 @@ class Game {
             if (ui.world.confirm) return;
             ui.world.typing = ui.selectAll = false;
         }
-        if (ui.catalog() && ui.dock == Dock::Player) {
+        if (ui.gear()) {
+            if (id == PlayerClose) return togglePanel(true);
             if (isGarment(id)) {
                 int item = firstClothing + id - Garment;
                 setEquipped(id, holds(ui, item) ? -1 : item);
@@ -1461,11 +1506,11 @@ class Game {
                 return;
             }
         }
-        if (ui.buildMode() || ui.catalog()) {
+        if (ui.buildMode() || ui.menu() || isItem(id)) {
             if (id == AttachedItem && ui.attached)
                 id = Item + ui.material + 1;
             if (id == ClosePanel) {
-                setDock(Dock::Closed);
+                togglePanel(false);
             } else if (id == ScrollTrack) {
                 scrolling = true;
                 scrollList(ui, win.w, win.h, ui.my);
@@ -1582,7 +1627,7 @@ class Game {
         ui.selectAll = ui.editing || ui.naming;
         if (id == Connect)
             connect();
-        if (id == Resume)
+        if (id == MenuClose)
             play();
         if (id == Disconnect)
             menu();
@@ -1653,14 +1698,15 @@ class Game {
             chatKey(key);
             return;
         }
-        if (ui.environment() && (ui.worldInput() || key == VK_LEFT || key == VK_RIGHT)) {
+        if (ui.environment() && key != VK_F11) {
             worldKey(key);
             return;
         }
         if (ui.page == Page::Play && key == VK_RETURN) {
             clearInput();
             ui.chatting = true;
-            setDock(Dock::Closed);
+            ui.playerOpen = ui.backpackOpen = false;
+            syncCursor();
             return;
         }
         if (ui.page == Page::Settings && ui.keyPage) {
@@ -1692,9 +1738,7 @@ class Game {
             return;
         }
         if (ui.scene() && (key == 'P' || key == 'E')) {
-            saveEdit();
-            bool close = key == 'P' ? ui.dock == Dock::Player : ui.menu();
-            setDock(close ? Dock::Closed : key == 'P' ? Dock::Player : Dock::Inventory);
+            togglePanel(key == 'P');
             return;
         }
         if (ui.scene() && key == VK_TAB) {
@@ -1711,8 +1755,12 @@ class Game {
             return;
         }
         if (ui.menu() && key == VK_ESCAPE) {
-            saveEdit();
-            setDock(Dock::Closed);
+            togglePanel(ui.gear());
+            return;
+        }
+        if (ui.page == Page::Play && key >= '0' && key <= '9') {
+            int index = key == '0' ? 9 : key-'1';
+            if (ui.shortcuts[index]) button(ActionSlot+index);
             return;
         }
         if (key == VK_SPACE && (ui.page == Page::Play || ui.page == Page::Build)) {
@@ -1734,7 +1782,7 @@ class Game {
                 else if (key == 'R')
                     cycleColor();
             } else if (key == VK_ESCAPE)
-                setBuilding(false);
+                panel(Page::Paused);
             else if (key == 'R') {
                 if (ui.showPalette())
                     cycleColor();
@@ -1810,8 +1858,7 @@ class Game {
         }
         switch (key) {
         case VK_ESCAPE:
-            clearInput();
-            ui.page = Page::Paused;
+            panel(Page::Paused);
             break;
         case VK_F1:
             ui.help = !ui.help;
@@ -1979,7 +2026,8 @@ class Game {
                 wheel %= WHEEL_DELTA;
                 if (!n) return 0;
                 if (overDock(ui, win.w, win.h, ui.mx, ui.my)) {
-                    if (ui.catalog()) {
+                    if (ui.catalog() && !isHand(ui.hover) && !isGarment(ui.hover) && ui.hover != Accessory &&
+                        ui.hover != PlayerBody && ui.hover != PlayerClose) {
                         ui.scroll = std::clamp(ui.scroll - n, 0, ui.overflow());
                         pointer(ui.mx, ui.my);
                     }
@@ -2001,6 +2049,8 @@ class Game {
                 int item = -1;
                 if (isItem(id))
                     item = id - Item;
+                else if (isAction(id))
+                    item = ui.shortcuts[id-ActionSlot];
                 else if (isHand(id))
                     item = ui.hands[id - Hand];
                 else if (id == Accessory && ui.hasFlashlight)
@@ -2034,7 +2084,7 @@ class Game {
             if (ui.drag > 0) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
                 releaseItem();
-            } else if (!cameraButton && (ui.scene() || ui.page == Page::Map)) {
+            } else if (!cameraButton && (ui.scene() || ui.page == Page::Map || ui.environment())) {
                 drop();
             }
             return 0;
@@ -2044,7 +2094,10 @@ class Game {
             if (ui.scene() && !win.captured && !ui.chatting && !cameraButton && ui.drag < 0 &&
                 ui.edit.handle < 0 && !ui.world.sliding && !scrolling) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-                if (msg == WM_RBUTTONDOWN && (isHand(ui.hover) || isGarment(ui.hover) || ui.hover == Accessory))
+                if (msg == WM_RBUTTONDOWN && isAction(ui.hover)) {
+                    ui.shortcuts[ui.hover-ActionSlot] = 0;
+                    saveProfile();
+                } else if (msg == WM_RBUTTONDOWN && (isHand(ui.hover) || isGarment(ui.hover) || ui.hover == Accessory))
                     setEquipped(ui.hover, -1);
                 else if (!ui.firstPerson && !ui.worldInput() &&
                          (ui.hover == None || (ui.hover >= Axis && ui.hover < Axis + 5)))
@@ -2140,11 +2193,12 @@ class Game {
         net->sendLine("GO", "Meadow");
         waitFor([&]() { return ui.message == "Meadow"; });
         waitFor([&]() { return nearby.size() == 2; });
-        keyDown('E');
+        keyDown(VK_ESCAPE);
         button(OpenWorld);
         button(TimePreset + 1);
         waitFor([&] { return !worldDirty() && !pendingEnvironment; });
-        keyDown('E');
+        keyDown(VK_ESCAPE);
+        keyDown(VK_ESCAPE);
         simulate(.02);
         view.yaw = 3.62;
         view.pitch = -.20;
@@ -2168,7 +2222,12 @@ class Game {
         if (view.cameraOffset.length2() || zoom) throw std::runtime_error("First person return");
         report << "PASS: follow camera, orbit direction, zoom limit and first-person return" << std::endl;
         keyDown(VK_ESCAPE);
-        capture("paused");
+        bool wasAdmin=ui.admin;
+        ui.admin=false;
+        capture("guest-menu");
+        button(OpenWorld);
+        if (ui.page!=Page::Paused || ui.toolsOpen) throw std::runtime_error("Guest menu changed mode");
+        ui.admin=wasAdmin;
         button(OpenSettings);
         button(AntiAlias);
         button(KeyPanel);
@@ -2191,7 +2250,7 @@ class Game {
         if (ui.page != Page::Play || ui.menu())
             throw std::runtime_error("Old binding still active");
         keyDown('G');
-        if (ui.dock != Dock::Player)
+        if (!ui.gear())
             throw std::runtime_error("Remapped player panel");
         keyDown('G');
         keyDown(VK_ESCAPE);
@@ -2201,7 +2260,7 @@ class Game {
         button(ApplySettings);
         keyDown(VK_ESCAPE);
         if (ui.buildMode())
-            throw std::runtime_error("Bar defaults to hidden");
+            throw std::runtime_error("Default mode should be Play");
         keyDown('E');
         capture("inventory");
         if (!ui.admin || !ui.canWood || !ui.canFurnish)
@@ -2216,7 +2275,7 @@ class Game {
         if (!ui.flash)
             throw std::runtime_error("Flashlight");
         button(Accessory);
-        button(CatalogTab);
+        keyDown('P');
         button(EquipmentTab);
         capture("equipment");
         button(BuildingTab);
@@ -2301,10 +2360,10 @@ class Game {
         ui.scroll = ui.overflow();
         capture("furniture");
         ui.scroll = 0;
-        mouseClick(CatalogTab);
+        keyDown('P');
         mouseClick(Item + 3);
         if (!ui.catalog() || !ui.buildMode() || ui.firstPerson || canPoint())
-            throw std::runtime_error("Dock did not stay open on selection");
+            throw std::runtime_error("Backpack closed on selection");
         keyDown('R');
         capture("wood");
         if (ui.wood != 1)
@@ -2325,16 +2384,43 @@ class Game {
         keyDown('E');
         if (ui.menu() || !ui.buildMode()) throw std::runtime_error("E hid build controls");
         keyDown('E');
-        mouseClick(CatalogTab);
+        mouseClick(BuildingTab);
         if (!ui.catalog() || canPoint()) throw std::runtime_error("Inventory input leaked");
         mouseClick(Item + 1);
         capture("workshop");
-        mouseClick(PlayerTab);
-        if (ui.dock != Dock::Player || !ui.buildMode())
-            throw std::runtime_error("Player tab hid build tools");
+        keyDown('P');
+        if (!ui.gear() || !ui.buildMode())
+            throw std::runtime_error("Player window hid build tools");
         capture("player");
         keyDown('P');
+        mouseClick(ClosePanel);
+        keyDown(VK_ESCAPE);
+        if (!ui.toolsOpen || ui.page != Page::Paused) throw std::runtime_error("Build lost during pause");
+        capture("paused");
+        mouseClick(MenuClose);
+        if (!ui.buildMode()) throw std::runtime_error("Build lost after menu");
         keyDown(VK_TAB);
+        mouseClick(BackpackButton);
+        mouseDrag(Item+1,ActionSlot+3);
+        mouseDrag(ActionSlot+3,ActionSlot+9);
+        mouseClick(ClosePanel);
+        ui.shortcuts[9]=0;
+        loadProfile();
+        if (ui.shortcuts[9]!=1 || ui.shortcuts[3]) throw std::runtime_error("Shortcut layout");
+        keyDown('1');
+        if (!ui.flash) throw std::runtime_error("Flashlight action key");
+        mouseClick(ActionSlot);
+        if (ui.flash) throw std::runtime_error("Flashlight action click");
+        capture("actions");
+        keyDown('0');
+        if (!ui.tool || !ui.buildMode() || ui.material!=0) throw std::runtime_error("Tenth action");
+        keyDown(VK_TAB);
+        dispatch(WM_RBUTTONDOWN,0,locate(ActionSlot+9));
+        if (ui.shortcuts[9]) throw std::runtime_error("Clear action");
+        mouseClick(MenuButton);
+        if (ui.page != Page::Paused || ui.toolsOpen) throw std::runtime_error("Settings gear");
+        keyDown(VK_ESCAPE);
+        report << "PASS: persistent bars, backpack, Player, shortcuts, gear and Escape" << std::endl;
         loadProfile();
         if (ui.aa != 2 || ui.hands[0] != 1 || ui.buildMode() || ui.tool)
             throw std::runtime_error("Profile or exit failed");
@@ -2535,12 +2621,13 @@ class Game {
         if (!ui.buildMode() || !ui.catalog() || ui.edit.source.id || renderer->editing.id)
             throw std::runtime_error("Edit lingered");
         keyDown(VK_TAB);
+        keyDown('E');
         keyDown('P');
         dispatch(WM_LBUTTONDOWN, 0, click);
         dispatch(WM_LBUTTONUP, 0, click);
         dispatch(WM_RBUTTONDOWN, 0, click);
         dispatch(WM_RBUTTONUP, 0, click);
-        if (ui.dock != Dock::Player || renderer->editing.id)
+        if (!ui.gear() || renderer->editing.id)
             throw std::runtime_error("Player window selected a block");
         keyDown('P');
         keyDown(VK_TAB);
@@ -2862,7 +2949,7 @@ class Game {
         centerMap();
         if (fabs(remainder(ui.playerX-tx, 1.)) > 1e-6 || fabs(ui.playerY-ty) > 1e-6)
             throw std::runtime_error("Map projection missed clicked point");
-        keyDown('E');
+        keyDown(VK_ESCAPE);
         mouseClick(OpenWorld);
         if (!ui.environment()) throw std::runtime_error("World menu");
         mouseClick(SetSpawn);
@@ -2870,9 +2957,13 @@ class Game {
         if (ui.world.status!="Spawn set here.") throw std::runtime_error("Set Spawn button");
         if (!ui.sharedSpawn || fabs(ui.homeX-ui.playerX)>1.e-5 || fabs(ui.homeY-ui.playerY)>1.e-5)
             throw std::runtime_error("Spawn marker missed position");
+        keyDown(VK_ESCAPE);
+        keyDown(VK_ESCAPE);
         keyDown('M');
         capture("map-spawn");
         keyDown('M');
+        keyDown(VK_ESCAPE);
+        mouseClick(OpenWorld);
         double dayLength = planet.dayMinutes;
         auto slider=locate(TimeBar);
         dispatch(WM_LBUTTONDOWN,0,slider);
@@ -2880,11 +2971,10 @@ class Game {
         dispatch(WM_MOUSEMOVE,0,slider+104);
         dispatch(WM_LBUTTONUP,0,slider+136);
         int finalMinute = ui.world.minute;
-        keyDown('E');
+        keyDown(VK_ESCAPE);
         waitFor([&]{ return !worldDirty() && !pendingEnvironment; });
         if (std::abs(localMinute()-finalMinute)>1)
             throw std::runtime_error("Slider lost its last position on close");
-        keyDown('E');
         mouseClick(OpenWorld);
         mouseClick(TimePreset + 2);
         mouseClick(WeatherChoice + 2);
@@ -2899,6 +2989,8 @@ class Game {
         if (view.fronts.empty() || !view.fronts.back().moving() || view.fronts.back().kind!=3)
             throw std::runtime_error("Missing timed storm");
         double stormStart=view.fronts.back().started;
+        keyDown(VK_ESCAPE);
+        keyDown(VK_ESCAPE);
         keyDown('M');
         mouseClick(Radar);
         ui.mapZoom=56.;
@@ -2910,6 +3002,8 @@ class Game {
         keyDown('M');
         simulate(0);
         report << "PASS: spawn pin, live time slider, local storm and automatic dispersal" << std::endl;
+        keyDown(VK_ESCAPE);
+        mouseClick(OpenWorld);
         mouseClick(SeedInput);
         for (char c : std::string("4294967296")) character(c);
         mouseClick(SwitchSeed);
@@ -2933,7 +3027,7 @@ class Game {
         simulate(.01);
         frame();
         keyDown('M');
-        if (renderer->ui.mapPlanet.seed != 973121 || ui.targetMap || ui.flying || ui.sharedSpawn || ui.dock != Dock::Closed)
+        if (renderer->ui.mapPlanet.seed != 973121 || ui.targetMap || ui.flying || ui.sharedSpawn || ui.playerOpen || ui.backpackOpen)
             throw std::runtime_error("Stale state after planet switch");
         waitFor([&] { frame(); return !renderer->ui.atlas.pixels.empty(); });
         ui.mapZoom=1.;
@@ -3143,6 +3237,59 @@ class Game {
                 view.pitch = -.17;
             }
         }
+        // Repeatable outdoor cameras for comparing geometry, shading and frame cost.
+        planet.seed = 973121;
+        planet.weather = 1;
+        ui.flash = false;
+        view.seconds = 0;
+        std::ofstream timings(folder / "landscapes.txt");
+        timings << win.w << 'x' << win.h << '\n';
+        auto vista = [&](std::string name, Vec dir, double yaw, double pitch, double hour) {
+            dir = unit(dir);
+            view.body = {northFrame(dir), surface(planet,dir)};
+            view.yaw = yaw;
+            view.pitch = pitch;
+            zoomSteps = 5;
+            localSky(hour);
+            updateCamera(1);
+            glFinish();
+            double start = now();
+            renderer->reset(planet,view.body,{});
+            glFinish();
+            timings << name << " mesh + upload ms " << (now()-start)*1000;
+            capture(name);
+            for (int j=0; j<6; ++j) draw();
+            glFinish();
+            start = now();
+            for (int j=0; j<48; ++j) {
+                view.seconds += .016;
+                draw();
+            }
+            glFinish();
+            timings << " average frame ms " << (now()-start)*1000/48 << '\n';
+            view.seconds = 0;
+        };
+        vista("glacial", {-.2147315502311,-.9419525128906,.2581004161068},1.36,-.09,7.65);
+        vista("icefall", {-.2147315502311,-.9419525128906,.2581004161068},2.1,.025,16.);
+        vista("icefields", {-.2147315502311,-.9419525128906,.2581004161068},2.49,-.094,10.2);
+        vista("lake",{-.43238508084,-.83640810421,.33684510546},-.72,-.087,8.35);
+        vista("mesas",{.6740821018803,-.3124075088254,.6693391280615},.84,-.18,7.08);
+        vista("overlook",{.65404329659,-.33190102731,.6797566287},0,-.18,6.83);
+        view.yaw=-1.04;
+        updateCamera(1);
+        capture("bluffs");
+        view.yaw=-2.06;
+        updateCamera(1);
+        capture("sunrise");
+        view.yaw=1.52;
+        updateCamera(1);
+        capture("spires");
+        view.yaw=3.14159;
+        view.pitch = -.12;
+        zoomSteps = 1;
+        updateCamera(1);
+        view.self.forward = view.body.axes.forward(view.yaw+2.81,-.025);
+        capture("explorer");
     }
 
 public:

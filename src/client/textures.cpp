@@ -134,4 +134,55 @@ std::vector<uint8_t> ground() {
         }
     return result;
 }
+// A repeating fracture network. Each seed owns a slightly tilted slab.
+// Wide bevels catch the sun at joints. Fine planes break up the large
+// ones. Store both slope and mineral tint so the same tile works on
+// sandstone, granite and the smaller stones scattered at their feet.
+std::vector<uint8_t> strata() {
+    Random rng{0x45a79u};
+    Field lift(pixels), tint(pixels,.5f), shear(pixels), rim(pixels);
+    octave(shear, 13, .63f, rng);
+    octave(shear, 34, .19f, rng);
+    octave(shear, 88, .084f, rng);
+    octave(lift, 92, .087f, rng);
+    octave(tint, 56, .159f, rng);
+    for (int count : {10,33}) {
+        struct Cell { float x,y,slope,offset; };
+        std::vector<Cell> sites(count*count);
+        for (auto& c:sites)
+            c={.14f+.72f*rng.next(), .12f+.76f*rng.next(), rng.next()-.5f, rng.next()-.5f};
+        float factor=count==10 ? 1.f : .37f;
+        for (int y=0;y<size;y++) for (int x=0;x<size;x++) {
+            int k=at(x,y);
+            float u=x*float(count)/size+.62f*shear[k];
+            float v=y*float(count)/size+.41f*shear[at(y,x)];
+            int a=int(floor(u)), b=int(floor(v));
+            float first=10,second=10,plane=0,pigment=0;
+            for (int j=b-1;j<=b+1;j++) for (int i=a-1;i<=a+1;i++) {
+                auto& c=sites[((j+count)%count)*count+(i+count)%count];
+                float dx=u-i-c.x,dy=v-j-c.y;
+                float dist=dx*dx+dy*dy;
+                if (dist<first) {
+                    second=first;
+                    first=dist;
+                    plane=(dx+.22f*dy)*c.slope;
+                    pigment=c.offset;
+                } else second=std::min(second,dist);
+            }
+            float ledge=fade(std::min(1.f,(second-first)*4.7f));
+            lift[k]+=factor*((.235f+.20f*pigment)*ledge+.87f*plane);
+            tint[k]+=factor*(.24f*pigment+.22f*plane+.25f*(ledge-.75f));
+            rim[k]+=factor*(1.f-ledge)*.84f;
+        }
+    }
+    std::vector<uint8_t> result(pixels*4);
+    for (int y=0;y<size;y++) for (int x=0;x<size;x++) {
+        int k=at(x,y);
+        result[4*k]=byte(.5f+1.27f*(lift[at(x-1,y)]-lift[at(x+1,y)]));
+        result[4*k+1]=byte(.5f+1.27f*(lift[at(x,y-1)]-lift[at(x,y+1)]));
+        result[4*k+2]=byte(tint[k]);
+        result[4*k+3]=byte(rim[k]);
+    }
+    return result;
+}
 } // namespace skybox::textures

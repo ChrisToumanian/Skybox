@@ -4,7 +4,7 @@
 #include <stdexcept>
 using namespace skybox::textures;
 
-// Both maps repeat. The value change where the edges meet should be
+// All maps repeat. The value change where the edges meet should be
 // comparable to the change between adjacent pixels inside the tile.
 static void check(const std::vector<uint8_t>& map, int channels) {
     if (map.size() != size * size * channels)
@@ -26,12 +26,13 @@ static void check(const std::vector<uint8_t>& map, int channels) {
 }
 int main() {
     try {
-        auto cloud = clouds(), soil = ground();
+        auto cloud = clouds(), soil = ground(), cliffs = strata();
         check(cloud, 2);
         check(soil, 4);
-        if (cloud != clouds() || soil != ground())
+        check(cliffs, 4);
+        if (cloud != clouds() || soil != ground() || cliffs != strata())
             throw std::runtime_error("procedural texture changed between runs");
-        std::cout << "Cloud and ground texture tests passed.\n";
+        std::cout << "Cloud, ground and strata texture tests passed.\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

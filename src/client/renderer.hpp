@@ -20,14 +20,14 @@ class Renderer {
     GLuint target = 0, screen[2]{};
     int width = 0, height = 0;
     void resize(int w, int h);
-    gl::Shadow shadows[2][2], shelter;
+    gl::Shadow shadows[2][2], shelter, travelerShadow;
     int shadowIndex = 0;
     bool shadowBlend = false;
     Vec shadowDirs[2];
     gl::Geometry terrain, objects, preview, people, arcs;
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
     double clock = 0, lastLight = -1;
-    GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0;
+    GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
     std::array<gl::Geometry, materialCount> screens;
     std::array<int, 8> screenLights{};
     Chart chart{};

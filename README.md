@@ -22,6 +22,8 @@ In **Skybox**, every server hosts a single spherical planet. Pick a seed and a r
 | :---: | :---: | :---: |
 | ![The starter pier in the turquoise waters of Cove](src/client/assets/guide/cove.jpg) | ![Morning light on layered sandstone in Badlands](src/client/assets/guide/badlands.jpg) | ![Golden trees on a hillside overlooking the sea in Meadow](src/client/assets/guide/meadow.jpg) |
 
+![Early sun across the Joshua trees on Copper Sands](src/client/assets/guide/sunrise.jpg)
+
 ## Play on this PC
 
 Extract the portable ZIP into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.3.1`. Both programs run directly from that folder.
@@ -62,7 +64,7 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 | `/disconnect` | Return to the connection screen |
 | `/quit` | Close this client |
 
-**On one PC**, open `Skybox.exe` twice. The first window uses `engine/profile.txt` and the second uses `engine/profile-2.txt`. Later windows take the next available profile. Each remembers its own username, bindings and equipment. To change names in the world, open **Esc → Settings** and choose **Save and rejoin**.
+**On one PC**, open `Skybox.exe` twice. The first window uses `engine/profile.txt` and the second uses `engine/profile-2.txt`. Later windows take the next available profile. Each remembers its own username, bindings, action shortcuts and equipment. To change names in the world, open **Esc → Settings** and choose **Save and rejoin**.
 
 **On different PCs**, connect to the same host and port. Use **M** to find the shared spawn point once an admin sets one. **V** hides nearby travelers. To hide only their names, turn off **Show player names** in Settings.
 
@@ -125,8 +127,10 @@ After the first build, run the packer from the repository.
 | Enter in play | Open world chat or send the current message |
 | / | Start a client command |
 | M | Open or close Map |
-| E / Tab | Open or close Inventory / toggle build controls |
-| P | Open the Player tab or close it |
+| E | Open or close the backpack on the lower right |
+| P | Open or close the Player window on the left |
+| Tab | Switch between Play and Build |
+| 1–9, 0 in Play | Use actions 1 through 10 |
 | F | Use the equipped flashlight |
 | 1 while building | Place the selected item |
 | 2–5 while building | Select, Move, Rotate, Paint |
@@ -139,7 +143,7 @@ After the first build, run the packer from the repository.
 | F1 | Toggle controls |
 | F2 | Save a PNG in `engine/photos` |
 | F11 | Toggle borderless fullscreen |
-| Esc | Open or close the menu |
+| Esc | Close an open panel or toggle the menu. Keep the current bar. |
 
 A faint white grid fades in within a few cells of the aim point. It fades away when you turn toward the sky, aim out of reach or leave build mode. A translucent model shows your next placement. A red tint marks a blocked spot. Player overlap, occupied cells and obstructions can prevent placement.
 
@@ -149,7 +153,15 @@ A faint white grid fades in within a few cells of the aim point. It fades away w
 | --- | --- |
 | ![Six-column inventory](src/client/assets/guide/workshop.jpg) | ![Player clothing, hand slots and accessory](src/client/assets/guide/player.jpg) |
 
-Press **E** to open the compact panel on the left. The category icons open Building, Equipment and Clothing. The **Player** tab puts gear slots below the grid for drag and drop. Admins also have an **Environment** tab. Selecting a building item keeps the panel open and attaches the item to the first slot on the left of the build bar. Close the panel with **E** whenever you want more space.
+Press **E** for your backpack and **P** for Player. Open both to drag equipment between them. The backpack has Building, Equipment and Clothing categories. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
+
+| Play | Menu |
+| --- | --- |
+| ![Ten actions with the gear and backpack buttons](src/client/assets/guide/actions.jpg) | ![Centered menu showing Environment for an admin](src/client/assets/guide/paused.jpg) |
+
+**Tab** switches between the two bars. In Play, the flashlight starts in slot **1**. Drag an item from the backpack or an equipped slot to assign an action. Click an action or press its number to use it. **0** activates slot **10**. Drag between actions to swap them or right-click to clear one. A building shortcut takes you straight into Build. The backpack button displays its current key.
+
+The gear or **Esc** opens a centered menu with Settings, Environment for admins, Disconnect and Quit. The **×** or **Esc** returns you to the same mode.
 
 - **Building** has concrete, travertine, Wood Plank, white glazed tile, a pier light, a ceramic pot, a CRT TV and a lit table. The grid fits six items across and three rows at a time. Scroll over it to see additional items. Pick an item to aim with the mouse and click to place it. Blocks snap to a local grid. The four props follow the point you aim at and sit slightly below the soil.
 - For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
@@ -157,13 +169,13 @@ Press **E** to open the compact panel on the left. The category icons open Build
 - **Equipment** holds your flashlight. It starts in the accessory slot under the character. **F** switches it on or off. Drag it to Inventory to stow it and back to the accessory slot to use it again.
 - **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
 
-Drag a building item to Main hand or Off hand to save a shortcut. Click an occupied hand while Inventory is open to select that item. Drag between hands to swap them. Drag back to Inventory or right-click a slot to clear it. Loadouts and bindings are saved in the local client profile.
+Drag a building item to Main hand or Off hand to save a shortcut. Click an occupied hand in Player to select that item. Drag between hands to swap them. Drag back to Inventory or right-click a slot to clear it. Loadouts and bindings are saved in the local client profile.
 
 | Placement preview | Move and rotate |
 | --- | --- |
 | ![Concrete placement with the inventory open](src/client/assets/guide/placing.jpg) | ![Moving and rotating a concrete block](src/client/assets/guide/editor-drag.jpg) |
 
-The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate** and **5 Paint**. Choose Select and click an existing object to see all its handles. Drag an arrow to move along its axis, the center to move in the view plane or the ring to turn around the object's upright axis. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles Inventory and **Tab** closes the tools. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
+The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate** and **5 Paint**. Choose Select and click an existing object to see all its handles. Drag an arrow to move along its axis, the center to move in the view plane or the ring to turn around the object's upright axis. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles Inventory and **Tab** switches to Play. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
 
 **M** opens Map centered on you. Drag to pan and use the wheel to zoom. The house marks the shared spawn. On worlds with random spawns, it marks your entry point for this session until an admin sets a spawn. The map shows daylight, night and the moving twilight boundary. Toggle the cloud in the lower right to see cloud cover, rain and thunderstorms.
 
@@ -185,7 +197,13 @@ The sun follows one planet-wide orbit. Local solar time depends on longitude. St
 | --- | --- |
 | ![A branching strike reaching the hills](src/client/assets/guide/storm.jpg) | ![The night sky through the palms](src/client/assets/guide/night-stars.jpg) |
 
-In **Cove**, look across the water to see the cloud banks catch the light. Turn uphill to see wind ripples and clusters of small stones in the sand. The client generates two small, repeating textures at startup. Cloud shading follows the sun, and the ground detail softens with distance. These effects leave the terrain shape, building grid and saved world unchanged.
+In **Cove**, look across the water to see the cloud banks catch the light. Turn uphill to see wind ripples and clusters of small stones in the sand. The client generates small, repeating textures at startup. Cloud shading follows the sun, and the ground detail softens with distance. On continental worlds, the shared terrain sampler shapes stepped sandstone caps, side ridges and glacial basins above the riverbanks. Older coastal and desert-only worlds retain their original elevations.
+
+| Sandstone country | Alpine water |
+| --- | --- |
+| ![A traveler among the desert mesas](src/client/assets/guide/spires.jpg) | ![Snow accumulating in sheltered mountain gullies](src/client/assets/guide/icefields.jpg) |
+
+A short runoff pass on each terrain mesh traces drainage paths and loose rock deposits. The renderer projects rock texture from three directions, adds distant cliff projections and varies snow cover by slope, altitude and shelter. These surface details are visual. The server and client use the same underlying heights for walking and placing objects.
 
 ## Groves and coastal details
 
@@ -217,7 +235,7 @@ admins:
 
 Names are case-sensitive. The server checks for changes every second. Admins see **Fly** enabled in **Settings → Key bindings**. Press **Y** to toggle flight. Use **WASD** to fly, **Space** to rise and **Shift** to descend. Admins can always fly and teleport. To teleport, press **M**, click a destination, then click **Teleport** next to the pointer. Dragging still pans. The server chooses a landing above the ground or at the sea surface.
 
-Open **E → Environment**, immediately to the right of **Player**. **Set Spawn** saves your position for new arrivals on this planet and moves the house marker for everyone. Returning players keep their saved positions. If the spawn is blocked, the server chooses an open site.
+Open **Esc → Environment** or use the gear beside either bar. **Set Spawn** saves your position for new arrivals on this planet and moves the house marker for everyone. Returning players keep their saved positions. If the spawn is blocked, the server chooses an open site.
 
 Drag the time slider, choose a preset or select local weather. Changes take effect immediately. Setting time moves the shared sun to that hour at your position. Rain and Storm create a local cloud bank up to 1.8 km in radius. It drifts, weakens and disperses over five minutes of real time, returning the area to its underlying weather. These settings last until restart. Edit `world.yaml` for permanent defaults.
 
@@ -249,7 +267,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Let all players teleport using the world map |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 5. Update both executables together. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 6. Update both executables together so movement and terrain match. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 
