@@ -2,9 +2,10 @@
 #include "gl.hpp"
 #include "editor.hpp"
 #include "map.hpp"
+#include "environment.hpp"
 namespace skybox {
 
-enum class Page { Welcome, Connecting, Play, Paused, Travel, Settings, Inventory, Map, Edit, Player, World };
+enum class Page { Welcome, Connecting, Play, Paused, Travel, Settings, Inventory, Map, Edit, Catalog, Player, World };
 using KeySet = std::array<int, 16>;
 inline constexpr KeySet defaultKeys = {'B', 'E', VK_TAB, 'F', VK_SPACE, 'R',        'M', 'V',
                                        'W', 'S', 'A',    'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
@@ -35,8 +36,10 @@ inline constexpr int presetMinutes[] = {390, 720, 1110, 1320};
 struct WorldControls {
     uint32_t seed = 0;
     int minute = 0, weather = 0;
+    bool weatherChanged = false;
     bool paused = false, changed = false, sliding = false, typing = false, confirm = false, waiting = false;
-    std::string input, status;
+    bool naming = false;
+    std::string input, status, name;
     bool valid() const {
         return !input.empty() && input.size() <= 10 && input.find_first_not_of("0123456789") == std::string::npos &&
                std::stoull(input) <= UINT32_MAX && std::stoull(input) != seed;
@@ -45,15 +48,21 @@ struct WorldControls {
 struct UiState {
     struct ChatLine {
         std::wstring sender, body;
+        bool adminCommand=false;
     };
     std::vector<ChatLine> chat;
     std::wstring chatInput;
     bool chatting = false, chatVisible = false;
     unsigned chatRevision = 0;
+    int chatScroll = 0;
     WorldControls world;
+    std::string worldName;
     bool canFly = false, canTeleport = false, targetMap = false, mapDragged = false;
     int mapDownX = 0, mapDownY = 0;
     double targetX = 0, targetY = 0;
+    bool radar = false;
+    int solarMinute = 0, weatherSecond = 0, climate = 0;
+    Forecasts radarFronts;
     KeySet bindings = defaultKeys, draftKeys = defaultKeys;
     bool keyPage = false, admin = false, flying = false;
     int picking = -1;
@@ -71,6 +80,8 @@ struct UiState {
     }
 
     Page page = Page::Welcome;
+    bool catalog() const { return page == Page::Catalog || page == Page::Player; }
+    bool menu() const { return catalog() || page == Page::World; }
     bool buildMode() const { return page == Page::Inventory || page == Page::Edit; }
     std::string address = "127.0.0.1:25565", message;
     bool editing = false, selectAll = false, hasBlocks = true, tool = false, help = false;
@@ -113,7 +124,7 @@ struct UiState {
         }
         return index < 0 ? row : -1;
     }
-    static constexpr int columns = 4, visibleRows = 3;
+    static constexpr int columns = 6, visibleRows = 3;
     int items() const {
         return category == 0   ? buildRow(-1)
                : category == 1 ? 1
@@ -123,7 +134,7 @@ struct UiState {
     int overflow() const { return std::max(0, rows() - visibleRows); }
     int category = 0, outfit = 63;
     bool flash = false, hasFlashlight = true, canWear = false;
-    bool equipment = false;
+    bool attached = false;
     int drag = -1, dragX = 0, dragY = 0, origin = -1;
     bool dragging() const { return drag > 0 && (abs(mx - dragX) > 4 || abs(my - dragY) > 4); }
     std::array<int, 2> hands{-1, -1};
@@ -139,7 +150,6 @@ enum Button {
     Connect,
     OpenSettings,
     Resume,
-    OpenWorld,
     Disconnect,
     Quit,
     ToggleTags,
@@ -151,12 +161,14 @@ enum Button {
     Recenter,
     ZoomIn,
     ZoomOut,
+    Radar,
     BuildingTab,
     EquipmentTab,
     ClothingTab,
     ClosePlayer,
     Accessory,
     ScrollTrack,
+    CatalogTab, PlayerTab, OpenWorld, AttachedItem,
     Control = 40,
     Axis = 50,
     Garment = 60,
@@ -172,7 +184,7 @@ enum Button {
     Item = 130,
     Teleport = 210,
     WorldBack, Freeze, TimeBar, ApplyWorld, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
-    TimePreset = 220, WeatherChoice = 224
+    TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn
 };
 // Item indices map to stable material IDs plus one. Player slots use the
 // same indices for drag and drop, independently of their screen positions.
@@ -221,9 +233,11 @@ struct Ui {
     Planet mapPlanet{};
     void prepareMap(const Planet&);
     std::string cached;
+    float chatTop = 0;
     Ui();
     ~Ui();
     void draw(int w, int h, const UiState& state);
+    void loadIcon(int slot, const std::string& png);
     void screenshot(int w, int h, const fs::path& path);
 };
 } // namespace skybox

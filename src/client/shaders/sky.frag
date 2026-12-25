@@ -4,14 +4,14 @@ uniform vec3 rightDir,upDir,front,sun;
 uniform float scale,aspect;
 uniform sampler2D grain,cloudMap;
 out vec4 color;
-uniform float phase;
+uniform float phase,coverage;
 uniform vec3 climate,weather;
 
 // The red channel describes the height of each bank. Erode its sides
 // with the drifting smaller lobes in green, leaving a mostly level base.
 float bank(vec2 p, float lod){
     vec2 cells=textureLod(cloudMap,p,lod).rg;
-    return (cells.r-.482+.14*weather.x)*2.72+(cells.g-.5)*.195;
+    return (cells.r-.482+.13*weather.x+.13*(coverage-.42))*2.72+(cells.g-.5)*.195;
 }
 
 vec4 cumulus(vec3 ray,float y,float facing,vec3 air){
@@ -60,6 +60,33 @@ vec4 cumulus(vec3 ray,float y,float facing,vec3 air){
     float fade=smoothstep(.017,.139,y);
     return vec4(scattered,cover)*fade;
 }
+uniform vec3 celestialX,celestialY,celestialZ;
+// Three-dimensional cells keep stars fixed on the sphere across the poles
+// and across the map seam. Vary both the size and temperature of the stars.
+vec3 stars(vec3 p,float threshold,float radius){
+    vec3 cell=floor(p);
+    vec3 h=fract(cell*vec3(.1031,.1030,.0973));
+    h+=dot(h,h.yxz+33.33);
+    h=fract((h.xxy+h.yxx)*h.zyx);
+    float seed=fract(dot(h,vec3(17.1,41.6,79.)));
+    vec3 offset=fract(p)-(.22+.56*h);
+    float d=dot(offset,offset)/(radius*radius);
+    float power=smoothstep(threshold,1.,seed);
+    vec3 tint=mix(vec3(.63,.81,1.),vec3(1.,.83,.65),h.y);
+    return tint*power*(exp(-d*2.1)+.077*exp(-d*.34));
+}
+vec3 galaxy(vec3 dir){
+    vec2 uv=dir.xy*.33+dir.z*vec2(.31,-.23);
+    vec2 clouds=textureLod(cloudMap,uv,1.).rg-.5;
+    vec2 dust=textureLod(cloudMap,uv*4.+clouds*.16,.55).rg-.5;
+    float b=dot(dir,normalize(vec3(.62,.65,-.38)))+clouds.x*.12+dust.y*.037;
+    float band=exp(-abs(b)*9.)*(.66+clouds.y*.76+dust.x*.51);
+    band*=1.-.64*exp(-abs(b+dust.x*.033)*86.);
+    vec3 glow=mix(vec3(.072,.103,.18),vec3(.196,.134,.126),.5+clouds.x);
+    return glow*band+stars(dir*144.,.953,.18)*.84
+                     +stars(dir*257.,.939,.21)*.38
+                     +stars(dir*374.,.93-band*.19,.21)*(.19+.31*band);
+}
 void main(){
     vec2 xy=(uv*2.-1.)*vec2(aspect,1.)*scale;
     vec3 ray=normalize(front+rightDir*xy.x+upDir*xy.y);
@@ -87,10 +114,10 @@ void main(){
     sky+=visible*(vec3(.238,.20,.143)*exp(-angle*9.)+.58*exp(-angle*32.));
     sky=mix(sky,vec3(1.,1.,.965),visible*(1.-smoothstep(.013,.018,angle)));
     vec3 night=mix(vec3(.108,.164,.27),vec3(.015,.026,.086),smoothstep(0.,.55,y));
-    vec2 star=ray.xz/(1.+y)*535.;
-    vec2 cell=floor(star);
-    float seed=textureLod(grain,(cell+.5)/256.,0.).r;
-    night+=smoothstep(.982,1.,seed)*(1.-smoothstep(.036,.35,length(fract(star)-.5)))*smoothstep(.0,.21,y);
+    if(climate.x<1. && y>0.){
+        vec3 dir=vec3(dot(ray,celestialX),dot(ray,celestialY),dot(ray,celestialZ));
+        night+=galaxy(dir)*smoothstep(.0,.22,y);
+    }
     float moon=length(ray+sun);
     night+=vec3(.73,.855,1.)*(.19*exp(-moon*9.)+1.-smoothstep(.023,.025,moon));
     sky=mix(mix(night,vec3(.066,.094,.167),cloud.a*.92),sky,climate.x);

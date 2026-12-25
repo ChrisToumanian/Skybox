@@ -46,7 +46,7 @@ def receive(players, state, until):
                     p["delay"].append(time.perf_counter() - p["sent"][seq])
                 elif f[0] == b"ARRIVE":
                     p["arrived"] = True
-                elif f[0] != b"PONG":
+                elif f[0] not in (b"PONG",b"PRESENCE"):
                     raise RuntimeError(f)
 
 
@@ -128,13 +128,20 @@ def run(source, folder):
                 stack.enter_context(s)
                 s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 players[s] = f"Walker{i:05d}".encode()
-                s.sendall(b"HELLO 4 "+players[s]+b"\n")
+                s.sendall(b"HELLO 5 "+players[s]+b"\n")
                 stream = stack.enter_context(s.makefile("rb",buffering=0))
                 size=0
                 while True:
                     line=stream.readline()
                     assert line
                     size+=len(line)
+                    if line.startswith(b"ICON "):
+                        remaining = int(line.split()[2])
+                        while remaining:
+                            part = stream.read(remaining)
+                            assert part
+                            size += len(part)
+                            remaining -= len(part)
                     if line.strip()==b"READY":
                         break
                 join.append(size)

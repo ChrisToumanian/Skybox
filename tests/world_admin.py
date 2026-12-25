@@ -42,7 +42,7 @@ def check(stage, folder):
                     "allow_flight: false\nallow_teleport: false\n")
     admins = folder / "admins.yaml"
     admins.write_text("admins: [Scout]\n")
-    pack = folder / "assets" / "Blocks.skyasset"
+    pack = folder / "assets" / "Blocks.skypack"
     edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")})
     with host(folder, port, "Dune") as (a, b):
         assert a.world[-5:-2] == ["1","1","1"] and b.world[-5:-2] == ["0","0","0"]
@@ -54,7 +54,7 @@ def check(stage, folder):
         b.send("CHAT Yes")
         assert b.read("CHAT") == a.read("CHAT") == ["CHAT","Dune","Yes"]
         print("PASS: global chat, server names, Unicode, rate limit and command isolation")
-        for cmd in ("ENV 0 1 1", "REGENERATE 4567 42"):
+        for cmd in ("ENV 0 1 1", "REGENERATE 4567 42", "SETSPAWN"):
             b.send(cmd)
             b.read("WORLD_ERROR")
         b.send("TELEPORT .9 .4")
@@ -63,10 +63,24 @@ def check(stage, folder):
         a.read("WORLD_ERROR")
         time.sleep(.3)
         a.send("ENV 1110 1 3")
-        assert a.read("ENV") == b.read("ENV") == ["ENV", "18.5", "0", "3"]
+        env = a.read("ENV")
+        assert env == b.read("ENV") and env[2:5] == ["0","0","1"] and env[-1] == "3"
+        lon = math.atan2(a.foot[2], a.foot[0])
+        assert abs((float(env[1])-lon*12/math.pi)%24-18.5) < .001
+        assert math.dist([x/math.hypot(*a.foot) for x in a.foot], list(map(float,env[5:8])))<.0001
         a.read("WORLD_OK")
         with contextlib.closing(Client(port, "Late")) as late:
-            assert late.world[2:5] == ["18.5", "0", "3"]
+            assert late.environment == env and late.world[2:5] == env[1:4]
+        time.sleep(.3)
+        a.send("ENV -1 1 2")
+        rain=a.read("ENV")
+        assert rain == b.read("ENV") and rain[1]==env[1] and rain[-1]=="2"
+        a.read("WORLD_OK")
+        time.sleep(.3)
+        a.send("ENV 840 1 -1")
+        clock=a.read("ENV")
+        assert clock==b.read("ENV") and clock[4:]==rain[4:]
+        a.read("WORLD_OK")
         time.sleep(.3)
         a.send("ENV -1 0 0")
         assert a.read("ENV") == b.read("ENV")
@@ -118,8 +132,21 @@ def check(stage, folder):
         a.send("SAVE Lookout")
         assert a.read("MARK") == b.read("MARK")
         a.read("NOTE")
+        a.send("SETSPAWN")
+        a.read("SPAWN_OK")
+        b.send("PING")
+        b.read("PONG")  # No command or confirmation leaked to a second player.
+        with contextlib.closing(Client(port,"Newcomer")) as newcomer:
+            assert math.dist(newcomer.foot, a.foot) < .01
+        assert a.read("PRESENCE")[1:] == ["Newcomer","joined"]
+        assert a.read("PRESENCE")[1:] == ["Newcomer","left"]
+        time.sleep(.3)
         original = yaml.read_bytes()
-        broken = folder / "world/data/98-16000-coast.owb"
+        a.send('REGENERATE 4567 18 "../elsewhere"')
+        a.read("WORLD_ERROR")
+        assert yaml.read_bytes() == original
+        time.sleep(.3)
+        broken = folder / "worlds/Skybox/data/98-16000-coast.owb"
         broken.write_text("broken save")
         a.send("REGENERATE 4567 98")
         a.read("WORLD_ERROR")
@@ -135,6 +162,8 @@ def check(stage, folder):
         assert snap == transition(b, 4567)[0] == [["MARK", "Lookout"], block]
         assert math.dist(foot, tuple(map(float, a.welcome[6:9]))) < .01
         assert yaml.read_bytes() == original
+        with contextlib.closing(Client(port,"NewTraveler")) as visitor:
+            assert math.dist(visitor.foot, foot) < .01
         admins.write_text("admins: []\n")
         assert a.read("FLIGHT")[1] == "0"
         a.send("REGENERATE 4567 42")

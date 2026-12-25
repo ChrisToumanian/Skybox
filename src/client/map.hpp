@@ -34,6 +34,7 @@ inline RegionImage make(Planet planet, double cx, double cy, double zoom) {
             if (planet.ocean && h <= 0.) {
                 color = blend({66, 137, 146}, {30, 64, 91}, smooth(.5, 64., -h));
                 color = blend(color, {137, 196, 189}, .78 * smooth(-6., 0., h));
+                if (s.river>0) color=blend(color,{44,134,166},s.river);
             } else {
                 color = blend({213, 159, 106}, {231, 198, 147}, .88 - .56 * s.rock);
                 color = blend(color, {161, 177, 107}, smooth(.29, .52, s.moisture));

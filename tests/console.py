@@ -73,7 +73,7 @@ def check(folder):
     process = subprocess.Popen([folder/"SkyboxServer.exe"], cwd=folder)
 
     def lines():
-        return "".join(path.read_text(encoding="utf8") for path in (folder/"world/logs").glob("*.log"))
+        return "".join(path.read_text(encoding="utf8") for path in (folder/"engine/logs").glob("*.log"))
 
     def issue(text):
         viewer = wait(lambda: u.GetPropW(h,"SkyboxViewer"))
@@ -90,9 +90,35 @@ def check(folder):
             time.sleep(.05)
         raise RuntimeError(f"Console timeout {process.poll()} {lines()}")
 
+    def popup():
+        # Locate only the temporary host's native context menu.
+        hwnd = None
+        owner = w.DWORD()
+        while hwnd := u.FindWindowExW(None, hwnd, "#32768", None):
+            thread = u.GetWindowThreadProcessId(hwnd, c.byref(owner))
+            if owner.value == process.pid:
+                return hwnd, thread
+
+    def tray_select(index, player=None):
+        assert u.PostMessageW(w.HWND(h), 0x8001, 1, 0x205)
+        hwnd, thread = wait(popup)
+        u.SendMessageW.restype = w.LPARAM
+        menu = w.HMENU(u.SendMessageW(w.HWND(hwnd),0x1e1,0,0))
+        for i, label in ((0, "Open console"), (2, "Restart"), (3, "Quit")):
+            buf = c.create_unicode_buffer(64)
+            assert u.GetMenuStringW(menu,i,buf,len(buf),0x400) and buf.value==label
+        if player:
+            player.send("PING")
+            player.read("PONG")  # simulation remains live with the popup open
+        assert u.PostMessageW(w.HWND(hwnd),0x102,ord("r" if index==2 else "q"),1)
+
     try:
         h = wait(lambda: console(process.pid))
+        wait(lambda: "name your world" in lines())
+        issue("Copper Sands")
         wait(lambda: "is listening" in lines())
+        assert 'world_name: "Copper Sands"' in config.read_text()
+        assert (folder / "worlds/Copper Sands/data").is_dir()
         issue("hide")
         wait(lambda: "> hide" in lines())
         u.PostMessageW(w.HWND(h), 0x8001, 1, 0x202)
@@ -112,7 +138,7 @@ def check(folder):
             issue("status")
             wait(lambda: "Seed 732" in lines() and "Online: Scout" in lines())
             config.write_text(config.read_text().replace("732", "733"))
-            issue("restart")
+            tray_select(2,player)
             player.read("RESTART")
         assert "<Scout> Hello world" in lines() and "Scout joined." in lines()
         wait(lambda: lines().count("is listening") == 2)
@@ -120,7 +146,9 @@ def check(folder):
             assert player.welcome[2] == "733"
         wait(lambda: "Scout left." in lines())
         assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", line) for line in lines().splitlines())
-        issue("quit")
+        issue("close-window")
+        wait(lambda: not u.GetPropW(h,"SkyboxViewer"))
+        tray_select(3)
         assert process.wait(8) == 0
         print("PASS: window close with player connected, tray reopen, timestamps, join, chat, leave, tray callback, hide, help, status, restart, config reload, reconnect and clean quit")
     finally:

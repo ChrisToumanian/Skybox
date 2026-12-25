@@ -1,5 +1,6 @@
 #pragma once
 #include "ui.hpp"
+#include "environment.hpp"
 #include "furniture.hpp"
 namespace skybox {
 struct View {
@@ -8,12 +9,14 @@ struct View {
     Vec cameraOffset{};
     Vec eye() const { return body.eye() + cameraOffset; }
     Visitor self{};
+    Forecasts fronts;
+    std::vector<Strike> flashes;
     Hit hit;
     double fade = 0, seconds = 0;
     std::vector<Visitor> visitors;
 };
 class Renderer {
-    gl::Program sky, scene, depth, overlay, finish, tags, particles;
+    gl::Program sky, scene, depth, overlay, finish, tags, particles, bolt;
     GLuint target = 0, screen[2]{};
     int width = 0, height = 0;
     void resize(int w, int h);
@@ -21,7 +24,7 @@ class Renderer {
     int shadowIndex = 0;
     bool shadowBlend = false;
     Vec shadowDirs[2];
-    gl::Geometry terrain, objects, preview, people;
+    gl::Geometry terrain, objects, preview, people, arcs;
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
     double clock = 0, lastLight = -1;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0;

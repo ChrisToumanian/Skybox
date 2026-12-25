@@ -1,5 +1,6 @@
 #include "world.hpp"
 #include "scenery.hpp"
+#include "geography.hpp"
 #include <random>
 
 namespace skybox {
@@ -90,13 +91,27 @@ Sample sample(const Planet& planet, Vec n) {
         strata += exposed * ((.63 + .82 * smallShelf) * riser + 1.14 * smallShelf - .47 -
                              (1.14 + .37 * strike) * gully + .14 * f(q, 5, 62));
     }
-    double continental =
-        .64 * f(q, 2140, 40) + .27 * f(q, 635, 41) + .16 * f(q, 192, 42) + .047 * f(r, 61, 43);
-    double coast = continental - .077;
+    // Keep the original height function for existing coastal saves.
+    double coast;
+    if (planet.continents) {
+        double large = geography(planet.seed).landmass(unit(q));
+        double detail = .058*f(q,635,41) + .034*f(q,192,42) + .021*f(r,61,43);
+        coast = large*1.54 + detail;
+        // Clusters of detached, low islands just beyond the continental shelf.
+        double chain = f(q,1820,73) + .48*f(q,430,74) + .22*f(r,95,75);
+        coast = std::max(coast, .34*(chain-.96) - 1.9*std::max(0.,fabs(large+.10)-.067));
+    } else {
+        coast = .64*f(q,2140,40) + .27*f(q,635,41) + .16*f(q,192,42) + .047*f(r,61,43) - .077;
+    }
     double inland = smooth(.008, .183, coast);
     double heat = std::clamp(1. - fabs(n.y) + .16 * f(q, 830, 44), 0., 1.);
     double humidity =
         std::clamp(.47 + .71 * f(q, 1330, 45) + .13 * f(q, 240, 46) + .3 * smooth(.8, .97, heat), 0., 1.);
+    if (planet.continents) {
+        double scale=std::clamp(planet.radius*.16,1600.,30000.);
+        double regional=.46+.66*f(q,scale,78)+.24*f(q,scale*.35,79)+.27*smooth(.80,.97,heat);
+        humidity=std::clamp(.24*humidity+.76*regional,0.,1.);
+    }
     double grass = smooth(.30, .59, humidity);
     double cold = 1. - smooth(.12, .39, heat);
     double rolling = 7 + floorH * .23 + 8 * f(q, 123, 47) + 3 * f(r, 51, 48) + drift;
@@ -108,7 +123,12 @@ Sample sample(const Planet& planet, Vec n) {
         coast > 0 ? 190 * coast / (1 + 3 * coast) : 155 * coast / (1 - 1.75 * coast);
     double height =
         continentalShelf + inland * land + (.24 * f(p, 8, 51) + .77 * f(r, 31, 52)) * (1 - inland);
-    return {height, wash * inland, rock * inland * (1 - grass), heat, humidity};
+    double river = 0;
+    if (planet.continents && height>-5.) {
+        river = geography(planet.seed).valley(n,q-p,planet.radius,height);
+        humidity = std::max(humidity,.65*river);
+    }
+    return {height, wash * inland, rock * inland * (1 - grass), heat, humidity, river};
 }
 double walkRadius(const Planet& p, Vec up, double terrain) {
     double support = terrain;

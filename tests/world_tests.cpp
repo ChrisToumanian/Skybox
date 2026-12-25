@@ -1,4 +1,5 @@
 #include "net.hpp"
+#include "environment.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace skybox;
@@ -166,18 +167,53 @@ static void checkSlopes(const Planet& p) {
     check(steep && rock, "failed to exercise slope and boulder traversal");
     std::cout << "Steep terrain and natural boulder traversal passed.\n";
 }
+static void checkEnvironment(Planet p) {
+    p.hour=12;
+    p.dayMinutes=0;
+    p.weather=1;
+    Vec here{p.radius,0,0}, opposite=here*(-1.);
+    check(localHour(p,0,here)==12 && localHour(p,0,opposite)==0,"opposite solar time");
+    check(dot(here,sunlight(12))>0 && dot(opposite,sunlight(12))<0,"terminator");
+    Forecasts weather;
+    setWeather(p,weather,here,3);
+    check(weatherAt(p,weather,here,0).x==1 && weatherAt(p,weather,opposite,0).x==0,
+          "regional thunderstorm");
+    setWeather(p,weather,opposite,4);
+    check(weatherAt(p,weather,opposite,0).y==1 && weatherAt(p,weather,here,0).x==1,
+          "independent weather");
+    int count=0;
+    for (int t=0;t<84;t+=6) {
+        auto nearby=strikes(p,weather,here,t);
+        auto same=strikes(p,weather,here,t);
+        check(nearby.size()==same.size(),"strike count");
+        for (size_t i=0; i<nearby.size(); ++i) {
+            auto& bolt=nearby[i];
+            double surfaceRadius=p.radius+std::max(0.,sample(p,unit(bolt.ground)).height);
+            check(fabs(bolt.ground.length()-surfaceRadius)<.001,"strike touches surface");
+            check(bolt.time==same[i].time && bolt.seed==same[i].seed,"strike repeatability");
+            check(fabs(bolt.arrival(bolt.ground+Vec{686,0,0})-bolt.time-2)<.00001,"sound delay");
+            ++count;
+        }
+    }
+    check(count>0,"no lightning in a storm");
+    std::cout << "Regional sunlight, weather, lightning and thunder delay passed.\n";
+}
 int wmain() {
     try {
         Planet p{};
+        checkEnvironment(p);
         checkMovement(p);
         checkSlopes(p);
-        int sea = 0;
+        int sea = 0, rivers = 0;
         constexpr int total = 32000;
         for (int i = 0; i < total; ++i) {
             double y = (i + .5) * 2 / total - 1, r = sqrt(1 - y * y), a = i * 2.3999632297;
-            sea += sample(p, {r * cos(a), y, r * sin(a)}).height < 0;
+            auto land=sample(p, {r*cos(a),y,r*sin(a)});
+            sea+=land.height<0;
+            if (land.river>.8 && land.height<0) ++rivers;
         }
         std::cout << "Water coverage: " << 100. * sea / total << "%\n";
+        check(rivers>4,"swimmable river channels");
         check(sea > total * .55 && sea < total * .65, "ocean fraction");
         for (int i = 0; i < 6; ++i) {
             Body site = destination(p, Region(i));

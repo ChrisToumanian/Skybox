@@ -21,7 +21,7 @@ if ((Get-FileHash -Algorithm SHA256 "build\$file").Hash -ne '52b9775fe08eb734406
 }
 Expand-Archive -LiteralPath "build\$file" -DestinationPath build\python -Force
 foreach ($pack in @(@('blocks','Blocks'),@('tv','CRT-TV'),@('lit-table','Lit-Table'))) {
-    & .\build\python\python.exe tools/pack.py "server/assets/$($pack[0])" "build/assets/$($pack[1]).skyasset"
+    & .\build\python\python.exe tools/pack.py "server/assets/$($pack[0])" "build/assets/$($pack[1]).skypack"
     if ($LASTEXITCODE) { throw 'Asset packaging failed.' }
 }
 Invoke-CheckedCMake -S . -B build -G 'Visual Studio 17 2022' -A x64

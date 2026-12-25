@@ -15,7 +15,7 @@ dest.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=dest) as tmp:
     folder = Path(tmp)
     for slot, name in ((6, "CRT-TV"), (7, "Lit-Table")):
-        item = objects.read(stage / "assets" / (name + ".skyasset"))
+        item = objects.read(stage / "assets" / (name + ".skypack"))
         (folder / f"{slot}.visual").write_bytes(item.data)
     subprocess.run([stage / "Skybox.exe", "--gallery", folder], check=True, timeout=90)
     assert (folder / "screen-warm.png").read_bytes() != (folder / "screen-blue.png").read_bytes()

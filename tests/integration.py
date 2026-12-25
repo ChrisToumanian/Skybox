@@ -15,14 +15,17 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 4 " + player)
+        self.send("HELLO 5 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
+        self.icons = {}
+        self.presence = []
         self.world = self.read("WORLD")
         self.blocks = []
         self.triangles = 0
         self.places = []
+        self.environment = None
         self.assets = {}
         while True:
             line = self.read()
@@ -35,6 +38,9 @@ class Client:
                 assert len(line) == 10 and all(abs(float(x)) <= .501 for x in line[1:])
                 self.triangles += 1
                 continue
+            if line[0] == "ENV":
+                self.environment = line
+                continue
             if line[0] == "MARK":
                 self.places.append(line[1])
                 continue
@@ -44,7 +50,17 @@ class Client:
 
     def read(self, kind=None):
         line = self.stream.readline().decode().strip().split()
-        while line and line[0] == "VISITOR" and kind != "VISITOR":
+        while line and (line[0] == "ICON" or (line[0] in ("VISITOR","PRESENCE") and line[0] != kind)):
+            if line[0] == "PRESENCE":
+                self.presence.append(" ".join(line[1:]))
+            if line[0] == "ICON":
+                slot, count = map(int, line[1:3])
+                assert slot in range(64) and 0 <= count <= 16384
+                png = self.stream.read(count)
+                assert not count or png.startswith(b"\x89PNG\r\n\x1a\n")
+                self.icons[slot] = png
+                if kind == "ICON":
+                    return line
             line = self.stream.readline().decode().strip().split()
         assert line and (kind is None or line[0] == kind), (kind, line)
         return line
@@ -102,7 +118,7 @@ def edit_pack(path, files):
     with zipfile.ZipFile(path) as src, zipfile.ZipFile(temp, "w") as dst:
         for item in src.namelist():
             data = src.read(item)
-            dst.writestr(item, files[item](data.decode()) if item in files else data)
+            dst.writestr(item, files[item](data if item.endswith('.png') else data.decode()) if item in files else data)
     temp.replace(path)
 
 
@@ -114,7 +130,7 @@ def check(source, path):
     yaml = path / "world.yaml"
     yaml.write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                     "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
-    pack = path / "assets" / "Blocks.skyasset"
+    pack = path / "assets" / "Blocks.skypack"
     edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")
                                                      .replace("cooldown_ms: 160", "cooldown_ms: 0"),
                      "ui.xml": lambda text: text.replace('name="Concrete"', 'name="Cast stone"')})
@@ -127,7 +143,7 @@ def check(source, path):
         assert a.foot != b.foot
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 4 {name}\n".encode())
+                duplicate.sendall(f"HELLO 5 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""
@@ -266,7 +282,7 @@ def check(source, path):
         assert not a.blocks and not b.blocks and a.world[1] == "0" and not a.places
     if "--graphics" in sys.argv:
         yaml.write_text((source/"world.yaml").read_text().replace("bind: 0.0.0.0","bind: 127.0.0.1").replace("25565",str(port)).replace("weather: 0","weather: 1").replace("start_hour: 6.75", "start_hour: 8.35"))
-        shutil.copyfile(source/"assets"/"Blocks.skyasset", pack)
+        shutil.copyfile(source/"assets"/"Blocks.skypack", pack)
 
         (path/"admins.yaml").write_text('admins: ["Ranger_8"]\n')
         dest = Path(__file__).resolve().parents[1] / "build" / "probe"
@@ -288,15 +304,15 @@ def check(source, path):
             exe = client / "Skybox.exe"
             shutil.copyfile(source / "Skybox.exe", exe)
             for resources in ("assets", "shaders", "audio"):
-                shutil.copytree(source / "world" / resources, client / "world" / resources)
+                shutil.copytree(source / "engine" / resources, client / "engine" / resources)
             assert not (client / "assets").exists()
-            (client / "world" / "test-live").touch()
+            (client / "engine" / "test-live").touch()
             with subprocess.Popen([exe, "--probe", str(port), dest]) as result:
                 try:
                     deadline = time.monotonic() + 70
                     while result.poll() is None and time.monotonic() < deadline:
-                        if (client / "world" / "ready-for-pack").exists():
-                            sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skyasset"
+                        if (client / "engine" / "ready-for-pack").exists():
+                            sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skypack"
                             shutil.copyfile(sample, path / "assets" / sample.name)
                             break
                         time.sleep(.05)
@@ -306,11 +322,15 @@ def check(source, path):
                         result.terminate()
             print((dest/"probe.txt").read_text())
             if result.returncode:
-                raise RuntimeError((exe.parent/"world"/"client.log").read_text())
+                raise RuntimeError((exe.parent/"engine"/"client.log").read_text())
             for asset in (6, 7):
                 digest = a.assets[asset][8]
-                cached = client / "world" / "cache" / (digest + ".bin")
+                cached = client / "worlds" / "Skybox" / "cache" / (digest + ".bin")
                 assert cached.stat().st_size == int(a.assets[asset][7])
+                assert (client / "worlds" / "Emerald Coast" / "cache" / cached.name).exists()
+            assert (path/"worlds"/"Emerald Coast"/"data").is_dir()
+            assert 'world_name: "Emerald Coast"' in yaml.read_text()
+            assert len(list((client/"worlds"/"Skybox"/"cache").glob("*.png"))) == 9
             assert (dest/"players.png").read_bytes() != (dest/"without-tags.png").read_bytes()
     print("PASS: two clients, spawn, movement, XML, Python hot reload, replication, "
           "OBJ, wood, TV, table, glow, visitors, travel, named saves, restart, block pack removal, legacy world separation")

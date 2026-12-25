@@ -29,6 +29,9 @@ def settings(path, schema, defaults=None, content=None):
         kind, minimum, maximum = schema[key]
         if kind is bool:
             value = {"true": True, "false": False}[value.lower()]
+        elif key == "world_name":
+            if not re.fullmatch(r"[A-Za-z0-9 _-]{0,32}", value):
+                raise ValueError("Invalid world name")
         elif kind is str:
             if not re.fullmatch(r"[0-9.]{7,15}", value):
                 raise ValueError(f"{path}: expected an IPv4 address")
@@ -75,16 +78,19 @@ def admins():
         return ""
 
 
-def world():
+def world(name_only=False):
     schema = dict(seed=(int, 0, 4294967295), radius_m=(int, 4000, 500000),
                   port=(int, 1, 65535), bind=(str, 0, 0), max_players=(int, 1, 64),
                   walk_mps=(float, .5, 12), sprint_mps=(float, 1, 20))
-    schema.update(ocean=(bool,0,1), day_minutes=(float,0,1440), start_hour=(float,0,24),
+    schema.update(world_name=(str,0,0), ocean=(bool,0,1), day_minutes=(float,0,1440), start_hour=(float,0,24),
                   weather=(int,0,5), avatars=(bool,0,1),
                   allow_flight=(bool,0,1), allow_teleport=(bool,0,1))
     config = settings(root.parent / "world.yaml", schema,
-                      dict(ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
+                      dict(world_name="", ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
                            allow_flight=False, allow_teleport=False))
+    if name_only:
+        return config["world_name"]
+    del schema["world_name"]
     if config["walk_mps"] > config["sprint_mps"]:
         raise ValueError("sprint_mps must be at least walk_mps")
     return " ".join(str(int(config[key]) if isinstance(config[key], bool) else config[key]) for key in schema)
@@ -97,8 +103,8 @@ def permissions():
         return "0 0"
 
 
-def save_seed(previous, seed):
-    """Commit only the seed. Preserve comments, line endings and unrelated options."""
+def save_seed(previous, seed, old_name, name):
+    """Persist a name and seed together, retaining comments and unrelated options."""
     path = root.parent / "world.yaml"
     temporary = None
     try:
@@ -109,12 +115,32 @@ def save_seed(previous, seed):
         if len(matches) != 1 or int(matches[0][2]) != previous:
             return "changed"
         updated = pattern.sub(lambda match: match[1] + str(seed) + match[3], text)
+        if name != old_name:
+            if world(True) != old_name:
+                return "changed"
+            option = re.compile(r"(?m)^([ \t]*world_name[ \t]*:)[^#\r\n]*((?:#[^\r\n]*)?\r?)$")
+            line = 'world_name: "' + name + '"'
+            if option.search(updated):
+                updated = option.sub(lambda m: line + (" " if "#" in m[2] else "") + m[2], updated)
+            else:
+                updated = line + ("\r\n" if "\r\n" in text else "\n") + updated
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
             temporary = pathlib.Path(file.name)
             file.write(updated.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"))
         if path.read_bytes() != raw:
             return "changed"
-        temporary.replace(path)
+        worlds = root.parent / "worlds"
+        rename = old_name and name != old_name
+        if rename:
+            if (worlds / name).exists():
+                return "in use"
+            (worlds / old_name).rename(worlds / name)
+        try:
+            temporary.replace(path)
+        except OSError:
+            if rename:
+                (worlds / name).rename(worlds / old_name)
+            raise
         return "ok"
     except (OSError, UnicodeError) as exc:
         objects.messages.append(f"Could not save world seed: {exc}")

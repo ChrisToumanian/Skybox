@@ -1,4 +1,6 @@
 # One planet per server. Changing the seed or radius selects a separate save.
+# Leave blank for a first-start console prompt.
+world_name: ""
 seed: 3081991
 radius_m: 45000
 port: 25565

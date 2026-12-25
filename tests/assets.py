@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from integration import host, edit_pack
 
-sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skyasset"
+sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skypack"
 
 
 def variant(archive, out, key, name, rule=None, unsafe=False):
@@ -51,25 +51,34 @@ def fetch(client, row):
 def run(stage, target):
     shutil.copytree(stage, target, ignore=shutil.ignore_patterns("data", "cache", "*.log"))
     packs = target / "assets"
-    tv = packs / "CRT-TV.skyasset"
-    new = packs / "Jade.skyasset"
+    tv = packs / "CRT-TV.skypack"
+    new = packs / "Jade.skypack"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     (target/"world.yaml").write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                                      "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
-    edit_pack(packs / "Blocks.skyasset", {"blocks.yaml": lambda t: t.replace("starter_pier: true", "starter_pier: false")})
-    variant(sample, packs/"bad-path.skyasset", "unsafe.path", "Unsafe", unsafe=True)
-    variant(sample, packs/"bad-code.skyasset", "unsafe.code", "Unsafe",
+    edit_pack(packs / "Blocks.skypack", {"blocks.yaml": lambda t: t.replace("starter_pier: true", "starter_pier: false")})
+    variant(sample, packs/"bad-path.skypack", "unsafe.path", "Unsafe", unsafe=True)
+    variant(sample, packs/"bad-code.skypack", "unsafe.code", "Unsafe",
             'import os\nopen("bad.txt", "w")\n')
-    (packs/"bad-zip.skyasset").write_bytes(b"not a ZIP")
+    (packs/"bad-zip.skypack").write_bytes(b"not a ZIP")
     with host(target, port) as (a, b):
         assert set(a.assets) == {6, 7} and a.assets == b.assets
-        assert not (target/"world"/"bad.txt").exists() and not (target/"escape.txt").exists()
+        assert not (target/"engine"/"bad.txt").exists() and not (target/"escape.txt").exists()
+        assert set(a.icons) == set(range(8)) and a.icons == b.icons
+        assert len(set(a.icons.values())) == 8
+        with zipfile.ZipFile(tv) as z:
+            assert a.icons[6] == z.read("icon.png")
         original = fetch(a, a.assets[6])
         with zipfile.ZipFile(tv) as z:
             assert original.endswith(z.read("screen.gif"))
-        print("PASS: only validated visual data streamed, unsafe archives ignored")
+        with zipfile.ZipFile(packs/"Lit-Table.skypack") as z:
+            updated_icon = z.read("icon.png")
+        edit_pack(tv, {"icon.png": lambda _: updated_icon})
+        for peer in (a, b):
+            assert peer.read("ICON")[1] == "6" and peer.icons[6] == updated_icon
+        print("PASS: streamed icons, icon-only hot reload, unsafe archives ignored")
         variant(sample, new, "example.jade", "Locked Jade", 'def interact(event):\n    return "deny"\n')
         row = a.read("ASSET")
         assert row == b.read("ASSET") and row[1:3] == ["8", "0"]
@@ -92,11 +101,11 @@ def run(stage, target):
         assert a.read("ASSET")[7] == b.read("ASSET")[7] == "0"
         a.send("ACT 0 1 -0.75 8\nPING")
         a.read("PONG")
-        variant(tv, packs/"Another-TV.skyasset", "example.crt", "Cabin TV")
+        variant(tv, packs/"Another-TV.skypack", "example.crt", "Cabin TV")
         another = a.read("ASSET")
         assert another == b.read("ASSET") and another[1:3] == ["9", "1"]
         assert fetch(b, another) == original
-    shutil.copyfile(sample, packs/"Renamed.skyasset")
+    shutil.copyfile(sample, packs/"Renamed.skypack")
     with host(target, port) as (a, b):
         assert a.assets[8] == row and a.assets[9] == another
         assert a.blocks == b.blocks == [block]

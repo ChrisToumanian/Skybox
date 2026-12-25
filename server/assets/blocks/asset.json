@@ -7,5 +7,13 @@
   "model": "model.obj",
   "ui": "ui.xml",
   "starter": "pier.json",
+  "icons": {
+    "concrete": "concrete.png",
+    "travertine": "travertine.png",
+    "wood": "wood.png",
+    "tile": "tile.png",
+    "pot": "pot.png",
+    "lamp": "lamp.png"
+  },
   "script": "script.py"
 }

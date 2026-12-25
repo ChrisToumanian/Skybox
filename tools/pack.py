@@ -10,14 +10,14 @@ import objects
 
 
 def pack(folder, output):
-    if output.suffix != ".skyasset":
-        raise ValueError("Choose a .skyasset filename")
+    if output.suffix != ".skypack":
+        raise ValueError("Choose a .skypack filename")
     output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output.with_suffix(".skyasset.tmp")
+    temporary = output.with_suffix(".skypack.tmp")
     try:
         with zipfile.ZipFile(temporary, "w") as archive:
             for item in sorted(folder.iterdir()):
-                if item.is_file() and not item.name.startswith(".") and item.suffix != ".skyasset":
+                if item.is_file() and not item.name.startswith(".") and item.suffix != ".skypack":
                     archive.writestr(zipfile.ZipInfo(item.name), item.read_bytes(),
                                      compress_type=zipfile.ZIP_DEFLATED)
         obj = objects.read(temporary)
@@ -29,5 +29,5 @@ def pack(folder, output):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        raise SystemExit("Usage: pack.py object-folder output.skyasset")
+        raise SystemExit("Usage: pack.py object-folder output.skypack")
     pack(Path(sys.argv[1]), Path(sys.argv[2]))

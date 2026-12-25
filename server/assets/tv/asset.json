@@ -6,5 +6,6 @@
   "model": "tv.owm",
   "texture": "cabinet.jpg",
   "screen": "screen.gif",
+  "icon": "icon.png",
   "script": "script.py"
 }

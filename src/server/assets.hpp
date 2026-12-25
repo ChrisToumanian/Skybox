@@ -15,10 +15,11 @@ struct AssetHost {
     void permissions();
     std::string scanAssets();
     std::string diagnostics();
-    bool saveSeed(uint32_t current, uint32_t next);
+    std::string name;
+    bool saveSeed(uint32_t current, uint32_t next, const std::string& newName);
     double range(int material) const { return material < tv ? reach : 7.; }
     double cell(int material) const { return material < tv ? size : 1.; }
-    std::string payload(int slot);
+    std::string payload(int slot, bool icon = false);
     std::string action(uint32_t player, int key, size_t count, const Hit& h, int material, int glow = -1);
 
 private:

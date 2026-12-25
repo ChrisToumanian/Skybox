@@ -5,7 +5,7 @@
 #include <array>
 namespace skybox {
 namespace {
-enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Count };
+enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder, Count };
 int ground(const Body& b, const Planet& p, const Blocks& blocks) {
     for (const auto& o : blocks) {
         Vec q = o.axes.local(b.foot - o.center);
@@ -45,11 +45,11 @@ struct Sound::Mixer {
             master->SetVolume(0);
         WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 24000, 48000, 2, 16, 0};
         for (auto& voice : voices)
-            if (FAILED(engine->CreateSourceVoice(&voice, &format)))
+            if (FAILED(engine->CreateSourceVoice(&voice, &format, XAUDIO2_VOICE_USEFILTER)))
                 return false;
         const char* names[] = {"sand0",  "sand1",  "sand2",  "grass0", "grass1", "grass2",
                                "stone0", "stone1", "stone2", "wood0",  "wood1",  "wood2",
-                               "jump",   "land",   "place",  "remove", "wind"};
+                               "jump",   "land",   "place",  "remove", "wind", "thunder"};
         for (int i = 0; i < Count; ++i) {
             // Bundled mono PCM16 files all have a canonical 44 byte RIFF header.
             std::ifstream file(home() / "audio" / (std::string(names[i]) + ".wav"),
@@ -78,7 +78,7 @@ void Sound::start(bool muted) {
     }
     play(Wind, 0);
 }
-void Sound::play(int id, float gain, float pitch) {
+void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
     if (!mixer)
         return;
     for (int i = id == Wind ? 0 : 1; i < 10; ++i) {
@@ -96,12 +96,26 @@ void Sound::play(int id, float gain, float pitch) {
         buffer.Flags = XAUDIO2_END_OF_STREAM;
         if (id == Wind)
             buffer.LoopCount = XAUDIO2_LOOP_INFINITE;
+        XAUDIO2_VOICE_DETAILS format{};
+        mixer->master->GetVoiceDetails(&format);
+        if (format.InputChannels == 2) {
+            float stereo[] = {1.f-std::max(0.f,pan),1.f+std::min(0.f,pan)};
+            voice->SetOutputMatrix(mixer->master,1,2,stereo);
+        }
+        XAUDIO2_FILTER_PARAMETERS filter{LowPassFilter,cutoff,1.f};
+        voice->SetFilterParameters(&filter);
         voice->SetVolume(gain);
         voice->SetFrequencyRatio(pitch);
         voice->SubmitSourceBuffer(&buffer);
         voice->Start();
         return;
     }
+}
+void Sound::thunder(double distance, double pan, uint32_t seed) {
+    float volume = float(.85 / (1. + distance / 380.));
+    float pitch = .93f + .001f * float(hash32(seed) % 120);
+    // Distant thunder loses its sharp attack before the low rumble.
+    play(Thunder, volume, pitch, float(pan*.72), float(1. / (1. + distance/185.)));
 }
 void Sound::ambience(double dt, bool active, bool underwater) {
     if (!mixer)

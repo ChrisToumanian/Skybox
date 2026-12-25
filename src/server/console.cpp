@@ -4,6 +4,7 @@
 #include <fstream>
 #include <cstdio>
 #include <deque>
+#include <thread>
 
 namespace skybox {
 namespace {
@@ -122,6 +123,36 @@ struct Console::Window {
     std::ofstream file;
     int day = -1;
 
+    std::string trayCommand;
+    bool menuOpen = false;
+    void showMenu() {
+        if (menuOpen) return;
+        menuOpen = true;
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        // TrackPopupMenu runs a modal loop. Keep the server ticking and
+        // deliver its result through the host's normal command queue.
+        std::thread([host=tray,cursor] {
+            HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+                cursor.x,cursor.y,0,0,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            HMENU popup = CreatePopupMenu();
+            int choice = 0;
+            if (owner && popup) {
+                AppendMenuW(popup,MF_STRING,1,L"Open console");
+                SetMenuDefaultItem(popup,1,FALSE);
+                AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(popup,MF_STRING,2,L"Restart");
+                AppendMenuW(popup,MF_STRING,3,L"Quit");
+                SetForegroundWindow(owner);
+                choice = TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,
+                                        cursor.x,cursor.y,0,owner,nullptr);
+            }
+            if (popup) DestroyMenu(popup);
+            if (owner) DestroyWindow(owner);
+            PostMessageW(host,WM_APP+2,choice,0);
+        }).detach();
+    }
+
     static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (msg == WM_NCCREATE) {
             auto data = reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams;
@@ -132,8 +163,16 @@ struct Console::Window {
             Shell_NotifyIconW(NIM_ADD, &self->icon);
             return 0;
         }
-        if (self && msg == WM_APP+1 && (l == WM_LBUTTONUP || l == WM_RBUTTONUP)) {
-            self->show();
+        if (self && msg == WM_APP+1) {
+            if (l == WM_LBUTTONUP) self->show();
+            if (l == WM_RBUTTONUP) self->showMenu();
+            return 0;
+        }
+        if (self && msg == WM_APP+2 && self->menuOpen) {
+            self->menuOpen = false;
+            if (w == 1) self->show();
+            if (w == 2) self->trayCommand = "restart";
+            if (w == 3) self->trayCommand = "quit";
             return 0;
         }
         return DefWindowProcW(h,msg,w,l);
@@ -251,6 +290,12 @@ struct Console::Window {
         if (!tray) return {};
         MSG msg{};
         while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+        if (!trayCommand.empty()) {
+            std::string cmd;
+            cmd.swap(trayCommand);
+            log("> "+cmd);
+            return cmd;
+        }
         if (!viewer) return {};
         if (!receive(commands,pending)) {
             detach();
@@ -261,7 +306,6 @@ struct Console::Window {
         auto cmd = pending.substr(0,end);
         pending.erase(0,end+1);
         log("> "+cmd);
-        CharLowerBuffA(cmd.data(),DWORD(cmd.size()));
         return cmd;
     }
     void log(const std::string& message) {
@@ -296,8 +340,10 @@ Console::Console(bool headless) : window(std::make_unique<Window>(headless)) {
 Console::~Console() = default;
 void Console::log(const std::string& message) { window->log(message); }
 void Console::show() { window->show(); }
+std::string Console::input() { return window->read(); }
 std::string Console::command() {
-    auto cmd = window->read();
+    auto cmd = input();
+    CharLowerBuffA(cmd.data(),DWORD(cmd.size()));
     if (cmd.empty() || cmd=="status" || cmd=="players" || cmd=="restart" || cmd=="quit")
         return cmd;
     if (cmd=="help") log("status    players    restart    quit    hide    help");

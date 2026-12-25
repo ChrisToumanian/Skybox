@@ -1,6 +1,7 @@
 #version 330 core
 in vec2 uv;
 uniform sampler2D sceneTex,depthTex;
+uniform vec3 impact;
 uniform float scale;
 uniform int aa;
 out vec4 color;
@@ -141,7 +142,12 @@ void main(){
         vec3 air=mix(vec3(.72,.785,.816),vec3(.327,.393,.48),storm);
         air=mix(air,vec3(.868,.554,.33)+.115*noise(ray.xz*4.+phase*.35),dust);
         c=mix(c,air*(.22+.78*climate.x),f*.94);
-        c+=climate.z*vec3(.74,.83,.965)*(.2+.8*f);
+        if(climate.z>0.){
+            vec3 strike=impact-eye;
+            float splash=exp(-length(strike-ray*airPath)*.026);
+            float corona=exp(-length(normalize(strike+radial*130.)-ray)*4.);
+            c+=climate.z*vec3(.68,.79,1.)*(.2+.7*f+1.8*splash+1.3*corona*f);
+        }
     }
     color=vec4(c,1.);
 }

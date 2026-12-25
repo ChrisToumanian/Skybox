@@ -26,7 +26,7 @@ AssetHost::AssetHost() {
     dll = LoadLibraryExW((home() / L"runtime/python314.dll").c_str(), nullptr,
                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!dll)
-        throw std::runtime_error("Missing runtime/python314.dll. Keep the world folder beside SkyboxServer.exe.");
+        throw std::runtime_error("Missing runtime/python314.dll. Keep the engine folder beside SkyboxServer.exe.");
     load(dll, init, "Py_Initialize");
     load(dll, finish, "Py_FinalizeEx");
     load(dll, execute, "PyRun_SimpleString");
@@ -43,6 +43,9 @@ AssetHost::AssetHost() {
           planet.sprint >> planet.ocean >> planet.dayMinutes >> planet.hour >> planet.weather >>
           planet.avatars >> allowFlight >> allowTeleport))
         throw std::runtime_error("Invalid world settings");
+    name = run("host.world(True)");
+    if (!name.empty() && !validWorldName(name))
+        throw std::runtime_error("Invalid world_name in world.yaml");
     tool = "0";
 }
 AssetHost::~AssetHost() {
@@ -78,11 +81,18 @@ std::string AssetHost::scanAssets() {
     }
     return result;
 }
-bool AssetHost::saveSeed(uint32_t current, uint32_t next) {
-    return run("host.save_seed(" + std::to_string(current) + "," + std::to_string(next) + ")") == "ok";
+bool AssetHost::saveSeed(uint32_t current, uint32_t next, const std::string& newName) {
+    // Only the restricted filename alphabet is allowed into this expression.
+    if (!validWorldName(newName) || (!name.empty() && !validWorldName(name))) return false;
+    auto result=run("host.save_seed(" + std::to_string(current) + "," + std::to_string(next) +
+                    ",'" + name + "','" + newName + "')");
+    if (result!="ok") return false;
+    name=newName;
+    return true;
 }
-std::string AssetHost::payload(int slot) {
-    std::string expr = "_ow_result=host.objects.active[" + std::to_string(slot) + "].data";
+std::string AssetHost::payload(int slot, bool icon) {
+    std::string expr = icon ? "_ow_result=host.objects.thumbnail(" + std::to_string(slot) + ")"
+                            : "_ow_result=host.objects.active[" + std::to_string(slot) + "].data";
     if (execute(expr.c_str()) != 0)
         throw std::runtime_error("Missing asset payload");
     auto obj = attr(module("__main__"), "_ow_result");

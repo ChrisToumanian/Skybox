@@ -6,5 +6,6 @@
   "model": "cluster.obj",
   "size": 0.82,
   "color": "42AC91",
+  "icon": "icon.png",
   "script": "script.py"
 }

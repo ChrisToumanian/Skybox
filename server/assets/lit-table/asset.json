@@ -4,5 +4,6 @@
   "name": "Lit Table",
   "kind": "table",
   "model": "table.owm",
+  "icon": "icon.png",
   "script": "script.py"
 }

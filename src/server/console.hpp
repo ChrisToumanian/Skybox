@@ -12,6 +12,7 @@ public:
     explicit Console(bool headless);
     ~Console();
     void log(const std::string& message);
+    std::string input();
     std::string command();
     void show();
 };

@@ -1,11 +1,27 @@
 #pragma once
 #include "net.hpp"
 #include <map>
+#include <optional>
 #include <fstream>
 #include <iostream>
 namespace skybox {
 inline std::string worldName(const Planet& p) {
-    return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + (p.ocean ? "-coast" : "");
+    return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + (!p.ocean ? "" : p.continents ? "-continents" : "-coast");
+}
+// Select legacy geography per save, including when switching back to a
+// visited seed. Existing structures and character positions stay anchored.
+inline Planet savedTerrain(Planet p) {
+    p.continents = true;
+    if (!p.ocean) return p;
+    auto exists = [](const Planet& world) {
+        auto base = fs::path("data") / worldName(world);
+        return fs::exists(base.string()+".owb") || fs::exists(base.string()+".places");
+    };
+    if (!exists(p)) {
+        p.continents = false;
+        if (!exists(p)) p.continents = true;
+    }
+    return p;
 }
 class Journal {
     fs::path path;
@@ -14,6 +30,7 @@ class Journal {
 
 public:
     std::map<std::string, Body> landmarks;
+    std::optional<Body> spawnPoint;
     void load(const Planet& p) {
         path = fs::path("data") / (worldName(p) + ".places");
         if (!fs::exists(path))
@@ -27,9 +44,11 @@ public:
             Vec foot, east;
             if (!(in >> kind >> name >> foot >> east) || !validName(name) ||
                 !(fabs(foot.length() - p.radius) < 500) || !(fabs(east.length() - 1) < .001) ||
-                fabs(dot(unit(foot), east)) > .001 || (kind != 'P' && kind != 'L'))
+                fabs(dot(unit(foot), east)) > .001 || (kind != 'P' && kind != 'L' && kind != 'S'))
                 throw std::runtime_error("Invalid location in " + path.string());
-            (kind == 'P' ? players : landmarks)[name] = {orient(unit(foot), east), foot};
+            Body site{orient(unit(foot),east),foot};
+            if (kind == 'S') spawnPoint=site;
+            else (kind == 'P' ? players : landmarks)[name]=site;
         }
     }
     void remember(const std::string& name, const Body& b) {
@@ -55,6 +74,8 @@ public:
         temp += ".tmp";
         std::ofstream out(temp);
         out << std::setprecision(17);
+        if (spawnPoint)
+            out << "S Spawn " << spawnPoint->foot << ' ' << spawnPoint->axes.x << '\n';
         for (auto& [name, b] : players)
             out << "P " << name << ' ' << b.foot << ' ' << b.axes.x << '\n';
         for (auto& [name, b] : landmarks)
@@ -66,6 +87,14 @@ public:
         else
             std::cerr << "Could not save player locations.\n";
         return !dirty;
+    }
+    bool setSpawn(const Body& site) {
+        auto old=spawnPoint;
+        spawnPoint=site;
+        dirty=true;
+        if (flush()) return true;
+        spawnPoint=old;
+        return false;
     }
     bool mark(const std::string& name, const Body& b) {
         if (landmarks.size() >= 32 || landmarks.count(name))

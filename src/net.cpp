@@ -5,7 +5,7 @@ namespace skybox {
 fs::path home() {
     wchar_t path[32768];
     GetModuleFileNameW(nullptr, path, 32768);
-    return fs::path(path).parent_path() / "world";
+    return fs::path(path).parent_path() / "engine";
 }
 Network::Network() {
     WSADATA data{};

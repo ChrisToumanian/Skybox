@@ -1,5 +1,8 @@
 #include "ui.hpp"
+#include "environment.hpp"
 #include <objidl.h>
+#include <shlwapi.h>
+#include <wrl/client.h>
 using std::max;
 using std::min;
 #ifdef _MSC_VER
@@ -18,6 +21,7 @@ namespace skybox {
 // continuous white keyline. In the menu only, mask the area outside that line
 // so the live planet remains visible behind the lettering.
 struct Ui::Brand {
+    std::array<std::unique_ptr<Bitmap>, materialCount> icons;
     static std::unique_ptr<Bitmap> wordmark(const wchar_t* name, Rect crop) {
         Bitmap source((home() / "assets" / name).c_str());
         if (source.GetLastStatus() != Ok || int(source.GetWidth()) < crop.GetRight() ||
@@ -79,8 +83,13 @@ struct Layout {
         Y = H * .69f;
     }
     RectF rect(int id, const UiState& a) const {
-        if (a.equipment) {
-            float x = W - 392, y = H * .5f - 222;
+        if (a.menu() && id >= CatalogTab && id <= OpenWorld) {
+            int n = a.admin ? 3 : 2;
+            if (id - CatalogTab >= n) return {};
+            return {W*.5f - 76*n + 152*(id-CatalogTab) + 2, H*.5f-233, 148, 40};
+        }
+        if (a.page == Page::Player) {
+            float x = W*.5f + 88, y = H*.5f - 180;
             if (id == PlayerBody)
                 return {x, y, 364, 409};
             if (id == ClosePlayer)
@@ -91,6 +100,8 @@ struct Layout {
                 return {x + 18 + 111 * (id == Accessory ? 2 : id - Hand), y + 316, 105, 74};
         }
         if (a.buildMode()) {
+            if (id == AttachedItem && a.attached)
+                return {W*.5f + 94, H-56, 42, 42};
             if (id == BarBody)
                 return {W * .5f - 87, H - 56, 174, 42};
             if (id >= Control && id < Control + 4)
@@ -102,15 +113,18 @@ struct Layout {
                 if (id >= Swatch && id < Swatch + a.colors())
                     return {W * .5f - width * .5f + cell * (id - Swatch), H - 109, cell, 42};
             }
-            float x = 18, y = H * .5f - 206;
+            return {};
+        }
+        if (a.catalog()) {
+            float x = W*.5f - (a.page == Page::Player ? 452 : 263), y = H*.5f - 180;
             if (id == PanelBody)
-                return {x, y, 426, 368};
+                return {x, y, 526, 409};
             if (id == ClosePanel)
-                return {x + 383, y + 11, 34, 34};
+                return {x + 478, y + 11, 34, 34};
             if (id >= BuildingTab && id <= ClothingTab)
-                return {x + 9, y + 66 + 51 * (id - BuildingTab), 40, 42};
+                return {x + 10, y + 74 + 51 * (id - BuildingTab), 40, 42};
             if (id == ScrollTrack && a.overflow() > 0)
-                return {x + 411, y + 66, 14, 252};
+                return {x + 510, y + 74, 14, 282};
             if (isItem(id)) {
                 int index = id - Item, cell = -1;
                 if (a.category == 0 && a.canBuild() && index <= materialCount)
@@ -121,7 +135,9 @@ struct Layout {
                     cell = index - firstClothing;
                 cell -= a.scroll * UiState::columns;
                 if (cell >= 0 && cell < UiState::columns * UiState::visibleRows)
-                    return {x + 70 + 86 * (cell % UiState::columns), y + 66 + 86 * (cell / UiState::columns), 80, 80};
+                    // Include the caption in each item's click and drag target.
+                    return {x + 78 + 73 * (cell % UiState::columns),
+                            y + 74 + 98 * (cell / UiState::columns), 60, 89};
             }
             return {};
         }
@@ -134,6 +150,8 @@ struct Layout {
                 return {px + 130 <= x + 824 ? px + 11 : px - 121,
                         std::clamp(py - 17, y + 61, y + 428), 110, 34};
             }
+            if (id == Radar)
+                return {x+650,y+12,122,34};
             if (id == MapView)
                 return {x + 16, y + 60, 808, 404};
             if (id == Recenter)
@@ -145,9 +163,10 @@ struct Layout {
             return {};
         }
         if (a.page == Page::World) {
-            float x = W * .5f - 213, y = H * .5f - 208;
+            float x = W * .5f - 213, y = H * .5f - 161;
             if (id == WorldBack) return {x+396,y,30,30};
             if (a.world.confirm) {
+                if (id == WorldNameInput) return {x,y+95,426,38};
                 if (id == WorldCancel) return {x,y+343,202,40};
                 if (id == WorldConfirm) return {x+214,y+343,212,40};
                 return {};
@@ -158,6 +177,7 @@ struct Layout {
                 return {x+108*(id-TimePreset),y+124,102,32};
             if (id >= WeatherChoice && id < WeatherChoice+6)
                 return {x+72*(id-WeatherChoice),y+199,66,33};
+            if (id == SetSpawn) return {x,y+250,128,36};
             if (id == ApplyWorld) return {x+244,y+250,182,36};
             if (id == SeedInput) return {x,y+347,182,36};
             if (id == RandomSeed) return {x+190,y+347,90,36};
@@ -203,12 +223,10 @@ struct Layout {
             return a.page == Page::Paused ? RectF(L, H * .45f + 44, 189, 37) : RectF(L, Y + 67, 138, 40);
         case Resume:
             return {L, H * .45f, 189, 37};
-        case OpenWorld:
-            return a.admin ? RectF(L,H*.45f+88,189,37) : RectF();
         case Disconnect:
-            return {L, H * .45f + (a.admin ? 132 : 88), 189, 37};
+            return {L, H * .45f + 88, 189, 37};
         case Quit:
-            return {L, H * .45f + (a.admin ? 176 : 132), 189, 37};
+            return {L, H * .45f + 132, 189, 37};
         default:
             return {};
         }
@@ -216,6 +234,7 @@ struct Layout {
 };
 struct Paint : Layout {
     Graphics& g;
+    Ui::Brand* art = nullptr;
     Paint(int w, int h, Graphics& graphics) : Layout(w, h), g(graphics) {
         g.ScaleTransform(s, s);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -402,14 +421,12 @@ struct Paint : Layout {
               L"Consolas");
         if (a.page == Page::Paused) {
             label("Paused", L - 2, H * .45f - 46, 37);
-            for (int id : {Resume, OpenSettings, OpenWorld, Disconnect, Quit}) {
-                if (id == OpenWorld && !a.admin) continue;
+            for (int id : {Resume, OpenSettings, Disconnect, Quit}) {
                 RectF r = rect(id, a);
                 bool light = a.hover == id;
                 keycap(r,light);
                 label(id == Resume         ? "Resume"
                       : id == OpenSettings ? "Settings"
-                      : id == OpenWorld    ? "World"
                       : id == Disconnect   ? "Disconnect"
                                            : "Quit",
                       L + 14, r.Y + 18, 14, ivory, L"Segoe UI Semibold");
@@ -445,11 +462,24 @@ struct Paint : Layout {
         label("Enter   Connect      /      F11   Fullscreen      /      Esc   Quit", L, H - 43, 13,
               muted);
     }
+    void menuTabs(const UiState& a) {
+        SolidBrush dim(Color(64, 12, 14, 19));
+        g.FillRectangle(&dim,0.f,0.f,W,H);
+        int active = a.page == Page::Player ? PlayerTab : a.page == Page::World ? OpenWorld : CatalogTab;
+        for (int id : {CatalogTab,PlayerTab,OpenWorld}) {
+            auto r = rect(id,a);
+            if (!r.Width) continue;
+            bool selected = id == active;
+            keycap(r, a.hover == id, selected);
+            label(id == CatalogTab ? "Inventory" : id == PlayerTab ? "Player" : "Environment",
+                  r.X+74,r.Y+20,15,selected ? 0xff80e6d7 : ivory,L"Segoe UI Semibold",true);
+        }
+    }
     void worldPanel(const UiState& a) {
         const auto& d = a.world;
         constexpr DWORD teal = 0xff60e0d1, soft = 0xffb2bac9;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
-        float x = W * .5f - 213, y = H * .5f - 208;
+        float x = W * .5f - 213, y = H * .5f - 161;
         surface({x - 24, y - 20, 474, 451});
         auto button = [&](int id, const std::string& text, bool active = false, DWORD fill = 0) {
             auto r = rect(id, a);
@@ -458,8 +488,8 @@ struct Paint : Layout {
             else keycap(r,hover,active);
             label(text, r.X + r.Width/2, r.Y + r.Height/2, 13, fill ? dark : active ? teal : ivory, bold, true);
         };
-        label("World", x, y + 15, 26, ivory, bold);
-        label("ADMIN", x + 93, y + 19, 11, teal, bold);
+        label("Environment", x, y + 15, 26, ivory, bold);
+        label("ADMIN", x + 174, y + 19, 11, teal, bold);
         auto close = rect(WorldBack, a);
         float cx = close.X + 15, cy = close.Y + 15;
         DWORD ink = a.hover == WorldBack ? teal : soft;
@@ -467,7 +497,13 @@ struct Paint : Layout {
         line(cx-5, cy+5, cx+5, cy-5, ink);
         line(x, y + 47, x + 426, y + 47, 0x24ffffff, 1);
         if (d.confirm) {
-            label("Switch planets?", x, y + 98, 22, ivory, bold);
+            label("WORLD NAME", x, y+74,12,soft,bold);
+            auto field=rect(WorldNameInput,a);
+            box(field,5,0xff14151d,d.naming ? teal : 0x40ffffff);
+            if (d.naming && a.selectAll)
+                box({x+8,y+101,9.f*d.name.size()+4,25},2,0x80518ba0);
+            label(d.name+(d.naming && !a.selectAll ? "|" : ""),x+10,y+114,16,ivory,L"Consolas");
+            label(d.status,x,y+318,13,accent,bold);
             label("CURRENT SEED", x, y + 155, 11, soft, bold);
             label(std::to_string(d.seed), x, y + 179, 18, ivory, L"Consolas");
             label("NEW SEED", x + 218, y + 155, 11, soft, bold);
@@ -480,7 +516,7 @@ struct Paint : Layout {
             return;
         }
         auto two = [](int n) { return std::string(n < 10 ? "0" : "") + std::to_string(n); };
-        label("TIME OF DAY", x, y + 73, 12, soft, bold);
+        label("LOCAL TIME", x, y + 73, 12, soft, bold);
         label(two(d.minute/60) + ":" + two(d.minute%60), x + 99, y + 72, 20, ivory, L"Consolas");
         button(Freeze, d.paused ? "Clock frozen" : "Clock running", d.paused);
         auto r = rect(TimeBar, a);
@@ -499,11 +535,11 @@ struct Paint : Layout {
         static const char* times[] = {"Dawn", "Noon", "Dusk", "Night"};
         for (int i=0; i<4; ++i)
             button(TimePreset+i, times[i], d.minute == presetMinutes[i]);
-        label("WEATHER", x, y + 182, 12, soft, bold);
+        label("LOCAL WEATHER", x, y + 182, 12, soft, bold);
         static const char* weather[] = {"Auto","Clear","Rain","Storm","Fog","Dust"};
         for (int i=0; i<6; ++i)
             button(WeatherChoice+i, weather[i], d.weather == i);
-        label("Until server restart", x, y + 268, 14, soft);
+        button(SetSpawn,"Set Spawn");
         button(ApplyWorld, d.waiting ? "Applying..." : "Apply environment", false, teal);
         line(x, y + 303, x + 426, y + 303, 0x24ffffff, 1);
         label("PLANET SEED", x, y + 327, 12, soft, bold);
@@ -618,99 +654,15 @@ struct Paint : Layout {
             poly({{-9, -10}, {9, -10}, {5, -3}, {-5, -3}}, 0xff919da2);
             box({-9, -14, 18, 7}, 2, 0xff54595d, 0xffb9bec7);
             line(-7, -13, 7, -13, 0xffffedbf, 3);
-        } else if (id > tv && display(id - 1)) {
-            box({-13, 9, 4, 5}, 1, 0xff999080);
-            box({9, 9, 4, 5}, 1, 0xff999080);
-            box({-17, -12, 34, 23}, 3, 0xff82533d, 0xffecb07a, 1.4f);
-            box({-15, -10, 30, 19}, 2, 0xff29252a);
-            box({-13, -8, 20, 15}, 3, 0xff739ebb);
-            box({-11, -6, 16, 10}, 2, 0xffb7d2d5);
-            circle(11, -5, 2.1f, 0xffe3ca9a);
-            circle(11, 0, 2.1f, 0xffe3ca9a);
-            for (float y0 : {4.f, 6.f})
-                line(9, y0, 13, y0, 0xff91867c, 1.f);
-        } else if (id > tv && diffuser(id - 1)) {
-            GraphicsPath shell;
-            shell.AddBezier(-12.f, 11.f, -19.f, -21.f, 18.f, -21.f, 13.f, 11.f);
-            shell.AddBezier(13.f, 11.f, 12.f, 17.f, 8.f, 17.f, 7.f, 9.f);
-            shell.AddBezier(7.f, 9.f, 6.f, -5.f, -5.f, -5.f, -6.f, 9.f);
-            shell.AddBezier(-6.f, 9.f, -7.f, 17.f, -11.f, 17.f, -12.f, 11.f);
-            LinearGradientBrush amber(PointF(-10, -12), PointF(9, 14), Color(0xffffbd74),
-                                      Color(0xffee773e));
-            g.FillPath(&amber, &shell);
-            Pen edge(Color(0xffffca86), 1.2f);
-            g.DrawPath(&edge, &shell);
-        } else if (id > litTable + 1) {
-            DWORD color = 0xff000000 | assets[id - 1].color;
-            poly({{0, -16}, {14, -4}, {0, 15}, {-14, -4}}, color);
-            poly({{0, -16}, {14, -4}, {0, 1}, {-14, -4}}, 0x50ffffff);
-            poly({{0, 1}, {14, -4}, {0, 15}}, 0x56000000);
-        } else if (id == 4) {
-            box({-7, 13, 14, 3}, 1, 0xffad7544);
-            poly({{-5, 13}, {-3, 0}, {3, 0}, {5, 13}}, 0xff386166);
-            line(-2, 2, -2, 11, 0xff79a1a0, 1.4f);
-            line(-5, 11, 5, 11, accent, 1.4f);
-            box({-7, -11, 14, 11}, 2, 0xffffd380);
-            box({-4, -10, 6, 9}, 1, 0xfffff6cf);
-            for (float dx : {-6.f, 0.f, 6.f})
-                line(dx, -11, dx, 0, 0xff856044, 1);
-            line(-7, 0, 7, 0, 0xffc5904d, 2.5f);
-            poly({{-9, -11}, {-5, -14}, {0, -16}, {6, -14}, {9, -11}}, 0xff64868a);
-            line(-9, -11, 9, -11, 0xffe8b061, 2);
-            circle(0, -16, 1.7f, accent);
-        } else if (id == 5) {
-            LinearGradientBrush glaze(PointF(-11, 0), PointF(11, 0), Color(0xfff5ae75),
-                                      Color(0xff833723));
-            g.FillEllipse(&glaze, -11.f, -9.f, 22.f, 23.f);
-            box({-6, -15, 12, 9}, 2, 0xfff3d6ae);
-            line(-7, -14, 7, -14, 0xffa46438, 3);
-            line(-6, -15, 6, -15, 0xffffcd84, 1.4f);
-            line(-8, -7, 8, -7, 0xfff0cda7, 2);
-            line(-10, -3, 10, -3, 0xffe7b075, 1);
-            for (float dx : {-8.f, -4.f, 0.f, 4.f, 8.f}) {
-                line(dx - 2, 0, dx, -2, ivory, 1);
-                line(dx, -2, dx + 2, 0, ivory, 1);
-            }
-            line(-10, 2, 10, 2, accent, 1);
-            line(-6, 13, 6, 13, 0xffc8824a, 3);
-            line(-5, 15, 5, 15, 0xff88442d, 2);
-            line(-6, 3, -5, 6, 0x96fff8cc, 2);
+        } else if (art && art->icons[id-1]) {
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.DrawImage(art->icons[id-1].get(),RectF(-19.2f,-19.2f,38.4f,38.4f));
         } else {
-            constexpr DWORD tones[][3] = {{0xffcac8bf, 0xff9d9d96, 0xff727678},
-                                          {0xffffd3a0, 0xffdaa06c, 0xffa16b4f},
-                                          {0xffda9c69, 0xffa96740, 0xff713e2a},
-                                          {0xfffdfaf4, 0xffe7e7e9, 0xffa4abb5}};
-            auto& t = tones[id == 6 ? 3 : id - 1];
-            poly({{0, -15}, {15, -7}, {0, 1}, {-15, -7}}, t[0]);
-            poly({{-15, -7}, {0, 1}, {0, 16}, {-15, 8}}, t[1]);
-            poly({{15, -7}, {0, 1}, {0, 16}, {15, 8}}, t[2]);
-            if (id == 1) {
-                for (int j = 0; j < 52; ++j) {
-                    uint32_t k = hash32(j + 41);
-                    float u = (k % 100) * .01f, v = ((k >> 8) % 100) * .01f;
-                    float dx = (u - .5f) * 26, dy = -7 + v * 7 - 3.5f;
-                    if (j % 3 != 0) {
-                        dx = (j % 3 == 1 ? -1 : 1) * (1 + u * 13);
-                        dy = 1 - .53f * fabsf(dx) + v * 14;
-                    } else
-                        dx *= 1.f - std::abs(dy + 7) / 8;
-                    circle(dx, dy, .31f + .4f * v, k & 1 ? 0x75212229 : 0x70fff6df);
-                }
-            } else {
-                for (int j = 1; j <= 3; ++j) {
-                    float q = 3.75f * j;
-                    line(-15, -7 + q, 0, 1 + q, id == 6 ? 0x85615c5e : 0x5e743123, id == 6 ? .82f : 1.1f);
-                    line(0, 1 + q, 15, -7 + q, id == 6 ? 0x85615c5e : 0x5e542918, .86f);
-                    if (id == 6) {
-                        line(-15 + q, -7 + q * .53f, -15 + q, 8 + q * .53f, 0x85615c5e, .75f);
-                        line(q, 1 - q * .53f, q, 16 - q * .53f, 0x85615c5e, .75f);
-                    }
-                    if (id == 3 || id == 6)
-                        line(-15 + q, -7 - q * .53f, q, 1 - q * .53f, 0x8b77432f, .87f);
-                }
-            }
-            line(-14, -7, 0, .6f, 0x8dfff7e6, .9f);
-            line(0, .6f, 14, -7, 0x60fff7e6, .9f);
+            // A neutral fallback for a third party pack with no artwork.
+            DWORD color = 0xff000000 | assets[id-1].color;
+            poly({{0,-16},{14,-4},{0,15},{-14,-4}},color);
+            poly({{0,-16},{14,-4},{0,1},{-14,-4}},0x50ffffff);
+            poly({{0,1},{14,-4},{0,15}},0x56000000);
         }
         g.Restore(saved);
     }
@@ -718,6 +670,13 @@ struct Paint : Layout {
         if (!a.canBuild())
             return;
         box(rect(BarBody, a), 12, 0xf2191923, 0x99e6c397);
+        if (a.attached) {
+            auto r = rect(AttachedItem,a);
+            box(r,12,0xf2191923,0x99e6c397);
+            box({r.X+4,r.Y+4,34,34},5,a.tool ? 0xff514339 : a.hover==AttachedItem ? 0xff464450 : 0x10ffffff,
+                a.tool ? accent : 0);
+            icon(r.X+21,r.Y+21,a.material+1,.62f);
+        }
         constexpr const char* names[] = {"Select", "Move", "Rotate", "Paint"};
         for (int i = 0; i < 4; ++i) {
             auto r = rect(Control + i, a);
@@ -766,7 +725,7 @@ struct Paint : Layout {
             g.FillRectangle(&dim, 0.f, 0.f, W, H);
         }
         surface(r);
-        bool inventory = closeButton == ClosePanel && a.buildMode();
+        bool inventory = closeButton == ClosePanel && a.catalog();
         float top = inventory ? 54.f : 58.f;
         line(r.X+1,r.Y+top,r.GetRight()-1,r.Y+top,0xff141517,1);
         line(r.X+1,r.Y+top+1,r.GetRight()-1,r.Y+top+1,0x18ffffff,1);
@@ -867,14 +826,8 @@ struct Paint : Layout {
         panel(bounds, a, "Inventory");
         label("/", x+129, y+28, 15, 0xff83888c);
         label(categories[a.category], x+148, y+28, 15, grey, bold);
-        if (a.looking) {
-            keycap({x+338,y+17,34,22},false);
-            label("Alt", x+355, y+28, 12, ivory, bold, true);
-            circle(W * .5f, H * .5f, 3.4f, 0xb91a1723);
-            circle(W * .5f, H * .5f, 2.f, ivory);
-        }
-        line(x+57,y+55,x+57,y+329,0xff151618,1);
-        line(x+58,y+55,x+58,y+329,0x12ffffff,1);
+        line(x+57,y+55,x+57,y+370,0xff151618,1);
+        line(x+58,y+55,x+58,y+370,0x12ffffff,1);
         for (int id : {BuildingTab, EquipmentTab, ClothingTab}) {
             auto r = rect(id,a);
             bool active = id == BuildingTab+a.category, over = a.hover == id;
@@ -886,12 +839,12 @@ struct Paint : Layout {
         for (int i=1; i<=lastItem; ++i) {
             auto r = rect(Item+i,a);
             if (!r.Width) continue;
-            bool selected = a.tool && a.material == i-1, over = a.hover == Item+i;
-            matte(r, selected ? 0xff243941 : over ? 0xff393c40 : 0xff1b1c1e,
+            bool selected = a.attached && a.material == i-1, over = a.hover == Item+i;
+            matte({r.X,r.Y,r.Width,r.Width}, selected ? 0xff243941 : over ? 0xff393c40 : 0xff1b1c1e,
                      selected ? 0xff37505a : over ? 0xff46494d : 0xff282a2c,
                      selected ? cyan : over ? 0xff8d9599 : 0xff111214, true);
             float cx = r.X+r.Width/2;
-            icon(cx, r.Y+31, i, 1.12f);
+            icon(cx, r.Y+r.Width/2, i, .78f);
             std::string name = i == 1                ? a.labels[0]
                                : i == flashlightItem ? "Flashlight"
                                : i >= firstClothing  ? garments[i-firstClothing]
@@ -903,17 +856,25 @@ struct Paint : Layout {
                 if (selected && (display(i-1) || diffuser(i-1)))
                     detail += "    /    " + keyName(a.physical('R')) + "   Glow";
             }
-            // The footer carries the full name for downloaded assets.
-            Font font(bold, 12.f, FontStyleRegular, UnitPixel);
+            // Wrap two-word labels below the square. The footer shows the full name.
+            Font font(bold, 11.5f, FontStyleRegular, UnitPixel);
             SolidBrush text(Color(selected ? cyan : 0xffeff1f2));
             StringFormat format(StringFormat::GenericTypographic());
             format.SetAlignment(StringAlignmentCenter);
             format.SetFormatFlags(StringFormatFlagsNoWrap);
+            format.SetLineAlignment(StringAlignmentCenter);
             format.SetTrimming(StringTrimmingEllipsisCharacter);
             std::wstring wide(name.begin(),name.end());
-            g.DrawString(wide.c_str(),int(wide.size()),&font,RectF(r.X+3,r.Y+55,r.Width-6,22),&format,&text);
+            auto caption = [&](const std::wstring& part, float top) {
+                g.DrawString(part.c_str(),int(part.size()),&font,
+                             RectF(r.X-1,top,r.Width+2,14),&format,&text);
+            };
+            auto split = wide.size() > 8 ? wide.find(L' ') : std::wstring::npos;
+            caption(wide.substr(0,split), r.Y+62);
+            if (split != std::wstring::npos)
+                caption(wide.substr(split+1), r.Y+75);
             if (equipped) {
-                float px = r.GetRight()-11, py = r.Y+11;
+                float px = r.GetRight()-8, py = r.Y+8;
                 line(px-4,py,px-1,py+3,cyan,1.7f);
                 line(px-1,py+3,px+4,py-3,cyan,1.7f);
             }
@@ -925,17 +886,23 @@ struct Paint : Layout {
             box({r.X+5, r.Y+(r.Height-size)*a.scroll/a.overflow(), 4, size}, 2,
                 a.hover == ScrollTrack ? cyan : 0xff9da1a5);
         }
-        line(x+1,y+330,bounds.GetRight()-1,y+330,0xff101112,1);
-        line(x+1,y+331,bounds.GetRight()-1,y+331,0x17ffffff,1);
+        line(x+1,y+370,bounds.GetRight()-1,y+370,0xff101112,1);
+        line(x+1,y+371,bounds.GetRight()-1,y+371,0x17ffffff,1);
         if (!count) label("No tools",x+74,y+97,14,grey);
         if (detail.size()>36) detail=detail.substr(0,33)+"...";
-        label(detail, x+17,y+349,13,cyan,bold);
-        label(std::to_string(count)+(count==1 ? " item" : " items"),x+374,y+349,13,grey,bold,true);
+        label(detail, x+17,y+390,13,cyan,bold);
+        label(std::to_string(count)+(count==1 ? " item" : " items"),x+477,y+390,13,grey,bold,true);
         if (a.hover >= BuildingTab && a.hover <= ClothingTab && !a.dragging()) {
             auto tab = rect(a.hover,a);
             float cx = tab.GetRight()+56, cy = tab.Y+21;
             matte({cx-48,cy-15,96,30},0xff262729,0xff141517,0xff525659);
             label(categories[a.hover-BuildingTab],cx,cy,13,ivory,bold,true);
+        }
+    }
+    void buildBar(const UiState& a) {
+        if (a.looking && a.page != Page::Edit) {
+            circle(W*.5f,H*.5f,3.4f,0xb91a1723);
+            circle(W*.5f,H*.5f,2.f,ivory);
         }
         bar(a);
         if (a.showPalette()) {
@@ -1024,8 +991,12 @@ struct Paint : Layout {
         label(e.valid ? title : "Position blocked", cx, 42, 15, e.valid ? ivory : gold,
               L"Segoe UI Semibold", true);
     }
-    void map(const UiState& a, cartography::RegionImage& globe, cartography::RegionImage& detail) {
+    void map(const UiState& a, cartography::RegionImage& globe, cartography::RegionImage& detail, Planet planet) {
         panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "World map");
+        label(a.worldName, W*.5f-261, H*.5f-234, 15, muted, L"Segoe UI Semibold");
+        auto toggle=rect(Radar,a);
+        keycap(toggle,a.hover==Radar,a.radar);
+        label("Weather radar",toggle.X+61,toggle.Y+17,14,a.radar ? 0xff80e6d7 : ivory,L"Segoe UI Semibold",true);
         auto r = rect(MapView, a);
         box(r, 5, 0xff244157);
         if (!globe.pixels.empty() || !detail.pixels.empty()) {
@@ -1057,6 +1028,61 @@ struct Paint : Layout {
             };
             layer(globe);
             layer(detail);
+            // Sample the same solar direction as the sky, in map coordinates.
+            // Evaluate longitude once per column, latitude once per row.
+            Vec sun = sunlight(a.solarMinute/60.);
+            constexpr int nx=404, ny=202;
+            std::array<double,nx> longitude;
+            std::vector<uint32_t> twilight(nx*ny);
+            for (int ix=0; ix<nx; ++ix) {
+                double lon=(a.mapX-.5+((ix+.5)/nx-.5)/a.mapZoom)*24*solarRad;
+                longitude[ix]=cos(lon)*sun.x+sin(lon)*sun.z;
+            }
+            for (int iy=0; iy<ny; ++iy) {
+                double theta=(a.mapY+((iy+.5)/ny-.5)/a.mapZoom)*12*solarRad;
+                double up=cos(theta)*sun.y, lateral=sin(theta);
+                for (int ix=0; ix<nx; ++ix) {
+                    double elevation=up+lateral*longitude[ix];
+                    DWORD alpha = DWORD(151*(1-smooth(-.26,.025,elevation)));
+                    twilight[iy*nx+ix]=elevation<0 ? (alpha<<24)|0x0c173c :
+                        (DWORD(55*(1-smooth(0,.14,elevation)))<<24)|0xffbe78;
+                }
+            }
+            Bitmap shade(nx,ny,4*nx,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(twilight.data()));
+            g.DrawImage(&shade,r);
+            if (a.radar) {
+                // Light, low-resolution forecast layer. Sample the same field
+                // as the client sky without rebuilding the shaded terrain.
+                planet.weather=a.climate;
+                constexpr int cols=360,rows=180;
+                std::vector<uint32_t> radar(cols*rows);
+                for (int ix=0;ix<cols;++ix) {
+                    double lon=(a.mapX-.5+((ix+.5)/cols-.5)/a.mapZoom)*24*solarRad;
+                    Vec axis{cos(lon),0,sin(lon)};
+                    for (int iy=0;iy<rows;++iy) {
+                        double theta=(a.mapY+((iy+.5)/rows-.5)/a.mapZoom)*12*solarRad;
+                        Vec n=axis*sin(theta)+Vec{0,cos(theta),0};
+                        double cover=cloudCover(planet,a.radarFronts,n,a.weatherSecond);
+                        double rain=weatherAt(planet,a.radarFronts,n,a.weatherSecond).x;
+                        DWORD color=(DWORD(104*smooth(.22,.88,cover))<<24)|0xe6effb;
+                        if (rain>.035) {
+                            DWORD alpha=DWORD(93+118*smooth(.035,.69,rain));
+                            color=(alpha<<24)|(rain>.83 ? 0x9389ff : rain>.48 ? 0x2bacf4 : 0x6be4e9);
+                        }
+                        radar[iy*cols+ix]=color;
+                    }
+                }
+                Bitmap layerImage(cols,rows,4*cols,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(radar.data()));
+                g.DrawImage(&layerImage,r);
+            }
+            for (int sign : {-1,1}) {
+                double lon=atan2(sign*sun.z,sign*sun.x)/(24*solarRad);
+                float sx=cx+w*float(std::remainder(.5+lon-a.mapX,1.));
+                float sy=cy+h*float(acos(sign*sun.y)/(12*solarRad)-a.mapY);
+                circle(sx,sy,13,sign>0 ? 0x65ffda83 : 0x88415172);
+                circle(sx,sy,7,sign>0 ? 0xffffedaa : 0xffd9e9ff);
+                if (sign<0) circle(sx+3,sy-2,6,0xff344260);
+            }
             float px = cx + w * float(std::remainder(a.playerX - a.mapX, 1.)),
                   py = cy + h * float(a.playerY - a.mapY);
             circle(px, py, 13, 0x70ffffff);
@@ -1073,7 +1099,14 @@ struct Paint : Layout {
             label("Teleport", b.X + 55, b.Y + 17, 14, dark, L"Segoe UI Semibold", true);
         }
         float x = r.X + 17, y = r.GetBottom() + 30;
-        for (auto row : {std::pair<DWORD, const char*>{0xff478a9c, "Ocean"},
+        if (a.radar) {
+            for (auto entry : {std::pair<DWORD,const char*>{0xffe6effb,"Clouds"},
+                               {0xff6be4e9,"Light rain"},{0xff2bacf4,"Rain"},{0xff9389ff,"Storm"}}) {
+                circle(x,y,4.5f,entry.first);
+                label(entry.second,x+11,y,13);
+                x+=108;
+            }
+        } else for (auto row : {std::pair<DWORD, const char*>{0xff478a9c, "Ocean"},
                          {0xffe2bb85, "Desert"},
                          {0xffa1b16b, "Grassland"},
                          {0xff438267, "Forest"},
@@ -1092,6 +1125,7 @@ struct Paint : Layout {
                   true);
         }
     }
+    float chatTop=0;
     void chat(const UiState& a) {
         if (!a.chatting && (!a.chatVisible || a.chat.empty())) return;
         constexpr float width = 440;
@@ -1115,17 +1149,20 @@ struct Paint : Layout {
             return true;
         };
         if (a.chatting) {
-            row(L">   "+a.chatInput+L"|",true,ivory);
+            bool admin = _wcsicmp(a.chatInput.c_str(),L"/setspawn")==0;
+            row(L">   "+a.chatInput+L"|",true,admin ? 0xffff7545 : ivory);
             base -= 4;
         }
         int count = 0;
-        for (auto i=a.chat.rbegin(); i!=a.chat.rend() && count < (a.chatting ? 7 : 3); ++i,++count) {
+        for (auto i=a.chat.rbegin()+std::min(int(a.chat.size()),a.chatScroll); i!=a.chat.rend() && count < (a.chatting ? 7 : 3); ++i,++count) {
             if (!row(i->sender.empty() ? i->body : i->sender + L"    \u00b7    " + i->body,
-                     false, i->sender.empty() ? 0xff9ee3ef : ivory)) break;
+                     false, i->adminCommand ? 0xffff7545 : i->sender.empty() ? 0xff9ee3ef : ivory)) break;
         }
         if (a.chatting) {
             box({22,base-32,width,31},4,0xf2282b2e);
-            label("World chat",37,base-17,14,0xff9ee3ef,L"Segoe UI Semibold");
+            chatTop=base-32;
+            label(a.chatScroll ? "World chat    +" + std::to_string(a.chatScroll) : "World chat",
+                  37,base-17,14,0xff9ee3ef,L"Segoe UI Semibold");
             label("Enter   Send       Esc   Close       /help",236,base-17,12,muted);
         }
     }
@@ -1152,7 +1189,7 @@ struct Paint : Layout {
             for (int i = 0; i < int(a.bindings.size()); ++i)
                 hint(keyName(a.bindings[i]), actions[i]);
             hint("1 - 4", "Build controls");
-            hint("Alt", "Hold for build pointer");
+            hint("Shift", "Hold for build pointer");
             hint("Right click", "Remove while building");
             hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");
@@ -1204,7 +1241,7 @@ void changeTime(UiState& a, int w, int h, int x) {
 }
 void Ui::prepareMap(const Planet& p) {
     if ((pendingMap.valid() || !atlas.pixels.empty()) && mapPlanet.seed == p.seed &&
-        mapPlanet.radius == p.radius && mapPlanet.ocean == p.ocean)
+        mapPlanet.radius == p.radius && mapPlanet.ocean == p.ocean && mapPlanet.continents == p.continents)
         return;
     atlas = {};
     detail = {};
@@ -1215,8 +1252,11 @@ void Ui::prepareMap(const Planet& p) {
 int hitButton(int w, int h, int x, int y, const UiState& a) {
     Layout m(w, h);
     auto hit = [&](int id) { return m.rect(id, a).Contains(x / m.s, y / m.s); };
+    if (a.menu() && !a.world.confirm && !a.world.waiting)
+        for (int id : {CatalogTab,PlayerTab,OpenWorld})
+            if (hit(id)) return id;
     if (a.page == Page::World) {
-        for (int id = WorldBack; id < WeatherChoice + 6; ++id)
+        for (int id = WorldBack; id <= SetSpawn; ++id)
             if (hit(id)) return id;
         return None;
     }
@@ -1231,7 +1271,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                     return KeyButton + i;
         }
     }
-    if (a.equipment) {
+    if (a.page == Page::Player) {
         for (int id : {int(ClosePlayer), int(Accessory), int(Hand), Hand + 1})
             if (hit(id))
                 return id;
@@ -1241,7 +1281,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         if (hit(PlayerBody))
             return PlayerBody;
     }
-    if (a.buildMode()) {
+    if (a.catalog()) {
         for (int i = BuildingTab; i <= ClothingTab; ++i)
             if (hit(i))
                 return i;
@@ -1254,6 +1294,10 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
             return ScrollTrack;
         if (hit(PanelBody))
             return PanelBody;
+        return None;
+    }
+    if (a.buildMode()) {
+        if (hit(AttachedItem)) return AttachedItem;
         if (!a.canBuild())
             return None;
         for (int i = 0; i < 4; ++i)
@@ -1276,7 +1320,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
     }
     if (a.page == Page::Map) {
         if (a.targetMap && a.canTeleport && hit(Teleport)) return Teleport;
-        for (int i = ClosePanel; i <= ZoomOut; ++i)
+        for (int i = ClosePanel; i <= Radar; ++i)
             if (hit(i))
                 return i;
     }
@@ -1305,6 +1349,23 @@ Ui::Ui() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 }
+void Ui::loadIcon(int slot, const std::string& png) {
+    auto& icon = brand->icons.at(slot);
+    icon.reset();
+    cached.clear();
+    if (png.size()<24 || png.size()>16384 || png.compare(0,8,"\x89PNG\r\n\x1a\n") ||
+        png.compare(12,4,"IHDR") || png.compare(16,3,"\0\0\0",3) || png.compare(20,3,"\0\0\0",3) ||
+        png[19]!=png[23] || BYTE(png[19])>128 || !png[19]) return;
+    Microsoft::WRL::ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(png.data()),UINT(png.size())));
+    if (!stream) return;
+    Bitmap source(stream.Get());
+    UINT size = BYTE(png[19]);
+    if (source.GetLastStatus()!=Ok || source.GetWidth()!=size || source.GetHeight()!=size) return;
+    auto copy=std::make_unique<Bitmap>(size,size,PixelFormat32bppPARGB);
+    Graphics g(copy.get());
+    if (g.DrawImage(&source,0,0)==Ok) icon=std::move(copy);
+}
 Ui::~Ui() {
     glDeleteTextures(1, &tagAtlas);
     glDeleteTextures(1, &texture);
@@ -1315,7 +1376,7 @@ void Ui::draw(int w, int h, const UiState& a) {
     glBindTexture(GL_TEXTURE_2D, texture);
     std::ostringstream key;
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
-        << a.tool << a.help << a.equipment << a.address << '|' << a.message;
+        << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.selected << '|' << a.landmark;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld << '|' << a.overlap;
     for (auto& name : a.marks)
@@ -1338,12 +1399,12 @@ void Ui::draw(int w, int h, const UiState& a) {
         key << '|' << v;
     if (a.dragging())
         key << '|' << a.drag << '|' << a.origin << '|' << a.mx << '|' << a.my;
-    key << '|' << a.chatRevision << '|' << a.chatting << a.chatVisible;
+    key << '|' << a.chatRevision << '|' << a.chatting << a.chatVisible << a.chatScroll;
     key << '|' << a.canFly << a.canTeleport << a.hasBlocks;
     if (a.page == Page::World) {
         auto& d = a.world;
         key << '|' << d.input << '|' << d.status << '|' << d.minute << '|' << d.weather
-            << d.paused << d.typing << d.confirm << d.waiting;
+            << d.paused << d.typing << d.confirm << d.waiting << d.name << d.naming;
     }
     if (a.page == Page::Map) {
         key << '|' << a.targetMap << '|' << a.mapDownX << '|' << a.mapDownY;
@@ -1363,7 +1424,8 @@ void Ui::draw(int w, int h, const UiState& a) {
                 std::async(std::launch::async, cartography::make, mapPlanet, a.mapX, a.mapY, zoom);
         }
         key << '|' << detail.pixels.size() << '|' << detail.x << '|' << detail.y << '|' << detail.zoom;
-        key << '|' << atlas.pixels.size() << '|' << a.mapX << '|' << a.mapY << '|' << a.mapZoom << '|'
+        key << '|' << a.radar << '|' << (a.radar ? a.weatherSecond : 0) << '|' << a.climate;
+        key << '|' << a.solarMinute << '|' << atlas.pixels.size() << '|' << a.mapX << '|' << a.mapY << '|' << a.mapZoom << '|'
             << a.playerX << '|' << a.playerY;
     }
     if (key.str() == cached)
@@ -1373,22 +1435,28 @@ void Ui::draw(int w, int h, const UiState& a) {
     {
         Graphics g(&bitmap);
         Paint paint(w, h, g);
-        if (a.buildMode() || a.page == Page::Player) {
+        paint.art = brand.get();
+        if (a.menu()) paint.menuTabs(a);
+        if (a.buildMode() || a.catalog()) {
             if (a.page == Page::Edit)
                 paint.editor(a);
             if (a.buildMode())
+                paint.buildBar(a);
+            else
                 paint.inventory(a);
-            if (a.equipment)
+            if (a.page == Page::Player)
                 paint.wear(a);
             paint.dragged(a);
         } else if (a.page == Page::Map)
-            paint.map(a, atlas, detail);
+            paint.map(a, atlas, detail, mapPlanet);
         else if (a.page == Page::World)
             paint.worldPanel(a);
         else if (a.page == Page::Settings)
             paint.settings(a);
-        else if (a.page == Page::Play)
+        else if (a.page == Page::Play) {
             paint.play(a);
+            chatTop=paint.chatTop;
+        }
         else if (a.page == Page::Travel)
             paint.travel(a);
         else

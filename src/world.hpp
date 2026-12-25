@@ -49,7 +49,7 @@ struct Planet {
     bool ocean = true;
     double dayMinutes = 45, hour = 6.55;
     int weather = 0;
-    bool avatars = true;
+    bool avatars = true, continents = true;
     Vec tile{1, 1, 1};
 };
 inline double hourAt(const Planet& p, double seconds) {
@@ -57,7 +57,7 @@ inline double hourAt(const Planet& p, double seconds) {
 }
 struct Sample {
     double height, wash, rock;
-    double heat = 0, moisture = 0;
+    double heat = 0, moisture = 0, river = 0;
 };
 uint32_t hash32(uint32_t n);
 double noise(Vec p, uint32_t seed);

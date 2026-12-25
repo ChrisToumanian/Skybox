@@ -15,10 +15,29 @@ std::string digest(const std::string& data) {
         out << std::setw(2) << unsigned(byte);
     return out.str();
 }
-fs::path cached(const Asset& a) {
-    return home() / "cache" / (a.digest + ".bin");
-}
 } // namespace
+fs::path Visuals::cached(const Asset& a) const {
+    return folder / (a.digest + ".bin");
+}
+bool Visuals::open(const std::string& world) {
+    if (!validWorldName(world)) return false;
+    std::error_code ec;
+    auto previous=folder;
+    folder=home().parent_path()/"worlds"/world/"cache";
+    fs::create_directories(folder,ec);
+    if (!ec && previous!=folder && !previous.empty()) {
+        for (const auto& a : assets) {
+            if (!a.ready || a.digest.empty()) continue;
+            fs::copy_file(previous/(a.digest+".bin"),cached(a),fs::copy_options::skip_existing,ec);
+        }
+    }
+    return true;
+}
+void Visuals::cacheIcon(const std::string& png) const {
+    if (folder.empty() || png.empty()) return;
+    std::ofstream out(folder/(digest(png)+".png"),std::ios::binary);
+    out.write(png.data(),png.size());
+}
 
 bool Visuals::accept(Furniture& furniture, int slot, const std::string& data, bool cache) {
     auto& a = assets[slot];
@@ -27,7 +46,7 @@ bool Visuals::accept(Furniture& furniture, int slot, const std::string& data, bo
     a.ready = furniture.load(slot, data);
     if (a.ready && cache) {
         std::error_code ec;
-        fs::create_directories(home() / "cache", ec);
+        fs::create_directories(folder, ec);
         if (!ec) {
             auto path = cached(a);
             std::ofstream out(path, std::ios::binary);

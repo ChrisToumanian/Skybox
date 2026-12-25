@@ -1,4 +1,5 @@
 #include "assets.hpp"
+#include "environment.hpp"
 #include "console.hpp"
 #include "journal.hpp"
 #include <chrono>
@@ -101,12 +102,13 @@ struct Peer {
 
 struct WorldState {
     Planet planet;
+    Forecasts fronts;
     Blocks blocks;
     Save save;
     Journal journal;
     uint32_t nextObject = 1;
     std::map<std::string, Body> atlas;
-    explicit WorldState(Planet p) : planet(p), save(planet) {}
+    explicit WorldState(Planet p) : planet(savedTerrain(p)), save(planet) {}
     void load(const AssetHost& cfg) {
         save.read(blocks, nextObject);
         journal.load(planet);
@@ -122,8 +124,11 @@ struct WorldState {
     }
     Body arrival(const std::string& name, uint32_t entropy) const {
         Body body;
-        if (!journal.restore(name, body) || blocked(body.foot))
-            body = spawn(planet, entropy, blocks);
+        if (!journal.restore(name,body) || blocked(body.foot)) {
+            if (journal.spawnPoint && !blocked(journal.spawnPoint->foot))
+                body=*journal.spawnPoint;
+            else body=spawn(planet,entropy,blocks);
+        }
         body.velocity = {};
         return body;
     }
@@ -159,7 +164,7 @@ struct WorldState {
 };
 
 class Server {
-    AssetHost cfg;
+    AssetHost& cfg;
     WorldState world{cfg.planet};
     Console& console;
     Channel listener;
@@ -210,7 +215,11 @@ class Server {
         p.net.sendLine("ARRIVE", site.foot, site.axes.x, name);
     }
     std::unordered_set<std::string> admins;
-    std::array<std::string, materialCount> catalog, payloads;
+    std::array<std::string, materialCount> catalog, payloads, thumbnails;
+    void sendIcon(Peer& p, int slot) {
+        p.net.sendLine("ICON",slot,thumbnails[slot].size());
+        p.net.out += thumbnails[slot];
+    }
     std::string lastTriangles;
     void sendModel(Peer& p) {
         std::istringstream triangles(cfg.triangles);
@@ -225,6 +234,13 @@ class Server {
         std::string text;
         while (std::getline(diagnostics,text)) console.log(text);
         if (update.empty()) return;
+        for (int slot=0; slot<materialCount; ++slot) {
+            auto icon=cfg.payload(slot,true);
+            if (icon==thumbnails[slot]) continue;
+            thumbnails[slot]=std::move(icon);
+            for (auto& peer : players)
+                if (peer.ready) sendIcon(peer,slot);
+        }
         auto tris = std::move(lastTriangles);
         lastTriangles = cfg.triangles;
         if (oldTool != cfg.tool || oldPalette != cfg.palette || tris != cfg.triangles) {
@@ -307,6 +323,13 @@ class Server {
             permissions(peer);
         }
     }
+    void presence(const Peer& p, bool joined) {
+        const char* action=joined ? "joined" : "left";
+        for (auto& peer:players)
+            if (peer.ready && (joined || peer.id!=p.id))
+                peer.net.sendLine("PRESENCE",p.label,action);
+        console.log(p.label+" "+action+".");
+    }
     void join(Peer& p) {
         p.body = world.arrival(p.name, entropy());
         p.ready = true;
@@ -314,14 +337,16 @@ class Server {
         p.net.sendLine("WELCOME", protocol, world.planet.seed, world.planet.radius, world.planet.walk, world.planet.sprint,
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
-                       world.planet.avatars, seconds(), cfg.palette, "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
+                       world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
                        "FURNITURE", p.label);
+        for (int slot=0; slot<materialCount; ++slot)
+            if (!thumbnails[slot].empty()) sendIcon(p,slot);
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
         sendModel(p);
         snapshot(p);
-        console.log(p.label + " joined.");
+        presence(p,true);
     }
     size_t blockCount() const {
         return std::count_if(world.blocks.begin(), world.blocks.end(),
@@ -448,15 +473,25 @@ class Server {
                 world.journal.remember(peer.name, peer.body);
         return world.journal.flush();
     }
+    void sendEnvironment(Peer& p) {
+        std::ostringstream zones;
+        zones << std::setprecision(13) << world.fronts.size();
+        for (auto& f : world.fronts) zones << ' ' << f.center << ' ' << f.kind;
+        p.net.sendLine("ENV", world.planet.hour, world.planet.dayMinutes, world.planet.weather, zones.str());
+    }
     void snapshot(Peer& p) {
+        if (!world.fronts.empty()) sendEnvironment(p);
         for (const auto& entry : world.journal.landmarks)
             p.net.sendLine("MARK", entry.first);
         for (const auto& b : world.blocks)
             p.sendBlock(b);
         p.net.sendLine("READY");
     }
-    void switchSeed(Peer& actor, uint32_t next) {
+    void switchSeed(Peer& actor, uint32_t next, const std::string& name) {
         auto fail = [&](const char* text) { actor.net.sendLine("WORLD_ERROR", text); };
+        if (!validWorldName(name)) return fail("Invalid world name.");
+        if (name!=cfg.name && fs::exists(home().parent_path()/"worlds"/name))
+            return fail("That world name is already in use.");
         if (next == world.planet.seed)
             return fail("Choose a different seed.");
         if (Clock::now() - lastSwitch < std::chrono::seconds(2))
@@ -475,7 +510,11 @@ class Server {
             for (auto& peer : players)
                 if (peer.ready)
                     arrivals[peer.id] = candidate.arrival(peer.name, entropy());
-            if (!cfg.saveSeed(world.planet.seed, next))
+            // Windows will not rename a directory held as the working directory.
+            fs::current_path(home());
+            bool saved = cfg.saveSeed(world.planet.seed,next,name);
+            fs::current_path(home().parent_path()/"worlds"/cfg.name);
+            if (!saved)
                 return fail("Check world.yaml for changes or write errors.");
             world = std::move(candidate);
             cfg.planet.seed = next;
@@ -493,7 +532,7 @@ class Server {
                 peer.stride = peer.yaw = peer.pitch = peer.idle = 0;
                 peer.credit = 15;
                 peer.lastTravel = {};
-                peer.net.sendLine("PLANET", transition, next, peer.body.foot, peer.body.axes.x);
+                peer.net.sendLine("PLANET", transition, next, peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name));
                 snapshot(peer);
             }
             console.log(actor.label + " switched to seed " + std::to_string(next));
@@ -502,7 +541,7 @@ class Server {
             fail("Could not load this seed. Check the server console.");
         }
     }
-    void administer(Peer& p, std::istringstream& input, bool regenerate) {
+    void administer(Peer& p, std::istringstream& input, const std::string& command) {
         if (Clock::now() - p.management < std::chrono::milliseconds(250)) {
             p.net.sendLine("WORLD_ERROR", "Wait a moment before applying more changes.");
             return;
@@ -515,36 +554,53 @@ class Server {
             return;
         }
         std::string extra;
-        if (regenerate) {
+        if (command == "SETSPAWN") {
+            Body site=p.body;
+            site.axes=orient(site.axes.y,site.axes.world({cos(p.yaw),0,sin(p.yaw)}));
+            site.velocity={};
+            if (input >> extra || world.blocked(site.foot))
+                return p.net.sendLine("WORLD_ERROR","Choose an unobstructed spawn.");
+            if (!world.journal.setSpawn(site))
+                return p.net.sendLine("WORLD_ERROR","Could not save the spawn point.");
+            return p.net.sendLine("SPAWN_OK");
+        }
+        if (command == "REGENERATE") {
             int64_t current, next;
-            if (!(input >> current >> next) || input >> extra || current != world.planet.seed ||
+            if (!(input >> current >> next) || current != world.planet.seed ||
                 next < 0 || next > UINT32_MAX)
                 p.net.sendLine("WORLD_ERROR", "Invalid seed or planet changed.");
-            else
-                switchSeed(p, uint32_t(next));
+            else {
+                std::string name=cfg.name;
+                input >> std::ws;
+                if (!input.eof() && (!(input >> std::quoted(name)) || input >> extra))
+                    return p.net.sendLine("WORLD_ERROR","Invalid world name.");
+                switchSeed(p, uint32_t(next),name);
+            }
             return;
         }
         int minute, paused, weather;
         if (!(input >> minute >> paused >> weather) || input >> extra || minute < -1 ||
-            minute >= 1440 || paused < 0 || paused > 1 || weather < 0 || weather > 5) {
+            minute >= 1440 || paused < 0 || paused > 1 || weather < -1 || weather > 5) {
             p.net.sendLine("WORLD_ERROR", "Invalid environment settings.");
             return;
         }
         auto& planet = world.planet;
         double elapsed = seconds();
-        double hour = minute < 0 ? hourAt(planet, elapsed) : minute / 60.;
-        planet.dayMinutes = paused ? 0. : normalDay;
-        // Keep the epoch shared with movement, weather and animated assets.
-        planet.hour = 0.;
-        planet.hour = std::fmod(hour + 24. - hourAt(planet, elapsed), 24.);
-        planet.weather = weather;
+        double hour = minute < 0 ? localHour(planet,elapsed,p.body.foot) : minute/60.;
+        // The clock describes the sun over the prime meridian. A time entered
+        // by the host is solar time at the host's server-verified position.
+        if (minute >= 0 || (planet.dayMinutes == 0) != bool(paused)) {
+            planet.dayMinutes = paused ? 0. : normalDay;
+            planet.hour = 0.;
+            planet.hour = wrapHour(hour-localHour(planet,elapsed,p.body.foot));
+        }
+        if (weather >= 0) setWeather(planet,world.fronts,p.body.foot,weather);
         for (auto& peer : players)
-            if (peer.ready)
-                peer.net.sendLine("ENV", planet.hour, planet.dayMinutes, planet.weather);
+            if (peer.ready) sendEnvironment(peer);
         p.net.sendLine("WORLD_OK");
         console.log(p.label + " set time to " + std::to_string(int(hour)) +
                     (int(hour*60)%60 < 10 ? ":0" : ":") + std::to_string(int(hour*60)%60) +
-                    (paused ? " (frozen)" : " (running)") + ", weather " + std::to_string(weather) + ".");
+                    (paused ? " (frozen)" : " (running)") + ", local weather " + std::to_string(weatherChoice(planet,world.fronts,p.body.foot)) + ".");
     }
     bool message(Peer& p, const std::string& line, bool& moved) {
         std::istringstream s(line);
@@ -607,8 +663,8 @@ class Server {
                     other.net.sendLine("CHAT", p.label, text);
             return true;
         }
-        if (kind == "ENV" || kind == "REGENERATE") {
-            administer(p, s, kind == "REGENERATE");
+        if (kind == "ENV" || kind == "REGENERATE" || kind == "SETSPAWN") {
+            administer(p, s, kind);
             if (p.sync) moved = false;
             return true;
         }
@@ -747,7 +803,7 @@ class Server {
     }
 
 public:
-    explicit Server(Console& output) : console(output) {}
+    Server(Console& output, AssetHost& config) : cfg(config), console(output) {}
     bool start() {
         listener.listenOn(cfg.bind, cfg.port);
         refreshAdmins();
@@ -757,7 +813,7 @@ public:
             std::string names;
             for (auto& p : players)
                 if (p.ready) names += (names.empty() ? "" : ", ") + p.label;
-            console.log("Seed " + std::to_string(world.planet.seed) + "   |   " +
+            console.log(cfg.name + "   |   Seed " + std::to_string(world.planet.seed) + "   |   " +
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
@@ -774,7 +830,7 @@ public:
                     restart = cmd == "restart";
                     break;
                 }
-                console.log("Cannot save positions. Check world/data and try again.");
+                console.log("Cannot save positions. Check the world data folder and try again.");
             }
             auto now = Clock::now();
             if (now - lastAdmins > std::chrono::seconds(1)) {
@@ -852,9 +908,8 @@ public:
                 if (!ok && p.ready) {
                     world.journal.remember(p.name, p.body);
                     world.journal.flush();
+                    presence(p,false);
                 }
-                if (!ok && p.ready)
-                    console.log(p.label + " left.");
                 return !ok;
             });
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -884,7 +939,35 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         while (running) {
             try {
                 assets = {};
-                Server server(console);
+                fs::current_path(home());
+                AssetHost config;
+                if (config.name.empty()) {
+                    std::string chosen = headless ? "Skybox" : "";
+                    if (!headless) console.log("What would you like to name your world?");
+                    while (running && chosen.empty()) {
+                        chosen=console.input();
+                        if (chosen=="quit") { running=false; break; }
+                        if (chosen=="restart") { chosen.clear(); console.log("Enter a world name"); }
+                        if (!chosen.empty() && !validWorldName(chosen)) {
+                            console.log("Use 1 to 32 letters, numbers, spaces, hyphens or underscores.");
+                            chosen.clear();
+                        }
+                        Sleep(25);
+                    }
+                    if (!running) break;
+                    // Existing installations keep a backup in world/data.
+                    auto target=home().parent_path()/"worlds"/chosen;
+                    fs::create_directories(target);
+                    auto legacy=home().parent_path()/"world"/"data";
+                    if (fs::exists(legacy) && !fs::exists(target/"data"))
+                        fs::copy(legacy,target/"data",fs::copy_options::recursive);
+                    if (!config.saveSeed(config.planet.seed,config.planet.seed,chosen))
+                        throw std::runtime_error("Could not save the world name.");
+                }
+                auto folder=home().parent_path()/"worlds"/config.name;
+                fs::create_directories(folder/"data");
+                fs::current_path(folder);
+                Server server(console,config);
                 if (!server.start())
                     break;
             } catch (const std::exception& e) {

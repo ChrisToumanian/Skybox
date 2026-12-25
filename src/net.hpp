@@ -10,7 +10,17 @@
 
 namespace skybox {
 namespace fs = std::filesystem;
-constexpr int protocol = 4;
+constexpr int protocol = 5;
+inline bool validWorldName(const std::string& name) {
+    if (name.empty() || name.size()>32 || name.front()==' ' || name.back()==' ' ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-")!=std::string::npos)
+        return false;
+    std::string upper=name;
+    for (char& c : upper) if (c>='a' && c<='z') c=char(c-'a'+'A');
+    return upper!="CON" && upper!="PRN" && upper!="AUX" && upper!="NUL" &&
+        !(upper.size()==4 && (upper.substr(0,3)=="COM" || upper.substr(0,3)=="LPT") &&
+          upper[3]>='0' && upper[3]<='9');
+}
 inline bool validName(const std::string& s) {
     return !s.empty() && s.size() <= 16 &&
            s.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") ==

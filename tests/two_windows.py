@@ -39,7 +39,8 @@ def title(hwnd):
 
 
 @contextmanager
-def window(folder, port):
+def window(folder, port, profile):
+    previous = profile.stat().st_mtime_ns if profile.exists() else None
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
@@ -52,8 +53,12 @@ def window(folder, port):
         while item := user.FindWindowExW(None, item, "Skybox", None):
             pid = w.DWORD()
             user.GetWindowThreadProcessId(item, c.byref(pid))
-            if pid.value == process.pid and "|" in title(item):
-                return item
+            if pid.value == process.pid:
+                assert title(item) == "Skybox"
+                # READY writes the profile once the server has accepted this name.
+                if (profile.exists() and profile.stat().st_mtime_ns != previous
+                        and len(profile.read_bytes().splitlines()) >= 3):
+                    return item
 
     try:
         hwnd = until(find)
@@ -75,28 +80,30 @@ def test(source, folder):
         port = sock.getsockname()[1]
     (folder/"world.yaml").write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                                      "max_players: 8\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
-    one, two = folder / "world/profile.txt", folder / "world/profile-2.txt"
+    one, two = folder / "engine/profile.txt", folder / "engine/profile-2.txt"
     one.write_text("Harbor\n")
-    with host(folder, port), window(folder, port) as first:
-        assert title(first).endswith("Harbor")
+    with host(folder, port), window(folder, port, one) as first:
+        assert one.read_text().startswith("Harbor\n")
         primary = one.read_bytes()
-        with window(folder, port) as second:
-            assert "Walker" in title(second)
+        with window(folder, port, two) as second:
+            assert two.read_text().startswith("Walker")
             # F3 opens Settings from pause. Only send input to the second test process.
             user.PostMessageW(second, 0x100, 0x72, 0)
             for letter in "MesaTwo":
                 user.PostMessageW(second, 0x102, ord(letter), 0)
             user.PostMessageW(second, 0x100, 13, 0)
-            until(lambda: title(second).endswith("MesaTwo") and two.read_text().startswith("MesaTwo\n"))
-            assert title(first).endswith("Harbor") and one.read_bytes() == primary
+            until(lambda: two.read_text().startswith("MesaTwo\n"))
+            assert title(second) == "Skybox"
+            assert title(first) == "Skybox" and one.read_bytes() == primary
             for name in ("Harbor", "MesaTwo"):
                 with socket.create_connection(("127.0.0.1", port), timeout=4) as check:
-                    check.sendall(f"HELLO 4 {name}\n".encode())
+                    check.sendall(f"HELLO 5 {name}\n".encode())
                     assert check.recv(256).strip() == b"BUSY"
-        with window(folder, port) as again:
-            assert title(again).endswith("MesaTwo") and one.read_bytes() == primary
-    assert not list((folder / "world").glob("profile*.lock"))
-    print("PASS: simultaneous clients, separate server names, rename and rejoin, profile reuse, lock cleanup")
+        with window(folder, port, two) as again:
+            assert title(again) == "Skybox" and two.read_text().startswith("MesaTwo\n")
+            assert one.read_bytes() == primary
+    assert not list((folder / "engine").glob("profile*.lock"))
+    print("PASS: Skybox-only titles, simultaneous clients, separate server names, rename and rejoin, profile reuse, lock cleanup")
 
 
 if __name__ == "__main__":

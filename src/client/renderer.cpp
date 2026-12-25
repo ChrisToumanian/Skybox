@@ -24,6 +24,7 @@ void detailTexture(GLuint& id, int slot, GLenum format, const std::vector<uint8_
 Renderer::Renderer() {
     GenFramebuffers(1, &target);
     glGenTextures(2, screen);
+    bolt.init("bolt.vert","bolt.frag");
     finish.init("screen.vert", "finish.frag");
     sky.init("screen.vert", "sky.frag");
     scene.init("scene.vert", "scene.frag");
@@ -180,35 +181,77 @@ void Renderer::project(const Program& p, const View& v, double aspect) {
     p.set("aspect", aspect);
     lighting(p);
 }
+// Channel positions depend only on the shared strike, not the camera.
+// Extrude toward the viewer after shifting into the local floating origin.
+static void lightning(Mesh& mesh, const Chart& chart, Vec eye, const Strike& strike, double energy) {
+    scenery::Random random{strike.seed};
+    Frame frame = northFrame(unit(strike.ground));
+    auto scatter = [&](double span) {
+        return frame.world({random.get()-.5,0,random.get()-.5})*span;
+    };
+    auto channel = [&](Vec bottom, Vec top, int count, double width, double glow) {
+        std::vector<Vec> points(count+1);
+        points[0] = bottom;
+        points[count] = top;
+        for (int step=count; step>1; step/=2)
+            for (int j=0; j<count; j+=step)
+                points[j+step/2] = (points[j]+points[j+step])*.5 +
+                                  scatter((points[j+step]-points[j]).length()*.32);
+        Vec previous{};
+        for (int j=0; j<=count; ++j) {
+            Vec p = points[j];
+            Vec tangent = points[std::min(count,j+1)]-points[std::max(0,j-1)];
+            Vec side = unit(cross(tangent,eye-p));
+            if (dot(side,previous)<0) side = side*(-1.);
+            previous = side;
+            Vec extent = side * (width*(1.2+.012*(eye-p).length()));
+            double intensity = glow*(width<1 ? smooth(0.,.45,double(j)/count) : 1.);
+            uint32_t k = uint32_t(mesh.vertices.size());
+            mesh.vertices.push_back({chart.toLocal(p-extent),{},{},{-1,intensity}});
+            mesh.vertices.push_back({chart.toLocal(p+extent),{},{},{1,intensity}});
+            if (j) mesh.indices.insert(mesh.indices.end(),{k-2,k-1,k,k,k-1,k+1});
+        }
+        return points;
+    };
+    Vec base = strike.ground - frame.y*3;
+    auto main = channel(base,base+frame.y*620+scatter(260),128,1.,energy);
+    for (int i=0; i<8; ++i) {
+        int at = 19+int(random.get()*100);
+        Vec root = main[at];
+        double drop = std::min(at*4.,45.+random.get()*146.);
+        channel(root-frame.y*drop+scatter(drop*1.95),root,32,.52,energy*.43);
+    }
+}
 void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiState& state) {
     clock = v.seconds;
     double hour = hourAt(planet, clock);
-    double angle = (hour - 6) * .261799387799;
-    Vec dir =
-        unit({.427 * cos(angle) + .45 * sin(angle), sin(angle), -.885 * cos(angle) + .03 * sin(angle)});
-    double daylight = smooth(-.22, .07, dir.y), noon = smooth(.13, .63, dir.y);
-    double field = noise(v.body.foot / 1950 + Vec{clock * .0024, 0, clock * .0031}, planet.seed + 1029);
-    double storm = smooth(.25, .63, field);
-    double fog = smooth(.37, .69, -field);
-    bool dry = sample(planet, v.body.axes.y).moisture < .31 && v.body.foot.length() > planet.radius + 5;
-    double rain = dry ? 0. : storm, dust = dry ? storm : 0.;
-    if (planet.weather > 0) {
-        rain = planet.weather == 2 ? .65 : planet.weather == 3 ? 1. : 0.;
-        fog = planet.weather == 4 ? 1. : 0.;
-        dust = planet.weather == 5 ? 1. : 0.;
-    }
-    double pulse = fmod(clock + 1., 14.7);
-    double flash = rain > .83 ? (.83 * exp(-pulse * 13) + .44 * exp(-fabs(pulse - .23) * 44)) : 0;
-    weather = {rain, fog, dust};
-    air = {daylight, noon, flash};
-    // Direct light moves continuously. Cache adjacent shadow snapshots
-    // and blend their visibility, not the nonlinear depth values.
-    sun = dir;
-    lightX = unit(cross(sun, {0, 1, 0}));
-    lightY = cross(lightX, sun);
-    double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
     if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         accept(job.get(), blocks);
+    Vec solar = sunlight(hour);
+    double elevation = dot(solar,unit(v.body.foot));
+    double daylight = smooth(-.22,.07,elevation), noon = smooth(.13,.63,elevation);
+    weather = weatherAt(planet,v.fronts,v.body.foot,clock);
+    double rain = weather.x, flash = 0;
+    Mesh channels;
+    Vec impact;
+    for (auto& strike : v.flashes) {
+        double pulse = strike.energy(clock);
+        if (pulse < .005) continue;
+        double distance = strike.distance(v.eye());
+        double intensity = pulse / (1.+distance/650.);
+        if (intensity>flash) {
+            flash=intensity;
+            impact=chart.toLocal(strike.ground);
+        }
+        lightning(channels,chart,v.eye(),strike,pulse*1.65/(1.+distance/1550.));
+    }
+    air = {daylight, noon, .56*flash};
+    // Direct light moves continuously. Cache adjacent shadow snapshots
+    // and blend their visibility, not the nonlinear depth values.
+    sun = chart.axes.local(solar);
+    lightX = unit(cross(sun, fabs(sun.y)>.99999 ? Vec{0,0,1} : Vec{0,1,0}));
+    lightY = cross(lightX, sun);
+    double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
     Vec center = chart.toLocal(v.body.foot);
     if (!job.valid() && (center - lastCenter).length() > 9.) {
         if (center.length() > std::min(850., planet.radius * .072)) {
@@ -269,7 +312,12 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     glDisable(GL_DEPTH_TEST);
     sky.use();
     project(sky, v, aspect);
+    double rotation = hour*solarRad;
+    sky.set("celestialX",chart.axes.local({cos(rotation),0,sin(rotation)}));
+    sky.set("celestialY",chart.axes.local({0,1,0}));
+    sky.set("celestialZ",chart.axes.local({-sin(rotation),0,cos(rotation)}));
     texture(0, noiseMap);
+    sky.set("coverage",cloudCover(planet,v.fronts,v.body.foot,clock));
     sky.set("grain", 0);
     texture(4, cloudMap);
     sky.set("cloudMap", 4);
@@ -395,9 +443,19 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     texture(1, screen[1]);
     finish.set("sceneTex", 0);
     finish.set("depthTex", 1);
+    finish.set("impact",impact);
     BindVertexArray(emptyVAO);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glEnable(GL_BLEND);
+    if (!channels.indices.empty() && (!planet.ocean || level>0)) {
+        glBlendFunc(GL_ONE,GL_ONE);
+        bolt.use();
+        project(bolt,v,aspect);
+        bolt.set("viewport",Vec{double(w),double(h),0});
+        bolt.set("depthTex",1);
+        arcs.upload(channels);
+        arcs.draw();
+    }
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     ActiveTexture(texture0);
     if (state.page == Page::Play && state.showTags && planet.avatars && !v.visitors.empty())

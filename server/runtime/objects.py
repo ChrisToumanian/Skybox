@@ -126,10 +126,10 @@ def read(path):
     check(not path.is_symlink() and path.stat().st_size <= 12*mib, "pack exceeds 12 MiB or is a link")
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        check(1 <= len(names) <= 12 and len(set(names)) == len(names)
+        check(1 <= len(names) <= 18 and len(set(names)) == len(names)
               and sum(e.file_size for e in z.infolist()) <= 12*mib, "bad file count or expanded size")
         for info in z.infolist():
-            check(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}\.(json|py|obj|owm|gif|jpg|yaml|xml)", info.filename)
+            check(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}\.(json|py|obj|owm|gif|jpg|png|yaml|xml)", info.filename)
                   and info.compress_type in (0, 8) and info.flag_bits & 1 == 0, "unsupported archive member")
 
         def take(name, maximum, extensions):
@@ -140,10 +140,22 @@ def read(path):
         m = json.loads(take("asset.json", 4096, ".json").decode("utf-8-sig"))
         check(m["format"] == 1 and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,47}", m["id"])
               and re.fullmatch(r"[A-Za-z0-9][ A-Za-z0-9_-]{0,19}", m["name"]), "bad format, id or name")
+        def icon(name):
+            if not name:
+                return b""
+            data = take(name, 16384, ".png")
+            check(data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR", "invalid PNG icon")
+            w, h = struct.unpack_from(">II", data, 16)
+            check(1 <= w == h <= 128, "expected square icon up to 128 px")
+            return data
+
         key = m["id"]
         if m["kind"] == "blocks":
             import host
-            return host.blocks_pack(m, take)
+            group = host.blocks_pack(m, take)
+            names_by_slot = ("concrete", "travertine", "wood", "lamp", "pot", "tile")
+            group.icons = [icon(m.get("icons", {}).get(name)) for name in names_by_slot]
+            return group
         check(key != "skybox.blocks", "reserved object ID")
         kind = {"prop": 0, "tv": 1, "table": 2}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
@@ -165,7 +177,13 @@ def read(path):
         body = struct.pack("<III", len(mesh), len(texture), len(screen)) + mesh + texture + screen
         return SimpleNamespace(key=key, kind=kind, name=m["name"], bounds=bounds,
                                color=int(color, 16), data=body, digest=hashlib.sha256(body).hexdigest(),
-                               rules=rules)
+                               rules=rules, icon=icon(m.get('icon')))
+
+
+def thumbnail(slot):
+    if slot < 6:
+        return blocks.icons[slot] if blocks else b""
+    return active[slot].icon if slot in active else b""
 
 
 def scan():
@@ -173,7 +191,7 @@ def scan():
     global active, slots, stamp, blocks
     folder = base / "assets"
     folder.mkdir(exist_ok=True)
-    db = base / "world" / "data" / "asset-ids.json"
+    db = Path.cwd() / "data" / "asset-ids.json"
     if slots is None:
         db.parent.mkdir(exist_ok=True, parents=True)
         slots = json.loads(db.read_text("utf8")) if db.exists() else {}
@@ -182,7 +200,7 @@ def scan():
               and (k in reserved or v[0] >= 8) and v[0] < limit and v[1] in (0, 1, 2)
               and len(v[2]) == 3 and all(.01 <= d <= 1 for d in v[2])
               for k, v in slots.items()), "bad asset ID registry")
-    files = sorted(folder.glob("*.skyasset"))
+    files = sorted(folder.glob("*.skypack"))
     current = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in files]
     if stamp == current:
         return ""
