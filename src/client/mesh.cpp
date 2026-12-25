@@ -2,7 +2,7 @@
 #include "scenery.hpp"
 #include <array>
 
-namespace ow {
+namespace skybox {
 void Mesh::triangle(Vec a, Vec b, Vec c, Vec mat) {
     uint32_t start = uint32_t(vertices.size());
     Vec normal = unit(cross(b - a, c - a));
@@ -242,4 +242,4 @@ void addBlock(Mesh& m, const Chart& chart, const Block& b, bool ghost) {
                 }
         }
 }
-} // namespace ow
+} // namespace skybox

@@ -1,6 +1,6 @@
 #include "plants.hpp"
 
-namespace ow::plants {
+namespace skybox::plants {
 namespace {
 struct P {
     double x, y;
@@ -175,4 +175,4 @@ std::vector<uint8_t> foliageAtlas() {
     p.clump(true, false);
     return std::move(p.map);
 }
-} // namespace ow::plants
+} // namespace skybox::plants

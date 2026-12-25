@@ -1,7 +1,7 @@
 #include "plugins.hpp"
 #include <stdexcept>
 
-namespace ow {
+namespace skybox {
 // Only use functions from the CPython stable C ABI. Keep the interpreter
 // confined to the simulation thread. No installed interpreter or headers needed.
 namespace {
@@ -79,4 +79,4 @@ std::string Plugins::action(uint32_t player, int key, size_t count, const Hit& h
          << material << ',' << int(planet.ocean && p.length() < planet.radius) << ',' << glow << ')';
     return run(call.str());
 }
-} // namespace ow
+} // namespace skybox

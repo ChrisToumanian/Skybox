@@ -1,7 +1,7 @@
 #include "forms.hpp"
 #include <map>
 #include <array>
-namespace ow {
+namespace skybox {
 namespace {
 constexpr double tau = 6.283185307179586;
 Vec pigment(Vec rgb) {
@@ -179,4 +179,4 @@ void traveler(Mesh& m, const Chart& chart, const Visitor& peer) {
     }
     oval(m, origin + u * 1.101 - f * .235, .177, .234, pigment({.432, .265, .163}));
 }
-} // namespace ow
+} // namespace skybox

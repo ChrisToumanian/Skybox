@@ -4,7 +4,7 @@
 #include "textures.hpp"
 #include <chrono>
 
-namespace ow {
+namespace skybox {
 using namespace gl;
 namespace {
 void texture(int i, GLuint tex) {
@@ -379,4 +379,4 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
 }
-} // namespace ow
+} // namespace skybox

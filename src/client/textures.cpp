@@ -1,6 +1,6 @@
 #include "textures.hpp"
 #include "world.hpp"
-namespace ow::textures {
+namespace skybox::textures {
 namespace {
 constexpr int pixels = size * size;
 using Field = std::vector<float>;
@@ -134,4 +134,4 @@ std::vector<uint8_t> ground() {
         }
     return result;
 }
-} // namespace ow::textures
+} // namespace skybox::textures

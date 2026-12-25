@@ -2,7 +2,7 @@
 #include "world.hpp"
 #include <array>
 
-namespace ow {
+namespace skybox {
 constexpr double viewScale = .616;
 inline double uiScale(int w, int h) {
     return std::clamp(std::min(w / 1360., h / 855.), .65, 2.5);
@@ -95,4 +95,4 @@ struct EditTool {
         preview.finish = finish;
     }
 };
-} // namespace ow
+} // namespace skybox

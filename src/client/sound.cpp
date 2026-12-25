@@ -3,7 +3,7 @@
 #include <xaudio2.h>
 #include <fstream>
 #include <array>
-namespace ow {
+namespace skybox {
 namespace {
 enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Count };
 int ground(const Body& b, const Planet& p, const Blocks& blocks) {
@@ -153,4 +153,4 @@ void Sound::edit(bool placed, double metres) {
     if (metres < 13)
         play(placed ? Place : Remove, float(.68 * (1. - smooth(2, 13, metres))), placed ? .95f : 1.08f);
 }
-} // namespace ow
+} // namespace skybox

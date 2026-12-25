@@ -2,7 +2,7 @@
 #include <array>
 #include <iostream>
 #include <stdexcept>
-using namespace ow;
+using namespace skybox;
 
 static void require(bool condition, const char* problem) {
     if (!condition)

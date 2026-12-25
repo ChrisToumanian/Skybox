@@ -1,7 +1,7 @@
 #pragma once
 #include "ui.hpp"
 #include "furniture.hpp"
-namespace ow {
+namespace skybox {
 struct View {
     Body body;
     double yaw = 0, pitch = -.105;
@@ -43,4 +43,4 @@ public:
     void changed(const Blocks&);
     void draw(const View&, const Blocks&, int width, int height, const UiState& state);
 };
-} // namespace ow
+} // namespace skybox

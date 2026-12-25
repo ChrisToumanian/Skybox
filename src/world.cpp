@@ -2,7 +2,7 @@
 #include "scenery.hpp"
 #include <random>
 
-namespace ow {
+namespace skybox {
 Frame orient(Vec up, Vec east) {
     Vec z = unit(cross(east, up));
     return {cross(up, z), up, z};
@@ -643,4 +643,4 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     h.canPlace = !next.overlaps(b.foot) && canFit(next, blocks, p);
     return h;
 }
-} // namespace ow
+} // namespace skybox

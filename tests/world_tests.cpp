@@ -1,7 +1,7 @@
 #include "net.hpp"
 #include <iostream>
 #include <stdexcept>
-using namespace ow;
+using namespace skybox;
 static void check(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);

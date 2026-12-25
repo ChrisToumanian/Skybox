@@ -110,7 +110,7 @@ def run(source, folder):
     settings = {"bind": "127.0.0.1", "port": str(port), "max_players": "16", "avatars": "true"}
     lines = [line for line in lines if line.partition(":")[0].strip() not in settings]
     config.write_text("\n".join(lines+[f"{k}: {v}" for k,v in settings.items()])+"\n")
-    proc = subprocess.Popen([folder/"OpenWorldsServer.exe"], cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW)
+    proc = subprocess.Popen([folder/"SkyboxServer.exe"], cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         with contextlib.ExitStack() as stack:
             players = {}

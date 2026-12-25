@@ -1,6 +1,6 @@
 #pragma once
 #include "mesh.hpp"
-namespace ow::plants {
+namespace skybox::plants {
 // The first eight materials and Spray use cutouts from the shared atlas.
 enum Species {
     Spruce = 10,
@@ -34,4 +34,4 @@ void tree(Mesh&, Vec base, double height, uint32_t seed, double distance, bool p
 void shrub(Mesh&, Vec base, double radius, uint32_t seed, double distance, double moisture);
 void grass(Mesh&, Vec base, double height, uint32_t seed, double distance, double patch, double moisture,
            bool sea);
-} // namespace ow::plants
+} // namespace skybox::plants

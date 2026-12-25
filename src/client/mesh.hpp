@@ -3,7 +3,7 @@
 #include <future>
 #include <memory>
 
-namespace ow {
+namespace skybox {
 struct Float3 {
     float x, y, z;
     Float3(double a = 0, double b = 0, double c = 0) : x(float(a)), y(float(b)), z(float(c)) {}
@@ -34,4 +34,4 @@ struct Landscape {
 };
 Landscape buildLandscape(Planet planet, Chart chart, Vec center);
 void addBlock(Mesh&, const Chart&, const Block&, bool ghost = false);
-} // namespace ow
+} // namespace skybox

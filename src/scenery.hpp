@@ -1,7 +1,7 @@
 #pragma once
 #include "world.hpp"
 
-namespace ow::scenery {
+namespace skybox::scenery {
 struct Random {
     uint32_t n;
     double get() {
@@ -96,4 +96,4 @@ template <class Triangle> void stone(Vec at, double w, Random rng, double moistu
     }
 }
 
-} // namespace ow::scenery
+} // namespace skybox::scenery

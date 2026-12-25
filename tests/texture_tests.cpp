@@ -2,7 +2,7 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
-using namespace ow::textures;
+using namespace skybox::textures;
 
 // Both maps repeat. The value change where the edges meet should be
 // comparable to the change between adjacent pixels inside the tile.

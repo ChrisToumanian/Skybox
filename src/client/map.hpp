@@ -1,7 +1,7 @@
 #pragma once
 #include "world.hpp"
 
-namespace ow::cartography {
+namespace skybox::cartography {
 constexpr int width = 1024, height = 512;
 struct RegionImage {
     double x = .5, y = .5, zoom = 1.;
@@ -52,4 +52,4 @@ inline RegionImage make(Planet planet, double cx, double cy, double zoom) {
         }
     return {cx, cy, zoom, std::move(pixels)};
 }
-} // namespace ow::cartography
+} // namespace skybox::cartography

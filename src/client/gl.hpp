@@ -3,9 +3,9 @@
 #include <GL/gl.h>
 #include "mesh.hpp"
 
-namespace ow::gl {
+namespace skybox::gl {
 // Minimal Windows loader for the shader, buffer and depth-target APIs we use.
-#define OW_GL_FUNCTIONS(X)                                                                               \
+#define SKYBOX_GL_FUNCTIONS(X)                                                                           \
     X(GLuint, CreateShader, GLenum)                                                                      \
     X(void, ShaderSource, GLuint, GLsizei, const char* const*, const GLint*)                             \
     X(void, CompileShader, GLuint)                                                                       \
@@ -42,7 +42,7 @@ namespace ow::gl {
     X(GLenum, CheckFramebufferStatus, GLenum)                                                            \
     X(void, DeleteFramebuffers, GLsizei, const GLuint*)
 #define DECLARE(ret, fn, ...) inline ret(APIENTRY* fn)(__VA_ARGS__) = nullptr;
-OW_GL_FUNCTIONS(DECLARE)
+SKYBOX_GL_FUNCTIONS(DECLARE)
 #undef DECLARE
 inline constexpr GLenum texture0 = 0x84C0, framebuffer = 0x8D40, clampEdge = 0x812F;
 void start();
@@ -75,4 +75,4 @@ struct Shadow {
     void init(int resolution);
     ~Shadow();
 };
-} // namespace ow::gl
+} // namespace skybox::gl

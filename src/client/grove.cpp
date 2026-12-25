@@ -1,6 +1,6 @@
 #include "plants.hpp"
 
-namespace ow::plants {
+namespace skybox::plants {
 namespace {
 constexpr Vec up{0, 1, 0};
 constexpr double tau = 6.283185307179586, spiral = 2.399963;
@@ -287,4 +287,4 @@ void broadleaf(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm
     crown(m, lead + up * (.088 * h), width * .535, tint + Vec{.096, .122, .046}, seed + 89u, dist,
           pale ? 1.14 : .63);
 }
-} // namespace ow::plants
+} // namespace skybox::plants

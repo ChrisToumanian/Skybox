@@ -9,7 +9,7 @@
 #include <unordered_set>
 #include <atomic>
 
-namespace ow {
+namespace skybox {
 using Clock = std::chrono::steady_clock;
 static std::atomic<bool> running{true};
 static BOOL WINAPI handleClose(DWORD) {
@@ -448,7 +448,7 @@ public:
         for (int i = 0; i < 6; ++i)
             atlas[locations[i]] = destination(planet, Region(i));
         starterPier();
-        std::cout << "OpenWorlds  /  server 0.2.6\nSeed " << planet.seed << "   Radius " << planet.radius
+        std::cout << "Skybox  /  server 0.2.7\nSeed " << planet.seed << "   Radius " << planet.radius
                   << " m   Objects " << blocks.size() << "   Blocks tool " << (cfg.enabled ? "on" : "off")
                   << "\nListening on " << cfg.bind << ":" << cfg.port << " (TCP)   Ctrl+C to stop\n"
                   << std::flush;
@@ -540,17 +540,18 @@ public:
         journal.flush();
     }
 };
-} // namespace ow
+} // namespace skybox
 
 int wmain() {
     try {
-        std::filesystem::current_path(ow::home());
-        SetConsoleCtrlHandler(ow::handleClose, TRUE);
-        ow::Network network;
-        ow::Server server;
+        std::filesystem::current_path(skybox::home());
+        SetConsoleTitleW(L"Skybox Server");
+        SetConsoleCtrlHandler(skybox::handleClose, TRUE);
+        skybox::Network network;
+        skybox::Server server;
         server.start();
     } catch (const std::exception& e) {
-        std::cerr << "OpenWorlds: " << e.what() << '\n';
+        std::cerr << "Skybox: " << e.what() << '\n';
         return 1;
     }
     return 0;

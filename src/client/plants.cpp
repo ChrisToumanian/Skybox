@@ -1,6 +1,6 @@
 #include "plants.hpp"
 
-namespace ow::plants {
+namespace skybox::plants {
 namespace {
 constexpr Vec up{0, 1, 0};
 constexpr double tau = 6.283185307179586;
@@ -486,4 +486,4 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         }
     }
 }
-} // namespace ow::plants
+} // namespace skybox::plants

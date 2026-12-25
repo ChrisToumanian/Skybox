@@ -1,1 +1,4 @@
 101 ICON "server.ico"
+#define SKYBOX_DESCRIPTION "Skybox Server"
+#define SKYBOX_FILE "SkyboxServer.exe"
+#include "../version.rc"

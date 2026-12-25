@@ -1,7 +1,7 @@
 #pragma once
 #include "net.hpp"
 
-namespace ow {
+namespace skybox {
 struct Plugins {
     Planet planet;
     int port = 25565, maxPlayers = 16;
@@ -18,4 +18,4 @@ private:
     HMODULE dll = nullptr;
     std::string run(const std::string& expression);
 };
-} // namespace ow
+} // namespace skybox

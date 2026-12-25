@@ -72,7 +72,7 @@ class Client:
 
 @contextlib.contextmanager
 def host(path, port, second=""):
-    process = subprocess.Popen([path / "OpenWorldsServer.exe"], cwd=path,
+    process = subprocess.Popen([path / "SkyboxServer.exe"], cwd=path,
                                creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         for _ in range(80):
@@ -255,7 +255,7 @@ def check(source, path):
                     player.read("POSE")
                     time.sleep(max(0, start + step / 60 - time.perf_counter()))
                 player.send(f"LOOK {yaw - math.pi}")
-            exe = source.parent / "Client" / "OpenWorlds.exe"
+            exe = source.parent / "Client" / "Skybox.exe"
             result = subprocess.run([exe, "--probe", str(port), dest], timeout=70)
             print((dest/"probe.txt").read_text())
             if result.returncode:

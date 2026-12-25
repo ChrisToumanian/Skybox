@@ -5,7 +5,7 @@
 #include <vector>
 #include <string>
 
-namespace ow {
+namespace skybox {
 struct Vec {
     double x = 0, y = 0, z = 0;
     Vec operator+(Vec b) const { return {x + b.x, y + b.y, z + b.z}; }
@@ -145,4 +145,4 @@ Body spawn(const Planet&, uint32_t entropy, const Blocks&);
 Body destination(const Planet&, Region, uint32_t variant = 0);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
         int material = 0);
-} // namespace ow
+} // namespace skybox

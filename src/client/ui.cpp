@@ -13,7 +13,60 @@ using std::min;
 #include <stdexcept>
 using namespace Gdiplus;
 
-namespace ow {
+namespace skybox {
+// The two original illustrations stay intact. Each contains a wordmark with a
+// continuous white keyline. In the menu only, mask the area outside that line
+// so the live planet remains visible behind the lettering.
+struct Ui::Brand {
+    static std::unique_ptr<Bitmap> wordmark(const wchar_t* name, Rect crop) {
+        Bitmap source((home() / "assets" / name).c_str());
+        if (source.GetLastStatus() != Ok || int(source.GetWidth()) < crop.GetRight() ||
+            int(source.GetHeight()) < crop.GetBottom())
+            return {};
+        // Clone in source pixels. DrawImage's point overload rescales JPEGs
+        // tagged with a different DPI before the menu transform is applied.
+        std::unique_ptr<Bitmap> result(source.Clone(crop, PixelFormat32bppARGB));
+        if (!result || result->GetLastStatus() != Ok)
+            return {};
+        BitmapData data{};
+        Rect bounds(0, 0, crop.Width, crop.Height);
+        if (result->LockBits(&bounds, ImageLockModeRead | ImageLockModeWrite, PixelFormat32bppARGB,
+                             &data) != Ok)
+            return {};
+        // The white stars on the source illustration aren't part of the wordmark.
+        // First walk from the outside up to the white edge, then retain only
+        // the contiguous shape reached from the middle stroke of the S.
+        auto flood = [&](POINT seed, BYTE alpha) {
+            std::vector<POINT> pending{seed};
+            while (!pending.empty()) {
+                auto [x, y] = pending.back();
+                pending.pop_back();
+                if (x < 0 || y < 0 || x >= bounds.Width || y >= bounds.Height)
+                    continue;
+                auto p = static_cast<BYTE*>(data.Scan0) + y * data.Stride + 4 * x;
+                if (p[3] != 255 || (alpha == 0 && p[2] > 162 && p[1] > 177 && p[0] > 170))
+                    continue;
+                p[3] = alpha;
+                pending.push_back({x + 1, y});
+                pending.push_back({x - 1, y});
+                pending.push_back({x, y + 1});
+                pending.push_back({x, y - 1});
+            }
+        };
+        constexpr BYTE keep = 254;
+        flood({0, 0}, 0);
+        flood({bounds.Width / 10, bounds.Height * 2 / 5}, keep);
+        for (int y = 0; y < bounds.Height; ++y) {
+            auto row = static_cast<BYTE*>(data.Scan0) + y * data.Stride;
+            for (int x = 0; x < bounds.Width; ++x)
+                row[4 * x + 3] = row[4 * x + 3] == keep ? 255 : 0;
+        }
+        result->UnlockBits(&data);
+        return result;
+    }
+    std::unique_ptr<Bitmap> title = wordmark(L"skybox.jpg", {243, 144, 515, 160});
+    std::unique_ptr<Bitmap> compactLogo = wordmark(L"skybox-thumbnail.jpg", {13, 26, 197, 64});
+};
 namespace {
 constexpr DWORD ivory = 0xfffff8e9, muted = 0xffebe0d6, accent = 0xffffc283, dark = 0xff221d28;
 struct Layout {
@@ -191,16 +244,6 @@ struct Paint : Layout {
         SolidBrush brush{Color(tint)};
         g.FillPolygon(&brush, pts.begin(), int(pts.size()));
     }
-    void planetMark(float x, float y) {
-        Pen pen(Color(ivory), 1.8f);
-        g.DrawArc(&pen, x - 17, y - 17, 34.f, 34.f, 137.f, 266.f);
-        circle(x + 6, y - 6, 3.4f, accent);
-        line(x - 17, y + 8, x - 4, y - 6, ivory, 1.9f);
-        line(x - 4, y - 6, x + 10, y + 9, ivory, 1.9f);
-        line(x + 4, y + 2, x + 16, y + 2, ivory, 1.7f);
-        line(x - 12, y + 9, x + 12, y + 9, ivory, 1.8f);
-        line(x - 7, y + 14, x + 7, y + 14, ivory, 1.8f);
-    }
     void settings(const UiState& a) {
         SolidBrush shade(Color(77, 19, 15, 34));
         g.FillRectangle(&shade, 0.f, 0.f, W, H);
@@ -264,7 +307,7 @@ struct Paint : Layout {
                   r.Y + 22, 16, apply ? dark : ivory, L"Segoe UI Semibold", true);
         }
     }
-    void menu(const UiState& a) {
+    void menu(const UiState& a, const Ui::Brand& brand) {
         LinearGradientBrush shade(PointF(0, 0), PointF(W * .82f, 0), Color(155, 19, 15, 34),
                                   Color(0, 20, 16, 29));
         shade.SetWrapMode(WrapModeTileFlipX);
@@ -273,14 +316,27 @@ struct Paint : Layout {
                                  Color(0, 19, 15, 23));
         base.SetWrapMode(WrapModeTileFlipY);
         g.FillRectangle(&base, 0.f, 0.f, W, H);
-        planetMark(L + 18, 54);
-        label("O P E N W O R L D S    /    0 . 2 . 6", L + 54, 54, 12, ivory, L"Segoe UI Semibold");
+        bool paused = a.page == Page::Paused;
+        auto logo = paused ? brand.compactLogo.get() : brand.title.get();
+        float width = paused ? 130.f : 328.f;
+        float center = paused ? 54.f : Y - 106;
+        if (logo) {
+            float height = width * logo->GetHeight() / logo->GetWidth();
+            auto saved = g.Save();
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);
+            g.DrawImage(logo, RectF(L - 3, center - height * .5f, width, height));
+            g.Restore(saved);
+        } else
+            label("Skybox", L - 2, center, paused ? 27.f : 60.f, ivory, L"Segoe UI Semibold");
+        label("0.2.7", paused ? L + 142 : W - L - 36, paused ? 54 : H - 43, 13, ivory,
+              L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
         float left = profile.GetRight() - float(user.size()) * 9.35f - 42;
         box({left, profile.Y, profile.GetRight() - left, 40}, 12, a.naming ? 0xda3e3749 : 0xa0181721,
             0x4fffffff);
-        circle(left + 17, profile.Y + 20, 4, accent);
+        circle(left + 17, profile.Y + 20, 4, 0xff59e1d6);
         label(user + (a.naming && !a.selectAll ? "|" : ""), left + 30, profile.Y + 19, 16, ivory,
               L"Consolas");
         if (a.page == Page::Paused) {
@@ -298,7 +354,6 @@ struct Paint : Layout {
 
             return;
         }
-        label("OpenWorlds", L - 5, Y - 96, 57, ivory, L"Segoe UI Semibold");
         label("SERVER ADDRESS", L + 1, Y - 22, 12, muted, L"Segoe UI Semibold");
         RectF r = rect(Address, a);
         box(r, 9, 0xbc171622, a.editing ? accent : 0x77ffffff, 1.25f);
@@ -311,7 +366,7 @@ struct Paint : Layout {
             value += "|";
         label(value, L + 18, Y + 27, 17, ivory, L"Consolas");
         r = rect(Connect, a);
-        box(r, 9, a.hover == Connect ? 0xffffd7a2 : ivory);
+        box(r, 9, a.hover == Connect ? 0xffa9ffef : 0xff59e1d6);
         bool joining = a.page == Page::Connecting;
         label(joining ? "Joining..." : "Connect", r.X + 16, Y + 27, 15, dark, L"Segoe UI Semibold");
         if (!joining) {
@@ -1035,6 +1090,7 @@ Ui::Ui() {
     GdiplusStartupInput info;
     if (GdiplusStartup(&gdip, &info, nullptr) != Ok)
         throw std::runtime_error("GDI+ unavailable");
+    brand = std::make_unique<Brand>();
     glGenTextures(1, &tagAtlas);
     glBindTexture(GL_TEXTURE_2D, tagAtlas);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -1047,6 +1103,7 @@ Ui::Ui() {
 Ui::~Ui() {
     glDeleteTextures(1, &tagAtlas);
     glDeleteTextures(1, &texture);
+    brand.reset();
     GdiplusShutdown(gdip);
 }
 void Ui::draw(int w, int h, const UiState& a) {
@@ -1120,7 +1177,7 @@ void Ui::draw(int w, int h, const UiState& a) {
         else if (a.page == Page::Travel)
             paint.travel(a);
         else
-            paint.menu(a);
+            paint.menu(a, *brand);
     }
     upload(bitmap, w, h);
 }
@@ -1229,4 +1286,4 @@ void Ui::screenshot(int w, int h, const fs::path& path) {
     if (bitmap.Save(path.c_str(), &png) != Ok)
         throw std::runtime_error("Could not write PNG");
 }
-} // namespace ow
+} // namespace skybox

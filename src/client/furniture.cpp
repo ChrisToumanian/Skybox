@@ -12,7 +12,7 @@ using std::min;
 #pragma warning(pop)
 #endif
 
-namespace ow {
+namespace skybox {
 namespace {
 using namespace gl;
 constexpr GLenum array2D = 0x8C1A, bgra = 0x80E1;
@@ -131,4 +131,4 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b) const {
     for (uint32_t i : model.indices)
         into.indices.push_back(start + i);
 }
-} // namespace ow
+} // namespace skybox

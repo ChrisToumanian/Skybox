@@ -1,7 +1,7 @@
 #include "net.hpp"
 #include <stdexcept>
 
-namespace ow {
+namespace skybox {
 fs::path home() {
     wchar_t path[32768];
     GetModuleFileNameW(nullptr, path, 32768);
@@ -121,4 +121,4 @@ std::string addressOf(const sockaddr_in& a) {
     inet_ntop(AF_INET, &a.sin_addr, host, sizeof host);
     return host;
 }
-} // namespace ow
+} // namespace skybox

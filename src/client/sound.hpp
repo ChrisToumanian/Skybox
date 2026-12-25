@@ -1,7 +1,7 @@
 #pragma once
 #include "world.hpp"
 #include <memory>
-namespace ow {
+namespace skybox {
 class Sound {
     struct Mixer;
     std::unique_ptr<Mixer> mixer;
@@ -18,4 +18,4 @@ public:
     void edit(bool placed, double metres);
     bool ready() const;
 };
-} // namespace ow
+} // namespace skybox

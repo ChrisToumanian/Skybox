@@ -2,7 +2,7 @@
 #include "gl.hpp"
 #include "editor.hpp"
 #include "map.hpp"
-namespace ow {
+namespace skybox {
 
 enum class Page { Welcome, Connecting, Play, Paused, Travel, Settings, Inventory, Map, Edit, Player };
 using KeySet = std::array<int, 16>;
@@ -157,6 +157,8 @@ void scrollList(UiState&, int w, int h, int y);
 void panMap(UiState&, int w, int h, int dx, int dy);
 int hitButton(int w, int h, int x, int y, const UiState&);
 struct Ui {
+    struct Brand;
+    std::unique_ptr<Brand> brand;
     ULONG_PTR gdip = 0;
     GLuint texture = 0, tagAtlas = 0;
     std::vector<std::string> tagNames;
@@ -173,4 +175,4 @@ struct Ui {
     void draw(int w, int h, const UiState& state);
     void screenshot(int w, int h, const fs::path& path);
 };
-} // namespace ow
+} // namespace skybox

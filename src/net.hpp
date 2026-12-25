@@ -8,7 +8,7 @@
 #include <iomanip>
 #include "world.hpp"
 
-namespace ow {
+namespace skybox {
 namespace fs = std::filesystem;
 constexpr int protocol = 2;
 inline bool validName(const std::string& s) {
@@ -51,4 +51,4 @@ inline std::istream& operator>>(std::istream& s, Vec& v) {
 std::ostream& operator<<(std::ostream&, const Block&);
 std::istream& operator>>(std::istream&, Block&);
 std::string addressOf(const sockaddr_in&);
-} // namespace ow
+} // namespace skybox

@@ -1,7 +1,7 @@
 #include "gl.hpp"
 #include <fstream>
 #include <stdexcept>
-namespace ow::gl {
+namespace skybox::gl {
 static void* find(const char* name) {
     auto p = wglGetProcAddress(name);
     if (!p || uintptr_t(p) <= 3 || uintptr_t(p) == uintptr_t(-1))
@@ -10,7 +10,7 @@ static void* find(const char* name) {
 }
 void start() {
 #define LOAD(ret, fn, ...) fn = reinterpret_cast<decltype(fn)>(find("gl" #fn));
-    OW_GL_FUNCTIONS(LOAD)
+    SKYBOX_GL_FUNCTIONS(LOAD)
 #undef LOAD
     if (auto vsync = wglGetProcAddress("wglSwapIntervalEXT")) {
         using Swap = BOOL(WINAPI*)(int);
@@ -129,4 +129,4 @@ Shadow::~Shadow() {
         glDeleteTextures(1, &depth);
     }
 }
-} // namespace ow::gl
+} // namespace skybox::gl

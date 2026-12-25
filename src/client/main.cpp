@@ -11,7 +11,7 @@
 #include <memory>
 #include <stdexcept>
 
-namespace ow {
+namespace skybox {
 using Clock = std::chrono::steady_clock;
 static double now() {
     return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
@@ -73,7 +73,7 @@ struct Window {
         wc.lpfnWndProc = handler;
         wc.hInstance = instance;
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.lpszClassName = L"OpenWorlds";
+        wc.lpszClassName = L"Skybox";
         wc.hIcon = LoadIcon(instance, MAKEINTRESOURCE(101));
         RegisterClass(&wc);
         int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
@@ -83,7 +83,7 @@ struct Window {
         }
         RECT r{0, 0, w, h};
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-        hwnd = CreateWindow(wc.lpszClassName, L"OpenWorlds", WS_OVERLAPPEDWINDOW, (sw - w) / 2,
+        hwnd = CreateWindow(wc.lpszClassName, L"Skybox", WS_OVERLAPPEDWINDOW, (sw - w) / 2,
                             std::max(0, (sh - h - 54) / 2), r.right - r.left, r.bottom - r.top, nullptr,
                             nullptr, instance, owner);
         if (!hwnd)
@@ -1353,7 +1353,7 @@ class Game {
                 return game->dispatch(msg, wp, lp);
             } catch (const std::exception& e) {
                 game->quit = true;
-                MessageBoxA(hwnd, e.what(), "OpenWorlds", MB_OK | MB_ICONERROR);
+                MessageBoxA(hwnd, e.what(), "Skybox", MB_OK | MB_ICONERROR);
                 return 0;
             }
         }
@@ -2377,7 +2377,7 @@ public:
         return 0;
     }
 };
-} // namespace ow
+} // namespace skybox
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     SetProcessDPIAware();
@@ -2387,13 +2387,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                   (argc == 4 && std::wstring(argv[1]) == L"--probe");
     int status = 1;
     try {
-        ow::Network network;
-        ow::Game game;
+        skybox::Network network;
+        skybox::Game game;
         status = game.run(instance, argc, argv, hidden);
     } catch (const std::exception& e) {
-        std::ofstream(ow::home() / "client.log") << e.what() << '\n';
+        std::ofstream(skybox::home() / "client.log") << e.what() << '\n';
         if (!hidden)
-            MessageBoxA(nullptr, e.what(), "OpenWorlds", MB_OK | MB_ICONERROR);
+            MessageBoxA(nullptr, e.what(), "Skybox", MB_OK | MB_ICONERROR);
     }
     LocalFree(argv);
     return status;

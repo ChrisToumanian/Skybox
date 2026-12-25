@@ -1,6 +1,6 @@
 #pragma once
 #include "gl.hpp"
-namespace ow {
+namespace skybox {
 // Both meshes and all screen frames are shared across every instance.
 class Furniture {
     Mesh television, table;
@@ -13,4 +13,4 @@ public:
     void add(Mesh&, const Chart&, const Block&) const;
     void bind(const gl::Program&, double seconds) const;
 };
-} // namespace ow
+} // namespace skybox

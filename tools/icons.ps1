@@ -10,7 +10,7 @@ function Add-Facet($canvas, $color, [int[]]$xy) {
     $canvas.FillPolygon($brush,[Drawing.Point[]]$points)
     $brush.Dispose()
 }
-function New-WorldIcon([string]$kind) {
+function New-SkyboxIcon([string]$kind) {
     $sizes = @(16,20,24,32,40,48,64,96,128,256)
     $stream = [IO.File]::Create("$PSScriptRoot/../src/$kind/$kind.ico")
     $writer = [IO.BinaryWriter]::new($stream)
@@ -24,32 +24,23 @@ function New-WorldIcon([string]$kind) {
         $g = [Drawing.Graphics]::FromImage($canvas)
         $g.SmoothingMode = 'AntiAlias'
         $g.ScaleTransform(2,2)
-        $edge = [Drawing.SolidBrush]::new((Get-Swatch '142533'))
-        $g.FillEllipse($edge,4,4,248,248)
-        $clip = [Drawing.Drawing2D.GraphicsPath]::new()
-        $clip.AddEllipse(13,13,230,230)
-        $g.SetClip($clip)
-        $sky = [Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.Point]::new(0,0), [Drawing.Point]::new(0,183),(Get-Swatch '155781'),(Get-Swatch '95E8E2'))
-        $g.FillRectangle($sky,0,0,256,256)
-        $g.FillEllipse([Drawing.Brushes]::Cornsilk,136,42,67,67)
-        Add-Facet $g 'FFE0A2' @(0,165,56,128,82,73,111,70,139,127,200,113,256,144,256,256,0,256)
-        Add-Facet $g 'F19B58' @(0,169,61,133,83,75,109,75,141,130,188,136,256,129,256,256,0,256)
-        Add-Facet $g '9A3D32' @(0,150,60,119,80,80,90,77,80,115,105,153,176,171,256,138,256,256,0,256)
-        Add-Facet $g '522B39' @(0,164,87,189,184,143,256,149,256,256,0,256)
-        Add-Facet $g 'FFCD7F' @(0,192,88,194,149,165,213,154,143,177,85,217,0,218)
-        $g.ResetClip()
+        # The tilted, open turquoise cube is the O in the Skybox wordmark.
+        Add-Facet $g 'FFFFFF' @(4,51,158,4,253,95,217,213,89,252,1,155)
+        Add-Facet $g '082E42' @(24,63,152,24,232,101,202,198,94,231,18,148)
+        Add-Facet $g '094660' @(24,63,112,147,94,231,18,148)
+        Add-Facet $g '08C5C0' @(24,63,152,24,232,101,112,147)
+        Add-Facet $g '042E40' @(67,71,144,47,193,94,120,121)
+        Add-Facet $g '00667A' @(67,71,144,47,139,62,81,81)
         if($kind -eq 'server') {
-            foreach($top in @(126,187)){
-                $g.FillRectangle($edge,78,$top,170,60)
-                $g.FillRectangle([Drawing.Brushes]::AliceBlue,87,($top+8),152,44)
-                $g.FillRectangle($edge,100,($top+24),68,12)
-                $g.FillEllipse([Drawing.Brushes]::SeaGreen,194,($top+15),30,30)
+            $edge = [Drawing.SolidBrush]::new((Get-Swatch '082E42'))
+            foreach($top in @(133,190)){
+                $g.FillRectangle($edge,105,$top,148,57)
+                $g.FillRectangle([Drawing.Brushes]::White,113,($top+8),132,41)
+                $g.FillRectangle($edge,125,($top+22),58,12)
+                $g.FillEllipse([Drawing.Brushes]::DarkCyan,201,($top+16),25,25)
             }
+            $edge.Dispose()
         }
-        $g.Dispose()
-        $clip.Dispose()
-        $sky.Dispose()
-        $edge.Dispose()
         $bmp = [Drawing.Bitmap]::new($size,$size)
         $g = [Drawing.Graphics]::FromImage($bmp)
         $g.InterpolationMode = 'HighQualityBicubic'
@@ -74,5 +65,5 @@ function New-WorldIcon([string]$kind) {
     foreach ($data in $frames) { $writer.Write([byte[]]$data) }
     $writer.Dispose()
 }
-New-WorldIcon 'client'
-New-WorldIcon 'server'
+New-SkyboxIcon 'client'
+New-SkyboxIcon 'server'

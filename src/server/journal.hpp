@@ -3,7 +3,7 @@
 #include <map>
 #include <fstream>
 #include <iostream>
-namespace ow {
+namespace skybox {
 inline std::string worldName(const Planet& p) {
     return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + (p.ocean ? "-coast" : "");
 }
@@ -77,4 +77,4 @@ public:
         return !dirty;
     }
 };
-} // namespace ow
+} // namespace skybox
