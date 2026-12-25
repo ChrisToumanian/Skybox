@@ -1,0 +1,382 @@
+#include "renderer.hpp"
+#include "forms.hpp"
+#include "plants.hpp"
+#include "textures.hpp"
+#include <chrono>
+
+namespace ow {
+using namespace gl;
+namespace {
+void texture(int i, GLuint tex) {
+    ActiveTexture(texture0 + i);
+    glBindTexture(GL_TEXTURE_2D, tex);
+}
+void detailTexture(GLuint& id, int slot, GLenum format, const std::vector<uint8_t>& pixels) {
+    glGenTextures(1, &id);
+    texture(slot, id);
+    glTexImage2D(GL_TEXTURE_2D, 0, format == GL_RGBA ? GL_RGBA8 : 0x822B, textures::size, textures::size,
+                 0, format, GL_UNSIGNED_BYTE, pixels.data());
+    GenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+}
+} // namespace
+Renderer::Renderer() {
+    GenFramebuffers(1, &target);
+    glGenTextures(2, screen);
+    finish.init("screen.vert", "finish.frag");
+    sky.init("screen.vert", "sky.frag");
+    scene.init("scene.vert", "scene.frag");
+    depth.init("depth.vert", "depth.frag");
+    overlay.init("screen.vert", "ui.frag");
+    tags.init("tags.vert", "tags.frag");
+    particles.init("particles.vert", "particles.frag");
+    furniture.load();
+    shelter.init(512);
+    for (auto& layer : shadows) {
+        layer[0].init(2048);
+        layer[1].init(3072);
+    }
+    GenVertexArrays(1, &emptyVAO);
+    glGenTextures(1, &foliageMap);
+    texture(3, foliageMap);
+    auto leaves = plants::foliageAtlas();
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::textureSize, plants::textureSize, 0, 0x8227,
+                 GL_UNSIGNED_BYTE, leaves.data());
+    GenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, 0x813D, 5);
+    detailTexture(cloudMap, 4, 0x8227, textures::clouds());
+    detailTexture(groundMap, 5, GL_RGBA, textures::ground());
+    glGenTextures(1, &noiseMap);
+    texture(0, noiseMap);
+    std::vector<unsigned char> noise(256 * 256);
+    for (uint32_t i = 0; i < noise.size(); ++i)
+        noise[i] = static_cast<unsigned char>(hash32(i) >> 24);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x8229, 256, 256, 0, 0x1903, GL_UNSIGNED_BYTE, noise.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+}
+Renderer::~Renderer() {
+    DeleteFramebuffers(1, &target);
+    glDeleteTextures(2, screen);
+    DeleteVertexArrays(1, &emptyVAO);
+    glDeleteTextures(1, &noiseMap);
+    glDeleteTextures(1, &foliageMap);
+    glDeleteTextures(1, &cloudMap);
+    glDeleteTextures(1, &groundMap);
+}
+void Renderer::resize(int w, int h) {
+    width = w;
+    height = h;
+    for (int i = 0; i < 2; ++i) {
+        texture(0, screen[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, i ? 0x81A6 : GL_RGBA, w, h, 0, i ? GL_DEPTH_COMPONENT : GL_RGBA,
+                     i ? GL_UNSIGNED_INT : GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, i ? GL_NEAREST : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, i ? GL_NEAREST : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clampEdge);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clampEdge);
+        FramebufferTexture2D(framebuffer, i ? 0x8D00 : 0x8CE0, GL_TEXTURE_2D, screen[i], 0);
+    }
+    if (CheckFramebufferStatus(framebuffer) != 0x8CD5)
+        throw std::runtime_error("Unable to create view target");
+}
+void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
+    if (job.valid())
+        job.get();
+    planet = p;
+    editing = {};
+    modelNormals = smoothModel(model);
+    accept(buildLandscape(planet, {body.axes, body.foot}, {}), blocks);
+}
+void Renderer::accept(Landscape&& result, const Blocks& blocks) {
+    chart = result.chart;
+    lastCenter = result.center;
+    terrain.upload(result.terrain);
+    changed(blocks);
+}
+void Renderer::changed(const Blocks& blocks) {
+    Mesh m;
+    std::vector<const Block*> lights;
+    for (const auto& item : blocks) {
+        const auto& b = editing.id == item.id ? editing : item;
+        double d = (chart.toLocal(b.center) - lastCenter).length2();
+        if (d > 600. * 600.)
+            continue;
+        if (b.freePlaced() && d > 180. * 180.)
+            continue;
+        auto first = m.vertices.size();
+        if (b.finish / 2 == 3) {
+            addLight(m, chart, b);
+            if (d < 26. * 26.)
+                lights.push_back(&b);
+        } else if (b.furniture()) {
+            furniture.add(m, chart, b);
+            if (b.finish % 2 == 0 && d < 26. * 26.)
+                lights.push_back(&b);
+        } else if (b.finish / 2 == 4 && !model.empty())
+            addImported(m, chart, b, model, modelNormals);
+        else
+            addBlock(m, chart, b);
+        if (b.paint)
+            for (size_t i = first; i < m.vertices.size(); ++i)
+                m.vertices[i].paint = paints[b.paint];
+    }
+    std::sort(lights.begin(), lights.end(), [&](auto a, auto b) {
+        return (chart.toLocal(a->center) - lastCenter).length2() <
+               (chart.toLocal(b->center) - lastCenter).length2();
+    });
+    scene.use();
+    int count = std::min(8, int(lights.size()));
+    scene.set("lampCount", count);
+    for (int i = 0; i < count; ++i) {
+        auto& b = *lights[i];
+        auto slot = "[" + std::to_string(i) + "]";
+        bool screenLight = b.finish / 2 == tv;
+        Vec offset = screenLight                ? Vec{-.083, .045, .37}
+                     : b.finish / 2 == litTable ? Vec{0, .17, 0}
+                                                : Vec{0, .265, 0};
+        scene.set(("lampPos" + slot).c_str(), chart.toLocal(b.center + b.axes.world(offset) * b.size));
+        scene.set(("lampDir" + slot).c_str(), screenLight ? chart.axes.local(b.axes.z) : Vec{});
+        Vec tint = b.finish / 2 == litTable ? Vec{1.12, .448, .162}
+                                            : (b.finish % 2 ? Vec{.34, .68, 1.} : Vec{1., .516, .172});
+        scene.set(("lampRGB" + slot).c_str(), tint);
+    }
+    objects.upload(m);
+    dirty = true;
+}
+void Renderer::lighting(const Program& p) {
+    p.set("lightX", lightX);
+    p.set("lightY", lightY);
+    p.set("sun", sun);
+    p.set("center", shadowFocus);
+    p.set("phase", clock);
+    p.set("climate", air);
+    p.set("weather", weather);
+    p.set("radius", planet.ocean ? planet.radius : 0.);
+}
+void Renderer::project(const Program& p, const View& v, double aspect) {
+    Vec front = chart.axes.local(v.body.axes.forward(v.yaw, v.pitch));
+    Vec right = chart.axes.local(v.body.axes.world({cos(v.yaw), 0, sin(v.yaw)}));
+    p.set("front", front);
+    p.set("rightDir", right);
+    p.set("upDir", cross(right, front));
+    p.set("eye", chart.toLocal(v.body.eye()));
+    p.set("scale", viewScale);
+    p.set("aspect", aspect);
+    lighting(p);
+}
+void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiState& state) {
+    clock = v.seconds;
+    double hour = planet.hour + (planet.dayMinutes > 0 ? clock * .4 / planet.dayMinutes : 0.);
+    double angle = (hour - 6) * .261799387799;
+    Vec dir =
+        unit({.427 * cos(angle) + .45 * sin(angle), sin(angle), -.885 * cos(angle) + .03 * sin(angle)});
+    double daylight = smooth(-.22, .07, dir.y), noon = smooth(.13, .63, dir.y);
+    double field = noise(v.body.foot / 1950 + Vec{clock * .0024, 0, clock * .0031}, planet.seed + 1029);
+    double storm = smooth(.25, .63, field);
+    double fog = smooth(.37, .69, -field);
+    bool dry = sample(planet, v.body.axes.y).moisture < .31 && v.body.foot.length() > planet.radius + 5;
+    double rain = dry ? 0. : storm, dust = dry ? storm : 0.;
+    if (planet.weather > 0) {
+        rain = planet.weather == 2 ? .65 : planet.weather == 3 ? 1. : 0.;
+        fog = planet.weather == 4 ? 1. : 0.;
+        dust = planet.weather == 5 ? 1. : 0.;
+    }
+    double pulse = fmod(clock + 1., 14.7);
+    double flash = rain > .83 ? (.83 * exp(-pulse * 13) + .44 * exp(-fabs(pulse - .23) * 44)) : 0;
+    weather = {rain, fog, dust};
+    air = {daylight, noon, flash};
+    // Direct light moves continuously. Cache adjacent shadow snapshots
+    // and blend their visibility, not the nonlinear depth values.
+    sun = dir;
+    lightX = unit(cross(sun, {0, 1, 0}));
+    lightY = cross(lightX, sun);
+    double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
+    if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        accept(job.get(), blocks);
+    Vec center = chart.toLocal(v.body.foot);
+    if (!job.valid() && (center - lastCenter).length() > 9.) {
+        if (center.length() > std::min(850., planet.radius * .072)) {
+            job = std::async(std::launch::async, buildLandscape, planet, Chart{v.body.axes, v.body.foot},
+                             Vec{});
+        } else
+            job = std::async(std::launch::async, buildLandscape, planet, chart, center);
+    }
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    texture(3, foliageMap);
+    if (dirty || (planet.dayMinutes > 0 && clock - lastLight >= interval)) {
+        bool reset = dirty || clock - lastLight > interval * 3.;
+        shadowIndex = 1 - shadowIndex;
+        shadowDirs[shadowIndex] = sun;
+        shadowBlend = !reset;
+        lastLight = reset ? clock : std::max(lastLight + interval, clock - .3 * interval);
+        shadowFocus = lastCenter;
+        depth.use();
+        lighting(depth);
+        depth.set("leaves", 3);
+        for (int i = 0; i < 2; ++i) {
+            auto& map = shadows[shadowIndex][i];
+            BindFramebuffer(framebuffer, map.fbo);
+            glViewport(0, 0, map.res, map.res);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            depth.set("span", i == 0 ? 48. : 590.);
+            terrain.draw();
+            objects.draw();
+        }
+    }
+    if (dirty) {
+        // Rain shelter uses a small orthographic depth map along the
+        // direction of travel. Rebuild only with object or chart changes.
+        BindFramebuffer(framebuffer, shelter.fbo);
+        glViewport(0, 0, shelter.res, shelter.res);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        depth.set("lightX", Vec{1, .117, 0});
+        depth.set("lightY", Vec{0, .047, 1});
+        depth.set("sun", Vec{0, 1, 0});
+        depth.set("span", 40.);
+        objects.draw();
+        dirty = false;
+    }
+    BindFramebuffer(framebuffer, target);
+    int rw = state.aa == 2 ? w * 3 / 2 : w, rh = state.aa == 2 ? h * 3 / 2 : h;
+    if (rw != width || rh != height)
+        resize(rw, rh);
+    glViewport(0, 0, rw, rh);
+    glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+    double aspect = double(w) / h;
+    glDisable(GL_DEPTH_TEST);
+    sky.use();
+    project(sky, v, aspect);
+    texture(0, noiseMap);
+    sky.set("grain", 0);
+    texture(4, cloudMap);
+    sky.set("cloudMap", 4);
+    BindVertexArray(emptyVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEnable(GL_DEPTH_TEST);
+    scene.use();
+    project(scene, v, aspect);
+    int prior = shadowBlend ? 1 - shadowIndex : shadowIndex;
+    texture(1, shadows[shadowIndex][0].depth);
+    texture(2, shadows[shadowIndex][1].depth);
+    texture(7, shadows[prior][0].depth);
+    texture(8, shadows[prior][1].depth);
+    scene.set("oldNearMap", 7);
+    scene.set("oldFarMap", 8);
+    scene.set("shadowMix", shadowBlend ? std::clamp((clock - lastLight) / interval, 0., 1.) : 1.);
+    for (int j = 0; j < 2; ++j) {
+        Vec direction = shadowDirs[j ? shadowIndex : prior], right = unit(cross(direction, {0, 1, 0}));
+        scene.set(j ? "currentSun" : "previousSun", direction);
+        scene.set(j ? "currentX" : "previousX", right);
+        scene.set(j ? "currentY" : "previousY", cross(right, direction));
+    }
+    furniture.bind(scene, clock);
+    scene.set("grain", 0);
+    scene.set("flashlight", int(state.flash));
+    texture(5, groundMap);
+    scene.set("groundMap", 5);
+    scene.set("tileColor", planet.tile);
+    scene.set("leaves", 3);
+    scene.set("nearMap", 1);
+    scene.set("farMap", 2);
+    auto& b = v.hit.preview;
+    scene.set("gridAlpha", b.freePlaced() ? 0. : v.fade);
+    scene.set("propAlpha", 0.);
+    scene.set("gridOrigin", chart.toLocal(b.center));
+    scene.set("cell", b.size);
+    scene.set("hitPoint", chart.toLocal(v.hit.point));
+    scene.set("gridX", chart.axes.local(b.axes.x));
+    scene.set("gridY", chart.axes.local(b.axes.y));
+    scene.set("gridZ", chart.axes.local(b.axes.z));
+    terrain.draw();
+    objects.draw();
+    if (planet.avatars && !v.visitors.empty()) {
+        Mesh avatars;
+        for (auto& peer : v.visitors)
+            traveler(avatars, chart, peer);
+        people.upload(avatars);
+        people.draw();
+    }
+    glEnable(GL_BLEND);
+    if (v.fade > .002 && v.hit.canPlace) {
+        Mesh m;
+        if (b.freePlaced()) {
+            if (b.furniture())
+                furniture.add(m, chart, b);
+            else if (b.finish / 2 == 3)
+                addLight(m, chart, b);
+            else
+                addImported(m, chart, b, model, modelNormals);
+            scene.set("propAlpha", v.fade * .48);
+        } else {
+            addBlock(m, chart, b, true);
+            if (b.finish / 2 == 2)
+                for (auto& vertex : m.vertices)
+                    vertex.paint = woodColor(woodIndex(b.paint));
+        }
+        preview.upload(m);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        preview.draw();
+        glDepthMask(GL_TRUE);
+    }
+    // Blend projected drops and suspended motes into the geometry pass
+    // with the scene depth test still enabled. Neither writes depth.
+    double level = v.body.eye().length() - planet.radius;
+    if (rain > .01 || (planet.ocean && level < .25)) {
+        particles.use();
+        project(particles, v, aspect);
+        texture(6, shelter.depth);
+        particles.set("shelter", 6);
+        particles.set("pixelScale", 2. * viewScale / rh);
+        particles.set("altitude", level);
+        particles.set("radial", chart.axes.local(unit(v.body.eye())));
+        BindVertexArray(emptyVAO);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        if (rain > .01 && (!planet.ocean || level > -.25)) {
+            particles.set("water", 0);
+            glDrawArrays(GL_TRIANGLES, 0, 6 * 33400);
+        }
+        if (planet.ocean && level < .25) {
+            particles.set("water", 1);
+            glDrawArrays(GL_TRIANGLES, 0, 6 * 5940);
+        }
+        glDepthMask(GL_TRUE);
+    }
+    BindFramebuffer(framebuffer, 0);
+    glViewport(0, 0, w, h);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    finish.use();
+    finish.set("aa", state.aa);
+    project(finish, v, aspect);
+    texture(2, noiseMap);
+    finish.set("grain", 2);
+    finish.set("altitude", v.body.eye().length() - planet.radius);
+    finish.set("radial", chart.axes.local(unit(v.body.eye())));
+    texture(0, screen[0]);
+    texture(1, screen[1]);
+    finish.set("sceneTex", 0);
+    finish.set("depthTex", 1);
+    BindVertexArray(emptyVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    ActiveTexture(texture0);
+    if (state.page == Page::Play && state.showTags && planet.avatars && !v.visitors.empty())
+        ui.drawTags(w, h, v.body, v.yaw, v.pitch, v.visitors, tags);
+    ui.draw(w, h, state);
+    overlay.use();
+    overlay.set("atlas", 0);
+    BindVertexArray(emptyVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+}
+} // namespace ow

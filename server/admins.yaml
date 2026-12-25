@@ -1,0 +1,3 @@
+# Case-sensitive usernames. The server reloads this file while running.
+# For example, replace the empty list with ["PlayerOne", "PlayerTwo"].
+admins: []

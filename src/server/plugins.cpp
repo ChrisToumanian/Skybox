@@ -1,0 +1,82 @@
+#include "plugins.hpp"
+#include <stdexcept>
+
+namespace ow {
+// Only use functions from the CPython stable C ABI. Keep the interpreter
+// confined to the simulation thread. No installed interpreter or headers needed.
+namespace {
+struct PyObject;
+void (*init)();
+int (*finish)();
+int (*execute)(const char*);
+PyObject* (*module)(const char*);
+PyObject* (*attr)(PyObject*, const char*);
+const char* (*asText)(PyObject*);
+void (*release)(PyObject*);
+template <typename T> void load(HMODULE dll, T& fn, const char* name) {
+    auto p = GetProcAddress(dll, name);
+    if (!p)
+        throw std::runtime_error(std::string("Missing Python export: ") + name);
+    static_assert(sizeof p == sizeof fn);
+    memcpy(&fn, &p, sizeof fn);
+}
+} // namespace
+Plugins::Plugins() {
+    dll = LoadLibraryExW((home() / L"runtime/python314.dll").c_str(), nullptr,
+                         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!dll)
+        throw std::runtime_error("Missing runtime/python314.dll. Keep the Server folder together.");
+    load(dll, init, "Py_Initialize");
+    load(dll, finish, "Py_FinalizeEx");
+    load(dll, execute, "PyRun_SimpleString");
+    load(dll, module, "PyImport_AddModule");
+    load(dll, attr, "PyObject_GetAttrString");
+    load(dll, release, "Py_DecRef");
+    load(dll, asText, "PyUnicode_AsUTF8");
+    init();
+    if (execute("import sys; sys.dont_write_bytecode=True; import host") != 0)
+        throw std::runtime_error("Cannot import runtime/host.py");
+    std::istringstream config(run("host.world()"));
+    if (!(config >> planet.seed >> planet.radius >> port >> bind >> maxPlayers >> planet.walk >>
+          planet.sprint >> planet.ocean >> planet.dayMinutes >> planet.hour >> planet.weather >>
+          planet.avatars))
+        throw std::runtime_error("Invalid world settings");
+    tool = run("host.tool()");
+    std::istringstream t(tool);
+    if (t >> enabled && enabled) {
+        t >> size >> reach;
+        palette = run("host.palette()");
+        if (planet.ocean)
+            starter = run("host.starter()");
+    }
+    triangles = run("host.model()");
+}
+Plugins::~Plugins() {
+    finish();
+    FreeLibrary(dll);
+}
+std::string Plugins::run(const std::string& expr) {
+    if (execute(("_ow_result=" + expr).c_str()) != 0)
+        throw std::runtime_error("Python call failed");
+    auto item = attr(module("__main__"), "_ow_result");
+    if (!item)
+        throw std::runtime_error("Missing plugin result");
+    auto str = asText(item);
+    std::string result = str ? str : "deny";
+    release(item);
+    return result;
+}
+std::string Plugins::adminNames() {
+    return run("host.admins()");
+}
+std::string Plugins::action(uint32_t player, int key, size_t count, const Hit& h, int material,
+                            int glow) {
+    // Only typed numbers produced by the server are allowed into this call.
+    std::ostringstream call;
+    Vec p = h.preview.center;
+    call << std::setprecision(16) << "host.action(" << player << ',' << key << ',' << count << ','
+         << h.target << ',' << int(h.canPlace) << ',' << p.x << ',' << p.y << ',' << p.z << ','
+         << material << ',' << int(planet.ocean && p.length() < planet.radius) << ',' << glow << ')';
+    return run(call.str());
+}
+} // namespace ow

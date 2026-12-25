@@ -1,0 +1,271 @@
+"""Exercise a private, temporary server with two independent TCP connections."""
+import contextlib
+import math
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+
+class Client:
+    def __init__(self, port, player=''):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
+        self.stream = self.sock.makefile("rb")
+        self.send("HELLO 2 " + player)
+        self.welcome = self.read("WELCOME")
+        self.foot = tuple(map(float, self.welcome[6:9]))
+        self.east = tuple(map(float, self.welcome[9:12]))
+        self.world = self.read("WORLD")
+        self.blocks = []
+        self.triangles = 0
+        self.places = []
+        while True:
+            line = self.read()
+            if line[0] == "READY":
+                break
+            if line[0] == "TRI":
+                assert len(line) == 10 and all(abs(float(x)) <= .501 for x in line[1:])
+                self.triangles += 1
+                continue
+            if line[0] == "MARK":
+                self.places.append(line[1])
+                continue
+            assert line[0] == "BLOCK", line
+            self.blocks.append(line)
+        self.seq = 0
+
+    def read(self, kind=None):
+        line = self.stream.readline().decode().strip().split()
+        while line and line[0] == "VISITOR" and kind != "VISITOR":
+            line = self.stream.readline().decode().strip().split()
+        assert line and (kind is None or line[0] == kind), (kind, line)
+        return line
+
+    def send(self, message):
+        self.sock.sendall((message + "\n").encode())
+
+    def walk(self, sprint):
+        self.seq += 1
+        self.send(f"MOVE {self.seq} 0 1 0 {int(sprint)} 0 0")
+        answer = self.read("POSE")
+        assert int(answer[1]) == self.seq
+        before = self.foot
+        self.foot = tuple(map(float, answer[2:5]))
+        self.east = tuple(map(float, answer[5:8]))
+        return math.dist(self.foot, before)
+
+    def aim_at(self, block):
+        up = [v / math.hypot(*self.foot) for v in self.foot]
+        delta = [float(block[2+i]) - self.foot[i] - 1.68*up[i] for i in range(3)]
+        def dot(a):
+            return sum(u*v for u, v in zip(a, delta))
+        z = [self.east[i-2]*up[i-1] - self.east[i-1]*up[i-2] for i in range(3)]
+        return f"{math.atan2(dot(self.east), -dot(z))} {math.asin(dot(up)/math.hypot(*delta))}"
+
+    def close(self):
+        self.stream.close()
+        self.sock.close()
+
+
+@contextlib.contextmanager
+def host(path, port, second=""):
+    process = subprocess.Popen([path / "OpenWorldsServer.exe"], cwd=path,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        for _ in range(80):
+            if process.poll() is not None:
+                raise RuntimeError("server failed to start")
+            try:
+                a = Client(port, "Scout")
+                break
+            except ConnectionRefusedError:
+                time.sleep(.05)
+        else:
+            raise RuntimeError("server did not listen")
+        with contextlib.closing(a), contextlib.closing(Client(port, second)) as b:
+            yield a, b
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
+
+
+def check(source, path):
+    shutil.copytree(source, path, ignore=shutil.ignore_patterns("data", "*.log", "__pycache__"))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    yaml = path / "world.yaml"
+    yaml.write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
+                    "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
+    folder = path / "world" / "plugins" / "blocks"
+    config = path / "blocks.yaml"
+    config.write_text(config.read_text().replace("starter_pier: true", "starter_pier: false").replace("cooldown_ms: 160", "cooldown_ms: 0"))
+    xml = folder / "ui.xml"
+    xml.write_text(xml.read_text().replace('name="Concrete"', 'name="Cast stone"'))
+    with host(path, port) as (a, b):
+        assert a.world[-3:]==["FLY","0","FURNITURE"] and a.world[7:10]==["255","255","255"], a.world
+        b.send("FLY")
+        assert b.read("FLIGHT")[1:]==["0","0"]
+        assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
+        assert "Cast stone|" in " ".join(a.welcome)
+        assert a.foot != b.foot
+        with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
+            duplicate.sendall(b"HELLO 2 Scout\n")
+            assert duplicate.recv(256).strip() == b"BUSY"
+        assert 1.7 < a.walk(True) / a.walk(False) < 2.3
+        a.send("ACT 0 0 1.25 0\nPING")
+        a.read("PONG")  # Cannot place into the sky
+        for yaw in (0, 1, -1, 2, -2, 3):
+            time.sleep(.07)
+            a.send(f"ACT 0 {yaw} -0.69 0\nPING")
+            add = a.read()
+            if add[0] == "BLOCK":
+                a.read("PONG")
+                break
+        assert add[0] == "BLOCK" and b.read() == add
+        look = a.aim_at(add)
+        script = folder / "plugin.py"
+        source_code = script.read_text()
+        script.write_text("def interact(event, config):\n    return 'deny'\n")
+        time.sleep(.07)
+        a.send("ACT 2 " + look + " 0\nPING")
+        a.read("PONG")
+        script.write_text(source_code)
+        time.sleep(.07)
+        a.send("ACT 2 " + look + " 0")
+        finish = a.read("BLOCK")
+        assert finish[-1] == "1" and b.read() == finish
+        time.sleep(.07)
+        a.send("ACT 1 " + look + " 0")
+        assert a.read("DELETE") == b.read() == ["DELETE", add[1]]
+        for material, suffix in [(2, " 5"), (6, ""), (7, "")]:
+            time.sleep(.08)
+            a.send(f"ACT 0 {yaw} -0.69 {material}{suffix}")
+            prop = a.read("BLOCK")
+            assert b.read("BLOCK") == prop and int(prop[12]) == 2*material, prop
+            if material == 2:
+                assert prop[13] == "13", prop
+            else:
+                time.sleep(.08)
+                a.send(f"ACT 2 {a.aim_at(prop)} {material}")
+                dark = a.read("BLOCK")
+                assert b.read("BLOCK") == dark and int(dark[12]) == 2*material + 1, dark
+                time.sleep(.08)
+                a.send(f"EDIT {prop[1]} {' '.join(prop[2:8])} 0 0 0 .2 {a.aim_at(prop)} 0 1")
+                lit = a.read("BLOCK")
+                assert b.read("BLOCK") == lit and int(lit[12]) == 2*material, lit
+            time.sleep(.08)
+            a.send(f"ACT 1 {a.aim_at(prop)} {material}")
+            assert a.read("DELETE") == b.read() == ["DELETE", prop[1]]
+        time.sleep(.07)
+        a.send(f"ACT 0 {yaw} -0.69 4")
+        persistent = a.read("BLOCK")
+        assert b.read() == persistent and persistent[-1] == "8"
+        # Translate and rotate the ceramic vessel in its tangent frame. A
+        # second client sees the new pose and the journal retains the object ID.
+        assert "EDIT" in a.world and "WEAR" in a.world
+        previous = persistent
+        edit = f"EDIT {previous[1]} {' '.join(previous[2:8])} 0 .12 0 .55 {a.aim_at(previous)} 6"
+        time.sleep(.09)
+        a.send(edit)
+        persistent = a.read("BLOCK")
+        assert persistent == b.read("BLOCK") and persistent[1] == previous[1]
+        assert abs(math.dist(list(map(float, previous[2:5])),list(map(float,persistent[2:5])))-.12)<1e-5
+        assert persistent[5:8] != previous[5:8]
+        assert persistent[-1]=="6"
+        time.sleep(.09)
+        a.send(edit)
+        a.read("NOTE") # stale original pose refused
+        assert a.world[1]=="1" and a.triangles==1008
+        # Weather, build and glow changes must remain independent of player files.
+        saved = [persistent]
+        for material, extra in [(2, " 5"), (6, ""), (7, "")]:
+            for angle in (1, -1, 2, -2, 3, 0):
+                time.sleep(.08)
+                a.send(f"ACT 0 {angle} -0.69 {material}{extra}\nPING")
+                obj = a.read()
+                if obj[0] == "BLOCK":
+                    a.read("PONG")
+                    assert b.read("BLOCK") == obj
+                    break
+            assert obj[0] == "BLOCK", obj
+            if material != 2:
+                time.sleep(.08)
+                a.send(f"ACT 2 {a.aim_at(obj)} {material}")
+                obj = a.read("BLOCK")
+                assert b.read("BLOCK") == obj and int(obj[12]) == 2*material+1
+            saved.append(obj)
+        (path/"admins.yaml").write_text("# No guest access\nadmins:\n  - 'Scout' # test player\n")
+        assert a.read("FLIGHT")[1:]==["1","0"]
+        a.send("FLY")
+        assert a.read("FLIGHT")[1:]==["1","1"]
+        a.read("POSE")
+        (path/"admins.yaml").write_text("admins: [] # revoke\n")
+        assert a.read("FLIGHT")[1:]==["0","0"]
+        a.send("GO Cove")
+        arrival = a.read("ARRIVE")
+        b.send("GO Cove")
+        assert b.read("ARRIVE") == arrival
+        assert b.read("VISITOR")[-1] == "Scout"
+        b.send("WEAR 63")
+        a.send("WEAR 38")
+        for _ in range(8):
+            visitor = b.read("VISITOR")
+            if visitor[-2:] == ["Scout", "38"]:
+                break
+        else:
+            raise AssertionError("Clothing update did not reach other player")
+        time.sleep(.52)
+        a.send("SAVE Jetty")
+        assert a.read("MARK") == b.read("MARK") == ["MARK", "Jetty"]
+        a.read("NOTE")
+    with host(path, port) as (a, b):
+        assert a.blocks == b.blocks == saved
+        assert a.places == ["Jetty"]
+        assert math.dist(a.foot, tuple(map(float, arrival[1:4]))) < .001
+        b.send("GO Jetty")
+        assert math.dist(tuple(map(float, b.read("ARRIVE")[1:7])), tuple(map(float, arrival[1:7]))) < .00001
+    shutil.rmtree(folder)
+    with host(path, port) as (a, b):
+        assert a.welcome[12] == "0" and a.blocks == saved
+        a.send("ACT 0 0 -0.65 0\nPING")
+        a.read("PONG")
+    yaml.write_text(yaml.read_text().replace("4567", "5678").replace("ocean: true",""))
+    with host(path, port) as (a, b):
+        assert not a.blocks and not b.blocks and a.world[1] == "0" and not a.places
+    if "--graphics" in sys.argv:
+        yaml.write_text((source/"world.yaml").read_text().replace("bind: 0.0.0.0","bind: 127.0.0.1").replace("25565",str(port)).replace("weather: 0","weather: 1").replace("start_hour: 6.75", "start_hour: 8.35"))
+        shutil.copytree(source/"world"/"plugins"/"blocks", folder)
+        shutil.copyfile(source/"blocks.yaml", config)
+
+        (path/"admins.yaml").write_text('admins: ["Ranger_8"]\n')
+        dest = Path(__file__).resolve().parents[1] / "build" / "probe"
+        with host(path, port, "Juniper") as (a, b):
+            # Two real visitors standing on opposite sides of the camera's
+            # travel destination, in view of the graphical client's name tags.
+            for player, yaw in [(a, 3.32), (b, 3.92)]:
+                player.send("GO Meadow")
+                player.read("ARRIVE")
+                start = time.perf_counter()
+                for step in range(1, 82):
+                    player.send(f"MOVE {step} {yaw} 1 0 0 0 0")
+                    player.read("POSE")
+                    time.sleep(max(0, start + step / 60 - time.perf_counter()))
+                player.send(f"LOOK {yaw - math.pi}")
+            exe = source.parent / "Client" / "OpenWorlds.exe"
+            result = subprocess.run([exe, "--probe", str(port), dest], timeout=70)
+            print((dest/"probe.txt").read_text())
+            if result.returncode:
+                raise RuntimeError((exe.parent/"world"/"client.log").read_text())
+            assert (dest/"players.png").read_bytes() != (dest/"without-tags.png").read_bytes()
+    print("PASS: two clients, spawn, movement, XML, Python hot reload, replication, "
+          "OBJ, wood, TV, table, glow, visitors, travel, named saves, restart, plugin removal, legacy world separation")
+
+
+if __name__ == "__main__":
+    stage = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(dir=stage.parent) as temp:
+        check(stage / "Server", Path(temp) / "test-server")

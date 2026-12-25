@@ -1,0 +1,34 @@
+param([string]$Destination = "$PSScriptRoot\dist\OpenWorlds-0.2.6", [switch]$SkipInstall)
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $PSScriptRoot
+$cmake = (Get-Command cmake.exe -ErrorAction SilentlyContinue).Source
+if (!$cmake) {
+    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $cmake = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+}
+if (!(Test-Path -LiteralPath $cmake)) { throw 'Install CMake and Visual Studio C++ build tools first.' }
+function Invoke-CheckedCMake {
+    & $cmake @args
+    if ($LASTEXITCODE) { throw "CMake failed: $args" }
+}
+New-Item -ItemType Directory -Force -Path build | Out-Null
+$file = 'python-3.14.11-embed-amd64.zip'
+if (!(Test-Path "build\$file")) {
+    Invoke-WebRequest -UseBasicParsing -Uri "https://www.python.org/ftp/python/3.14.11/$file" -OutFile "build\$file"
+}
+if ((Get-FileHash -Algorithm SHA256 "build\$file").Hash -ne '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964') {
+    throw "Python runtime checksum mismatch. Check build\$file."
+}
+Expand-Archive -LiteralPath "build\$file" -DestinationPath build\python -Force
+Invoke-CheckedCMake -S . -B build -G 'Visual Studio 17 2022' -A x64
+Invoke-CheckedCMake --build build --config Release
+& (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build -C Release --output-on-failure
+if ($LASTEXITCODE) { throw 'Tests failed.' }
+if (!$SkipInstall) {
+    Invoke-CheckedCMake --install build --config Release --prefix $Destination --component Unspecified
+    # Keep edited settings, plugin files and intentionally removed plugins intact.
+    if (!(Test-Path "$Destination\Server\world.yaml")) {
+        Invoke-CheckedCMake --install build --config Release --prefix $Destination --component Example
+    }
+    Write-Host "Ready: $Destination\Play.cmd"
+}

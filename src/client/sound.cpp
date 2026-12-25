@@ -1,0 +1,156 @@
+#include "sound.hpp"
+#include "net.hpp"
+#include <xaudio2.h>
+#include <fstream>
+#include <array>
+namespace ow {
+namespace {
+enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Count };
+int ground(const Body& b, const Planet& p, const Blocks& blocks) {
+    for (const auto& o : blocks) {
+        Vec q = o.axes.local(b.foot - o.center);
+        if (fabs(q.y - o.size * .5) < .039 && o.overlaps(b.foot - o.axes.y * .08))
+            return o.finish / 2 == 2 ? Wood : Stone;
+    }
+    Sample s = sample(p, b.axes.y);
+    if (b.foot.length() > p.radius + s.height + .038 || s.rock > .55 || s.heat < .23)
+        return Stone;
+    return p.ocean && s.height > 1.5 && s.moisture > .37 ? Grass : Sand;
+}
+} // namespace
+struct Sound::Mixer {
+    IXAudio2* engine = nullptr;
+    IXAudio2MasteringVoice* master = nullptr;
+    IXAudio2SourceVoice* voices[10]{};
+    std::array<std::vector<BYTE>, Count> clips;
+    // Align the impact rather than the beginning of each recording. Values
+    // are offsets in milliseconds into the bundled mono recordings.
+    static constexpr unsigned lead[] = {50, 85, 95, 115, 108, 115, 65, 65, 61, 67, 75, 95};
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ~Mixer() {
+        for (auto voice : voices)
+            if (voice)
+                voice->DestroyVoice();
+        if (master)
+            master->DestroyVoice();
+        if (engine)
+            engine->Release();
+        if (SUCCEEDED(com))
+            CoUninitialize();
+    }
+    bool init(bool muted) {
+        if (FAILED(XAudio2Create(&engine)) || FAILED(engine->CreateMasteringVoice(&master)))
+            return false;
+        if (muted)
+            master->SetVolume(0);
+        WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 24000, 48000, 2, 16, 0};
+        for (auto& voice : voices)
+            if (FAILED(engine->CreateSourceVoice(&voice, &format)))
+                return false;
+        const char* names[] = {"sand0",  "sand1",  "sand2",  "grass0", "grass1", "grass2",
+                               "stone0", "stone1", "stone2", "wood0",  "wood1",  "wood2",
+                               "jump",   "land",   "place",  "remove", "wind"};
+        for (int i = 0; i < Count; ++i) {
+            // Bundled mono PCM16 files all have a canonical 44 byte RIFF header.
+            std::ifstream file(home() / "audio" / (std::string(names[i]) + ".wav"),
+                               std::ios::binary | std::ios::ate);
+            auto length = file.tellg();
+            if (length <= 44 || length > 2000000)
+                return false;
+            file.seekg(44);
+            clips[i].resize(size_t(length) - 44);
+            if (!file.read(reinterpret_cast<char*>(clips[i].data()), std::streamsize(clips[i].size())))
+                return false;
+        }
+        return true;
+    }
+};
+Sound::Sound() = default;
+Sound::~Sound() = default;
+bool Sound::ready() const {
+    return bool(mixer);
+}
+void Sound::start(bool muted) {
+    mixer = std::make_unique<Mixer>();
+    if (!mixer->init(muted)) {
+        mixer.reset();
+        return;
+    }
+    play(Wind, 0);
+}
+void Sound::play(int id, float gain, float pitch) {
+    if (!mixer)
+        return;
+    for (int i = id == Wind ? 0 : 1; i < 10; ++i) {
+        auto* voice = mixer->voices[i];
+        XAUDIO2_VOICE_STATE state{};
+        voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        if (state.BuffersQueued)
+            continue;
+        auto& data = mixer->clips[id];
+        XAUDIO2_BUFFER buffer{};
+        buffer.pAudioData = data.data();
+        if (id < Jump)
+            buffer.PlayBegin = 24 * Mixer::lead[id];
+        buffer.AudioBytes = UINT32(data.size());
+        buffer.Flags = XAUDIO2_END_OF_STREAM;
+        if (id == Wind)
+            buffer.LoopCount = XAUDIO2_LOOP_INFINITE;
+        voice->SetVolume(gain);
+        voice->SetFrequencyRatio(pitch);
+        voice->SubmitSourceBuffer(&buffer);
+        voice->Start();
+        return;
+    }
+}
+void Sound::ambience(double dt, bool active, bool underwater) {
+    if (!mixer)
+        return;
+    double target = active ? (underwater ? .03 : .34) : 0.;
+    wind = mix(wind, target, 1. - exp(-dt * 3.));
+    mixer->voices[0]->SetVolume(float(wind));
+    if (!active)
+        stepPhase = 0;
+}
+void Sound::movement(const Body& before, const Body& after, const Planet& p, const Blocks& blocks,
+                     bool sprint) {
+    if (!mixer || after.swimming(p) || before.swimming(p)) {
+        stepPhase = 0;
+        return;
+    }
+    double v = dot(after.velocity, after.axes.y);
+    double old = dot(before.velocity, before.axes.y);
+    if (v != 0) {
+        if (v > 0 && old == 0)
+            play(Jump, .65f);
+        stepPhase = 0;
+        return;
+    }
+    if (old < -2.3) {
+        play(Land, float(std::clamp(-old * .102, .32, .89)));
+        play(ground(after, p, blocks) + int(step++ % 3), .37f, .94f);
+        stepPhase = 0;
+        return;
+    }
+    auto travel = (after.foot - before.foot).length();
+    if (travel < .001) {
+        stepPhase = 0;
+        return;
+    }
+    // Accumulate a continuous gait phase across changes in speed, with a
+    // steady cadence on rough ground and reduced motion when pushing a wall.
+    double pace = sprint ? p.sprint : p.walk;
+    stepPhase += tick * (sprint ? 3.15 : 2.26) * std::min(1., travel / (pace * tick * .74));
+    if (stepPhase >= 1.) {
+        stepPhase -= 1.;
+        int id = ground(after, p, blocks) + int(step++ % 3);
+        constexpr float levels[] = {1.f, 1.f, 1.02f, 1.16f, 1.f, .87f, 1.f, .76f, .9f, .91f, .84f, .99f};
+        float pitch = .99f + float(hash32(step) % 100) * .0002f;
+        play(id, levels[id] * (sprint ? .53f : .42f), pitch);
+    }
+}
+void Sound::edit(bool placed, double metres) {
+    if (metres < 13)
+        play(placed ? Place : Remove, float(.68 * (1. - smooth(2, 13, metres))), placed ? .95f : 1.08f);
+}
+} // namespace ow

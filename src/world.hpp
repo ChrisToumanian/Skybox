@@ -1,0 +1,148 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+#include <string>
+
+namespace ow {
+struct Vec {
+    double x = 0, y = 0, z = 0;
+    Vec operator+(Vec b) const { return {x + b.x, y + b.y, z + b.z}; }
+    Vec operator-(Vec b) const { return {x - b.x, y - b.y, z - b.z}; }
+    Vec operator*(double k) const { return {x * k, y * k, z * k}; }
+    Vec operator/(double k) const { return *this * (1 / k); }
+    double length2() const { return x * x + y * y + z * z; }
+    double length() const { return std::sqrt(length2()); }
+};
+inline Vec cross(Vec a, Vec b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+inline double dot(Vec a, Vec b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+inline Vec unit(Vec a) {
+    return a / std::max(1.e-12, a.length());
+}
+inline double mix(double a, double b, double t) {
+    return a + (b - a) * t;
+}
+inline double smooth(double a, double b, double x) {
+    double t = std::clamp((x - a) / (b - a), 0., 1.);
+    return t * t * (3 - 2 * t);
+}
+struct Frame {
+    Vec x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+    Vec local(Vec v) const { return {dot(v, x), dot(v, y), dot(v, z)}; }
+    Vec world(Vec v) const { return x * v.x + y * v.y + z * v.z; }
+    Vec forward(double yaw, double pitch = 0) const {
+        return world({sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)});
+    }
+};
+Frame orient(Vec up, Vec east);
+Frame northFrame(Vec up);
+struct Planet {
+    uint32_t seed = 3081991;
+    double radius = 45000;
+    double walk = 4.4, sprint = 6.4;
+    bool ocean = true;
+    double dayMinutes = 45, hour = 6.55;
+    int weather = 0;
+    bool avatars = true;
+    Vec tile{1, 1, 1};
+};
+struct Sample {
+    double height, wash, rock;
+    double heat = 0, moisture = 0;
+};
+uint32_t hash32(uint32_t n);
+double noise(Vec p, uint32_t seed);
+Sample sample(const Planet&, Vec unitDirection);
+inline Vec surface(const Planet& p, Vec dir) {
+    return dir * (p.radius + sample(p, dir).height);
+}
+
+struct Body {
+    Frame axes;
+    Vec foot;
+    Vec velocity{}; // Radial in air, full 3D while swimming. Zero when standing.
+    bool swimming(const Planet& p) const { return p.ocean && foot.length() < p.radius - 1.12; }
+    Vec eye() const { return foot + axes.y * 1.68; }
+};
+struct Motion {
+    uint32_t seq = 0;
+    double yaw = 0, pitch = 0;
+    int forward = 0, strafe = 0, sprint = 0, vertical = 0; // Jump impulse or swimming / flight direction.
+    bool flying = false; // Supplied by the server, never parsed from a MOVE packet.
+};
+constexpr double tick = 1. / 60;
+inline constexpr uint32_t paints[] = {0,          0xfff8ead3, 0xff41414a, 0xffbc5840, 0xffe4a748,
+                                      0xff658855, 0xff2e938f, 0xff5475b1, 0xff947398, 0xffebcea0,
+                                      0xffcc955d, 0xffbb663b, 0xff904938, 0xff664332, 0xff373032};
+inline constexpr unsigned basicPaints = 9;
+inline constexpr const char* woodNames[] = {"Teak", "Maple", "Oak", "Cedar", "Cherry", "Walnut", "Ebony"};
+inline constexpr unsigned woodCount = sizeof(woodNames) / sizeof(*woodNames);
+inline constexpr unsigned woodPaint(unsigned i) {
+    return i ? basicPaints + i - 1 : 0;
+}
+inline constexpr unsigned woodIndex(unsigned color) {
+    return color < basicPaints ? 0 : color - basicPaints + 1;
+}
+inline constexpr uint32_t woodColor(unsigned i) {
+    return i ? paints[woodPaint(i)] : 0xffac7145;
+}
+static_assert(sizeof(paints) / sizeof(*paints) == basicPaints + woodCount - 1);
+inline constexpr int tv = 6, litTable = 7;
+struct Block {
+    uint32_t id = 0;
+    Vec center;
+    Frame axes;
+    double size = 1;
+    int finish = 0;
+    unsigned paint = 0;
+    bool furniture() const { return finish / 2 == tv || finish / 2 == litTable; }
+    bool freePlaced() const { return finish / 2 == 3 || finish / 2 == 4 || furniture(); }
+    Vec halfExtents() const {
+        switch (finish / 2) {
+        case 3:
+            return Vec{.216, .5, .216} * size;
+        case 4:
+            return Vec{.34, .5, .34} * size;
+        case tv:
+            return Vec{.43, .3233, .3732} * size;
+        case litTable:
+            return Vec{.4301, .4162, .3977} * size;
+        default:
+            return Vec{.5, .5, .5} * size;
+        }
+    }
+    bool overlaps(Vec feet, double width = .31) const;
+};
+struct Visitor {
+    uint32_t id = 0;
+    Vec foot, forward;
+    double stride = 0;
+    std::string name;
+    int outfit = 63;
+};
+enum class Region { Coast, Desert, Meadow, Forest, Island, Alpine };
+inline constexpr const char* locations[] = {"Cove", "Badlands", "Meadow", "Pines", "Islands", "Summit"};
+inline constexpr const char* materials[] = {"Concrete",    "Travertine",  "Wood Plank", "Pier Lamp",
+                                            "Ceramic Pot", "Glazed Tile", "CRT TV",     "Lit Table"};
+inline constexpr int materialCount = sizeof(materials) / sizeof(*materials);
+struct Hit {
+    uint32_t target = 0;
+    Vec point, normal;
+    Block preview;
+    bool valid = false, canPlace = false;
+};
+using Blocks = std::vector<Block>;
+Block transformed(Block source, Vec localOffset, double angle);
+bool canFit(const Block&, const Blocks&, const Planet&);
+double walkRadius(const Planet&, Vec up);
+void move(Body&, const Motion&, const Planet&, const Blocks&);
+Body spawn(const Planet&, uint32_t entropy, const Blocks&);
+Body destination(const Planet&, Region, uint32_t variant = 0);
+Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
+        int material = 0);
+} // namespace ow

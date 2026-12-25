@@ -1,0 +1,265 @@
+#include "net.hpp"
+#include <iostream>
+#include <stdexcept>
+using namespace ow;
+static void check(bool ok, const char* message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
+static void checkFaceSnapping(const Planet& p, const Body& site) {
+    // Isolate each face above the surface. Aim off-centre to catch a preview
+    // that tracks the cursor instead of snapping to the neighbour's centre.
+    const Frame& frame = site.axes;
+    for (double size : {.5, 1., 1.75}) {
+        Block base{7, site.foot + frame.y * 15, frame, size};
+        for (Vec normal : {frame.x, frame.y, frame.z, frame.x * -1, frame.y * -1, frame.z * -1}) {
+            Vec tangent = fabs(dot(normal, frame.x)) < .5 ? frame.x : frame.z;
+            Vec eye = base.center + normal * 5 + tangent * .8;
+            Body viewer{frame, eye - frame.y * 1.68};
+            Vec point = base.center + normal * (.5 * size) - tangent * (.31 * size);
+            Vec q = frame.local(unit(point - eye));
+            Hit hit = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, {base}, size, 7);
+            check(hit.target == base.id && hit.canPlace, "face not buildable");
+            check((hit.normal - normal).length() < 1e-8, "wrong face");
+            check((hit.preview.center - base.center - normal * size).length() < 1e-8,
+                  "snapped centre must be one cell along the face normal");
+            check((hit.preview.axes.x - base.axes.x).length() < 1e-8 &&
+                      (hit.preview.axes.y - base.axes.y).length() < 1e-8,
+                  "snapped grid must retain its orientation");
+        }
+    }
+}
+static void checkMovement(const Planet& p) {
+    auto site = destination(p, Region::Meadow);
+    auto f = site.axes;
+    Vec origin = site.foot + f.y * 12;
+    Body b{f, origin};
+    Blocks floor;
+    for (int z = -14; z <= 2; ++z)
+        for (int x = -1; x <= 1; ++x)
+            floor.push_back(
+                {unsigned(floor.size() + 1), origin + f.world({double(x), -.5, double(z)}), f, 1, 4});
+    Motion tap;
+    tap.vertical = 1;
+    double apex = 0;
+    for (int i = 0; i < 55; ++i) {
+        move(b, (i == 0 || i == 22) ? tap : Motion{}, p, floor);
+        apex = std::max(apex, dot(b.foot - origin, f.y));
+        check(!b.swimming(p), "air counted as swimming");
+    }
+    check(apex > 1.1 && apex < 1.22 && (origin - b.foot).length() < .0001, "one-block jump and landing");
+    Blocks roof = floor;
+    roof.push_back({100, origin + f.y * 2.65, f});
+    for (int i = 0; i < 60; ++i) {
+        move(b, i == 0 ? tap : Motion{}, p, roof);
+        check(dot(b.foot - origin, f.y) < .351, "head passed through roof");
+    }
+    check((b.foot - origin).length() < .001, "floating under ceiling");
+    Block step{101, origin + f.world({0, .5, -1}), f};
+    auto course = floor;
+    course.push_back(step);
+    Motion forward;
+    forward.forward = 1;
+    for (int i = 0; i < 17; i++)
+        move(b, forward, p, course);
+    check(dot(b.foot - origin, f.y) < .0001, "walked through full cube");
+    for (int i = 0; i < 51; i++) {
+        auto m = i < 25 ? forward : Motion{};
+        m.vertical = i == 0;
+        move(b, m, p, course);
+    }
+    check(fabs(dot(b.foot - origin, f.y) - 1) < .001, "failed to jump onto adjacent block");
+    for (int i = 0; i < 50; i++)
+        move(b, {}, p, floor);
+    check(fabs(dot(b.foot - origin, f.y)) < .001, "did not fall after removing support");
+    b = {f, origin + f.y * 55};
+    for (int i = 0; i < 300; ++i)
+        move(b, {}, p, floor);
+    check((origin - b.foot).length() < .001, "long fall tunneled through ground");
+    // Approach a rotated row while pressing into it, crossing the seams.
+    for (int z = 1; z >= -13; --z)
+        floor.push_back({uint32_t(200 - z), origin + f.world({1, .5, double(z)}), f});
+    b = {orient(unit(origin + f.x * .19), unit(f.x + f.z * .6)), origin + f.x * .19};
+    Vec direction = unit(f.x - f.z * 1.4);
+    forward.yaw = atan2(dot(direction, b.axes.x), -dot(direction, b.axes.z));
+    for (int i = 0; i < 135; i++) {
+        Vec old = b.foot;
+        move(b, forward, p, floor);
+        Vec local = f.local(b.foot - origin);
+        if (fabs(local.x - .19) > .0003)
+            std::cerr << "Wall step " << i << " x " << local.x << " z " << local.z << " y " << local.y
+                      << '\n';
+        check(fabs(local.x - .19) < .0003, "wall penetration");
+        check(dot(old - b.foot, f.z) > .056, "caught on seam of a rotated wall");
+    }
+    auto lamp = aim(site, .21, -.65, p, {}, 1, 7, 3);
+    auto pot = aim(site, .25, -.65, p, {}, 1, 7, 4);
+    check(lamp.canPlace && pot.canPlace &&
+              (lamp.preview.center - lamp.point - lamp.normal * .43).length() < .0001,
+          "lamp did not follow ground click");
+    check((pot.preview.center - pot.point - pot.normal * .45).length() < .0001,
+          "ceramic did not follow click");
+    auto table = aim(site, .21, -.65, p, {}, 1, 7, litTable);
+    check(table.canPlace && table.preview.freePlaced(), "place table off-grid");
+    table.preview.id = 24;
+    auto top = table.preview.center + table.preview.axes.y * table.preview.halfExtents().y;
+    Vec look = site.axes.local(unit(top - site.eye()));
+    auto screen = aim(site, atan2(look.x, -look.z), asin(look.y), p, {table.preview}, 1, 7, tv);
+    check(screen.target == 24 && screen.canPlace && screen.preview.freePlaced(), "TV fits on table");
+    check(
+        (screen.preview.center - top - screen.preview.axes.y * screen.preview.halfExtents().y).length() <
+            .00001,
+        "TV floats above tabletop");
+    check(dot(screen.preview.axes.z, unit(site.eye() - screen.preview.center)) > .65, "TV faces viewer");
+    lamp.preview.id = 23;
+    auto withLamp = aim(site, 1.4, -.72, p, {lamp.preview}, 1, 7);
+    auto withoutLamp = aim(site, 1.4, -.72, p, {}, 1, 7);
+    check((withLamp.preview.center - withoutLamp.preview.center).length() < .00001,
+          "prop disturbed grid");
+    Block edited = transformed(step, {2, 0, 0}, .76);
+    check(canFit(edited, {step}, p) &&
+              !canFit(transformed(edited, {-1.5, 0, -1.3}, -.76),
+                      {{120, edited.center + edited.axes.world({-1.5, 0, -1.3}), f}}, p),
+          "rotated collision");
+    std::cout << "Movement, wall slide, props and editing passed. Jump apex " << apex << " m.\n";
+}
+static void checkSlopes(const Planet& p) {
+    auto site = destination(p, Region::Desert);
+    bool steep = false, rock = false;
+    for (int i = 0; i < 12000 && (!steep || !rock); ++i) {
+        Vec up = unit(site.foot + site.axes.x * (int(hash32(i) % 300) - 150) +
+                      site.axes.z * (int(hash32(i + 1) % 270) - 135));
+        auto f = northFrame(up);
+        Vec q = surface(p, up);
+        if (q.length() < p.radius + 4)
+            continue;
+        auto derivative = [&](Vec axis) {
+            return (sample(p, unit(q + axis * .08)).height - sample(p, unit(q - axis * .08)).height) /
+                   .16;
+        };
+        Vec normal = f.x * derivative(f.x) + f.z * derivative(f.z);
+        double ground = walkRadius(p, up);
+        if (!steep && normal.length() > 1.7 && ground - q.length() < .001) {
+            Body walker{f, q};
+            Motion m;
+            m.forward = 1;
+            m.yaw = atan2(dot(normal, f.x), -dot(normal, f.z));
+            for (int j = 0; j < 24; ++j)
+                move(walker, m, p, {});
+            check(walker.foot.length() <= q.length() + .01, "climbed a cliff");
+            steep = true;
+        }
+        if (!rock && ground > q.length() + .24 && normal.length() < .25) {
+            Vec start = unit(q + f.z * 1.7);
+            Body hiker{orient(start, f.x), start * walkRadius(p, start)};
+            Motion m;
+            m.forward = 1;
+            for (int j = 0; j < 48; ++j) {
+                move(hiker, m, p, {});
+                double base = surface(p, hiker.axes.y).length();
+                if (hiker.foot.length() - base > .2 &&
+                    fabs(walkRadius(p, hiker.axes.y) - hiker.foot.length()) < .001)
+                    rock = true;
+            }
+        }
+    }
+    check(steep && rock, "failed to exercise slope and boulder traversal");
+    std::cout << "Steep terrain and natural boulder traversal passed.\n";
+}
+int wmain() {
+    try {
+        Planet p{};
+        checkMovement(p);
+        checkSlopes(p);
+        int sea = 0;
+        constexpr int total = 32000;
+        for (int i = 0; i < total; ++i) {
+            double y = (i + .5) * 2 / total - 1, r = sqrt(1 - y * y), a = i * 2.3999632297;
+            sea += sample(p, {r * cos(a), y, r * sin(a)}).height < 0;
+        }
+        std::cout << "Water coverage: " << 100. * sea / total << "%\n";
+        check(sea > total * .55 && sea < total * .65, "ocean fraction");
+        for (int i = 0; i < 6; ++i) {
+            Body site = destination(p, Region(i));
+            auto s = sample(p, site.axes.y);
+            std::cout << locations[i] << " h " << s.height << " heat " << s.heat << " humidity "
+                      << s.moisture << "\n";
+            check(s.height > 0, "landmark on land");
+        }
+        Body swimmer = destination(p, Region::Coast);
+        Motion input;
+        input.forward = 1;
+        for (int i = 0; i < 820 && !swimmer.swimming(p); i++)
+            move(swimmer, input, p, {});
+        check(swimmer.swimming(p), "water entry");
+        for (int i = 0; i < 300; ++i)
+            move(swimmer, input, p, {});
+        input.forward = 0;
+        input.vertical = -1;
+        for (int i = 0; i < 120; i++)
+            move(swimmer, input, p, {});
+        check(swimmer.eye().length() < p.radius, "dive");
+        // A buoyant swimmer should be able to move away from an overhead block.
+        Body under = swimmer;
+        Blocks roof{{5, under.foot + under.axes.y * 2.3001, under.axes, 1, 4}};
+        Motion along;
+        along.forward = 1;
+        for (int i = 0; i < 75; i++)
+            move(under, along, p, roof);
+        check((under.foot - swimmer.foot).length() > 1.5, "escape under deck");
+        Block lamp{4, under.foot + under.axes.x * .61 + under.axes.y * .5, under.axes, 1, 6};
+        check(!lamp.overlaps(under.foot), "walk past lamp");
+        lamp.finish = 0;
+        check(lamp.overlaps(under.foot), "solid block collision");
+        checkFaceSnapping(p, swimmer);
+        input.vertical = 1;
+        for (int i = 0; i < 180; i++)
+            move(swimmer, input, p, {});
+        check(swimmer.eye().length() > p.radius, "resurface");
+        p.ocean = false;
+        auto a = spawn(p, 5678, {}), b = spawn(p, 5678, {});
+        checkFaceSnapping(p, a);
+        check((a.foot - b.foot).length() < 1e-9, "repeatability");
+        Planet other = p;
+        other.seed++;
+        check((surface(other, a.axes.y) - a.foot).length() > .001, "different seed");
+        auto h = aim(a, 0, -.61, p, {}, 1, 7);
+        check(h.valid && h.canPlace, "terrain hit");
+        h.preview.id = 1;
+        Blocks blocks{h.preview};
+        auto d = unit(h.preview.center - a.eye());
+        Vec q = a.axes.local(d);
+        auto stack = aim(a, atan2(q.x, -q.z), asin(q.y), p, blocks, 1, 7);
+        check(stack.target == 1, "hit block before ground");
+        check(fabs((stack.preview.center - h.preview.center).length() - 1) < 1.e-6, "face snap");
+        check(!aim(a, 0, 1.3, p, {}, 1, 7).valid, "sky");
+        check(!aim(a, 0, -1.56, p, {}, 1, 7).canPlace, "self overlap");
+        std::stringstream s;
+        Block copy;
+        s << std::setprecision(17) << h.preview;
+        s >> copy;
+        check(s && copy.id == 1 && (copy.center - h.preview.center).length() < 1e-7, "save roundtrip");
+        Motion m;
+        m.forward = 1;
+        for (int i = 0; i < 60; i++)
+            move(a, m, p, {});
+        m.sprint = 1;
+        auto c = b;
+        for (int i = 0; i < 60; i++)
+            move(c, m, p, {});
+        double ratio = (c.foot - b.foot).length() / (a.foot - b.foot).length();
+        check(p.sprint == 6.4 && ratio > 1.25 && ratio < 1.65, "moderate sprint");
+        p.radius = 4000;
+        Vec n = unit({.0001, 1., .0001});
+        Body polar{northFrame(n), surface(p, n)};
+        for (int i = 0; i < 50000; i++)
+            move(polar, m, p, {});
+        check((polar.foot - surface(p, polar.axes.y)).length() < 1e-6, "smaller planet surface");
+        check(fabs(polar.axes.x.length() - 1) < 1.e-7, "orthonormal basis");
+        std::cout << "World tests passed.\n";
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    return 0;
+}

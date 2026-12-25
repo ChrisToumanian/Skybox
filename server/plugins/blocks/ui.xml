@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tool name="Concrete" icon="cube">
+    <action input="left" label="Place" />
+    <action input="right" label="Remove" />
+    <action input="use" label="Change finish" />
+</tool>

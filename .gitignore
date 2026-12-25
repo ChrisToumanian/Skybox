@@ -1,0 +1,12 @@
+/build*/
+/dist/
+/.vs/
+/out/
+__pycache__/
+*.user
+*.log
+*.owb
+*.tmp
+*.places
+profile.txt
+/dist-*/

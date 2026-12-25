@@ -1,0 +1,78 @@
+#pragma once
+#include "net.hpp"
+#include <GL/gl.h>
+#include "mesh.hpp"
+
+namespace ow::gl {
+// Minimal Windows loader for the shader, buffer and depth-target APIs we use.
+#define OW_GL_FUNCTIONS(X)                                                                               \
+    X(GLuint, CreateShader, GLenum)                                                                      \
+    X(void, ShaderSource, GLuint, GLsizei, const char* const*, const GLint*)                             \
+    X(void, CompileShader, GLuint)                                                                       \
+    X(void, GetShaderiv, GLuint, GLenum, GLint*)                                                         \
+    X(void, GetShaderInfoLog, GLuint, GLsizei, GLsizei*, char*)                                          \
+    X(void, DeleteShader, GLuint)                                                                        \
+    X(GLuint, CreateProgram, void)                                                                       \
+    X(void, AttachShader, GLuint, GLuint)                                                                \
+    X(void, LinkProgram, GLuint)                                                                         \
+    X(void, GetProgramiv, GLuint, GLenum, GLint*)                                                        \
+    X(void, GetProgramInfoLog, GLuint, GLsizei, GLsizei*, char*)                                         \
+    X(void, DeleteProgram, GLuint)                                                                       \
+    X(void, UseProgram, GLuint)                                                                          \
+    X(GLint, GetUniformLocation, GLuint, const char*)                                                    \
+    X(void, Uniform1i, GLint, GLint)                                                                     \
+    X(void, Uniform1f, GLint, GLfloat)                                                                   \
+    X(void, Uniform3f, GLint, GLfloat, GLfloat, GLfloat)                                                 \
+    X(void, GenVertexArrays, GLsizei, GLuint*)                                                           \
+    X(void, BindVertexArray, GLuint)                                                                     \
+    X(void, DeleteVertexArrays, GLsizei, const GLuint*)                                                  \
+    X(void, EnableVertexAttribArray, GLuint)                                                             \
+    X(void, VertexAttribPointer, GLuint, GLint, GLenum, GLboolean, GLsizei, const void*)                 \
+    X(void, GenBuffers, GLsizei, GLuint*)                                                                \
+    X(void, BindBuffer, GLenum, GLuint)                                                                  \
+    X(void, BufferData, GLenum, ptrdiff_t, const void*, GLenum)                                          \
+    X(void, DeleteBuffers, GLsizei, const GLuint*)                                                       \
+    X(void, TexImage3D, GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum,          \
+      const void*)                                                                                       \
+    X(void, GenerateMipmap, GLenum)                                                                      \
+    X(void, ActiveTexture, GLenum)                                                                       \
+    X(void, GenFramebuffers, GLsizei, GLuint*)                                                           \
+    X(void, BindFramebuffer, GLenum, GLuint)                                                             \
+    X(void, FramebufferTexture2D, GLenum, GLenum, GLenum, GLuint, GLint)                                 \
+    X(GLenum, CheckFramebufferStatus, GLenum)                                                            \
+    X(void, DeleteFramebuffers, GLsizei, const GLuint*)
+#define DECLARE(ret, fn, ...) inline ret(APIENTRY* fn)(__VA_ARGS__) = nullptr;
+OW_GL_FUNCTIONS(DECLARE)
+#undef DECLARE
+inline constexpr GLenum texture0 = 0x84C0, framebuffer = 0x8D40, clampEdge = 0x812F;
+void start();
+struct Program {
+    GLuint id = 0;
+    void init(const char* vertex, const char* fragment);
+    ~Program() {
+        if (id)
+            DeleteProgram(id);
+    }
+    void use() const { UseProgram(id); }
+    void set(const char* key, int value) const { Uniform1i(GetUniformLocation(id, key), value); }
+    void set(const char* key, double value) const {
+        Uniform1f(GetUniformLocation(id, key), float(value));
+    }
+    void set(const char* key, Vec v) const {
+        Uniform3f(GetUniformLocation(id, key), float(v.x), float(v.y), float(v.z));
+    }
+};
+struct Geometry {
+    GLuint vao = 0, buffers[2]{};
+    GLsizei count = 0;
+    void upload(const Mesh&);
+    void draw() const;
+    ~Geometry();
+};
+struct Shadow {
+    GLuint fbo = 0, depth = 0;
+    int res = 0;
+    void init(int resolution);
+    ~Shadow();
+};
+} // namespace ow::gl

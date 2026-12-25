@@ -1,0 +1,176 @@
+#pragma once
+#include "gl.hpp"
+#include "editor.hpp"
+#include "map.hpp"
+namespace ow {
+
+enum class Page { Welcome, Connecting, Play, Paused, Travel, Settings, Inventory, Map, Edit, Player };
+using KeySet = std::array<int, 16>;
+inline constexpr KeySet defaultKeys = {'B', 'E', VK_TAB, 'F', VK_SPACE, 'R',        'M', 'V',
+                                       'W', 'S', 'A',    'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
+inline constexpr const char* actions[] = {"Building",    "Inventory", "World map",   "Accessory",
+                                          "Jump / Rise", "Finish",    "Travel",      "Show players",
+                                          "Forward",     "Back",      "Left",        "Right",
+                                          "Sprint",      "Dive",      "Player gear", "Fly"};
+inline bool bindable(int code) {
+    return (code >= 'A' && code <= 'Z') || code == VK_SPACE || code == VK_CONTROL || code == VK_SHIFT ||
+           code == VK_TAB;
+}
+inline std::string keyName(int code) {
+    switch (code) {
+    case VK_TAB:
+        return "Tab";
+    case VK_CONTROL:
+        return "Ctrl";
+    case VK_SPACE:
+        return "Space";
+    case VK_SHIFT:
+        return "Shift";
+    default:
+        return std::string(1, char(code));
+    }
+}
+
+struct UiState {
+    KeySet bindings = defaultKeys, draftKeys = defaultKeys;
+    bool keyPage = false, admin = false, flying = false;
+    int picking = -1;
+    int physical(int logical) const {
+        for (int i = 0; i < int(bindings.size()); ++i)
+            if (defaultKeys[i] == logical)
+                return bindings[i];
+        return logical;
+    }
+    int logical(int code) const {
+        for (int i = 0; i < int(bindings.size()); ++i)
+            if (bindings[i] == code)
+                return defaultKeys[i];
+        return bindable(code) ? 0 : code;
+    }
+
+    Page page = Page::Welcome;
+    bool buildMode() const { return page == Page::Inventory || page == Page::Edit; }
+    std::string address = "127.0.0.1:25565", message;
+    bool editing = false, selectAll = false, plugin = true, tool = false, help = false;
+    std::array<std::string, 4> labels{"Concrete", "Place", "Remove", "Change finish"};
+    int hover = 0, material = 0, selected = 0;
+    bool naming = false;
+    std::string player, landmark, draft, overlap;
+    bool showTags = true, draftTags = true, inWorld = false;
+    std::vector<std::string> marks;
+    EditTool edit;
+    bool canFurnish = false, canEdit = false, canWood = false, looking = false;
+    unsigned wood = 0;
+    int scroll = 0;
+    bool showPalette() const {
+        return (page == Page::Edit && mode == 3) ||
+               (page == Page::Inventory && tool && material == 2 && canWood);
+    }
+    bool woodPalette() const {
+        return canWood && (page == Page::Edit ? edit.source.finish / 2 == 2 : material == 2);
+    }
+    int colors() const { return woodPalette() ? int(woodCount) : int(basicPaints); }
+    int rows() const {
+        return category == 0   ? (plugin ? 5 + int(hasModel) + 2 * int(canFurnish) : 0)
+               : category == 1 ? 1
+                               : 6;
+    }
+    int overflow() const { return std::max(0, rows() - 5); }
+    int category = 0, outfit = 63;
+    bool flash = false, hasFlashlight = true, canWear = false;
+    bool equipment = false;
+    int drag = -1, dragX = 0, dragY = 0, origin = -1;
+    bool dragging() const { return drag > 0 && (abs(mx - dragX) > 4 || abs(my - dragY) > 4); }
+    std::array<int, 2> hands{-1, -1};
+    int aa = 1, draftAA = 1;
+    int mode = 0, mx = 0, my = 0;
+    bool hasModel = true, panning = false;
+    double mapX = .5, mapY = .5, mapZoom = 1., playerX = .5, playerY = .5;
+};
+enum Button {
+    None,
+    Address,
+    Name,
+    Connect,
+    OpenSettings,
+    Resume,
+    Disconnect,
+    Quit,
+    ToggleTags,
+    AntiAlias,
+    ApplySettings,
+    CancelSettings,
+    ClosePanel,
+    MapView,
+    Recenter,
+    ZoomIn,
+    ZoomOut,
+    BuildingTab,
+    EquipmentTab,
+    ClothingTab,
+    ClosePlayer,
+    Accessory,
+    ScrollTrack,
+    Control = 40,
+    Axis = 50,
+    Garment = 60,
+    KeyPanel = 70,
+    Defaults,
+    KeyButton = 80,
+    Swatch = 100,
+    Hand = 110,
+    PanelBody = 120,
+    BarBody,
+    PaletteBody,
+    PlayerBody,
+    Item = 130
+};
+// Item indices 1..8 are the eight building types. Player slots use the
+// same indices for drag and drop, independently of their screen positions.
+constexpr int flashlightItem = materialCount + 1, firstClothing = flashlightItem + 1,
+              lastItem = firstClothing + 5;
+inline constexpr const char* garments[] = {"Hat", "Shirt", "Jacket", "Gloves", "Pants", "Shoes"};
+inline bool isItem(int id) {
+    return id > Item && id <= Item + lastItem;
+}
+inline bool isHand(int id) {
+    return id == Hand || id == Hand + 1;
+}
+inline bool isGarment(int id) {
+    return id >= Garment && id < Garment + 6;
+}
+inline bool holds(const UiState& a, int item) {
+    if (item == flashlightItem)
+        return a.hasFlashlight;
+    if (item >= firstClothing)
+        return (a.outfit & (1 << (item - firstClothing))) != 0;
+    return a.hands[0] == item || a.hands[1] == item;
+}
+inline bool accepts(int id, int item) {
+    if (item >= firstClothing)
+        return id == Garment + item - firstClothing;
+    if (item == flashlightItem)
+        return id == Accessory;
+    return isHand(id) && item > 0;
+}
+void scrollList(UiState&, int w, int h, int y);
+void panMap(UiState&, int w, int h, int dx, int dy);
+int hitButton(int w, int h, int x, int y, const UiState&);
+struct Ui {
+    ULONG_PTR gdip = 0;
+    GLuint texture = 0, tagAtlas = 0;
+    std::vector<std::string> tagNames;
+    std::vector<int> tagWidths;
+    void drawTags(int w, int h, const Body& camera, double yaw, double pitch,
+                  const std::vector<Visitor>& people, gl::Program& shader);
+    std::future<cartography::RegionImage> pendingMap, pendingDetail;
+    cartography::RegionImage atlas, detail;
+    Planet mapPlanet{};
+    void prepareMap(const Planet&);
+    std::string cached;
+    Ui();
+    ~Ui();
+    void draw(int w, int h, const UiState& state);
+    void screenshot(int w, int h, const fs::path& path);
+};
+} // namespace ow

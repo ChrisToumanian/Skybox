@@ -1,0 +1,13 @@
+enabled: true
+size_m: 1.0
+reach_m: 7
+max_blocks: 4096
+allow_remove: true
+allow_finish: true
+cooldown_ms: 160
+# Glazed tile tint (RGB, 0-255)
+tile_red: 255
+tile_green: 255
+tile_blue: 255
+# A first-visit example on new ocean worlds with metre-sized blocks
+starter_pier: true

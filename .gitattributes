@@ -1,0 +1,10 @@
+* text=auto
+*.cmd text eol=crlf
+*.vert text eol=lf
+*.frag text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.owm binary
+*.ico binary
+*.wav binary
+*.jpg binary

@@ -1,0 +1,16 @@
+# One planet per server. Changing the seed or radius selects a separate save.
+seed: 3081991
+radius_m: 45000
+port: 25565
+bind: 0.0.0.0
+max_players: 16
+walk_mps: 4.4
+sprint_mps: 6.4
+# New world generation uses an independent save. False restores 0.1 terrain.
+ocean: true
+# 0 freezes the clock at start_hour. Weather 0 auto, 1 clear, 2 rain,
+# 3 thunder, 4 fog, 5 dust.
+day_minutes: 45
+start_hour: 6.75
+weather: 0
+avatars: true
