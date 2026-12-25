@@ -1,4 +1,4 @@
-#include "plugins.hpp"
+#include "assets.hpp"
 #include <stdexcept>
 
 namespace skybox {
@@ -22,7 +22,7 @@ template <typename T> void load(HMODULE dll, T& fn, const char* name) {
     memcpy(&fn, &p, sizeof fn);
 }
 } // namespace
-Plugins::Plugins() {
+AssetHost::AssetHost() {
     dll = LoadLibraryExW((home() / L"runtime/python314.dll").c_str(), nullptr,
                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!dll)
@@ -41,37 +41,47 @@ Plugins::Plugins() {
     std::istringstream config(run("host.world()"));
     if (!(config >> planet.seed >> planet.radius >> port >> bind >> maxPlayers >> planet.walk >>
           planet.sprint >> planet.ocean >> planet.dayMinutes >> planet.hour >> planet.weather >>
-          planet.avatars))
+          planet.avatars >> allowFlight >> allowTeleport))
         throw std::runtime_error("Invalid world settings");
-    tool = run("host.tool()");
-    std::istringstream t(tool);
-    if (t >> enabled && enabled) {
-        t >> size >> reach;
-        palette = run("host.palette()");
-        if (planet.ocean)
-            starter = run("host.starter()");
-    }
-    triangles = run("host.model()");
+    tool = "0";
 }
-Plugins::~Plugins() {
+AssetHost::~AssetHost() {
     finish();
     FreeLibrary(dll);
 }
-std::string Plugins::run(const std::string& expr) {
+std::string AssetHost::run(const std::string& expr) {
     if (execute(("_ow_result=" + expr).c_str()) != 0)
         throw std::runtime_error("Python call failed");
     auto item = attr(module("__main__"), "_ow_result");
     if (!item)
-        throw std::runtime_error("Missing plugin result");
+        throw std::runtime_error("Missing asset result");
     auto str = asText(item);
     std::string result = str ? str : "deny";
     release(item);
     return result;
 }
-std::string Plugins::scanAssets() {
-    return run("host.objects.poll()");
+std::string AssetHost::diagnostics() { return run("host.objects.drain()"); }
+std::string AssetHost::scanAssets() {
+    auto result = run("host.objects.poll()");
+    if (!result.empty()) {
+        enabled = run("str(int(host.objects.blocks is not None))") == "1";
+        tool = enabled ? run("host.objects.blocks.tool") : "0";
+        triangles = enabled ? run("host.objects.blocks.model") : "";
+        palette = enabled ? run("host.objects.blocks.palette") : "255 255 255";
+        starter = enabled && planet.ocean ? run("host.objects.blocks.starter") : "";
+        size = 1;
+        reach = 7;
+        if (enabled) {
+            std::istringstream input(tool);
+            input >> enabled >> size >> reach;
+        }
+    }
+    return result;
 }
-std::string Plugins::payload(int slot) {
+bool AssetHost::saveSeed(uint32_t current, uint32_t next) {
+    return run("host.save_seed(" + std::to_string(current) + "," + std::to_string(next) + ")") == "ok";
+}
+std::string AssetHost::payload(int slot) {
     std::string expr = "_ow_result=host.objects.active[" + std::to_string(slot) + "].data";
     if (execute(expr.c_str()) != 0)
         throw std::runtime_error("Missing asset payload");
@@ -84,10 +94,14 @@ std::string Plugins::payload(int slot) {
     release(obj);
     return result;
 }
-std::string Plugins::adminNames() {
+void AssetHost::permissions() {
+    std::istringstream input(run("host.permissions()"));
+    input >> allowFlight >> allowTeleport;
+}
+std::string AssetHost::adminNames() {
     return run("host.admins()");
 }
-std::string Plugins::action(uint32_t player, int key, size_t count, const Hit& h, int material,
+std::string AssetHost::action(uint32_t player, int key, size_t count, const Hit& h, int material,
                             int glow) {
     // Only typed numbers produced by the server are allowed into this call.
     std::ostringstream call;

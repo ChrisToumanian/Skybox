@@ -3,8 +3,8 @@
 </h1>
 
 <p align="center">
-  <strong>Explore a planet in first person and build on it together.</strong><br>
-  Skybox 0.3.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  <strong>Explore a planet in first or third person and build on it together.</strong><br>
+  Skybox 0.3.1 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
@@ -24,14 +24,14 @@ In **Skybox**, every server hosts a single spherical planet. Pick a seed and a r
 
 ## Play on this PC
 
-Extract the portable ZIP into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.3.0`. Both programs run directly from that folder.
+Extract the portable ZIP into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.3.1`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe` and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
 3. **Find the pier.** Press **M** then **1** for Cove. Walk with **WASD**, look with the mouse and hold **Shift** to sprint. Swim off the pier, hold **Ctrl** to dive and **Space** to surface.
 4. **Build something.** Press **E**, pick Wood Plank and click to place it. Press **E** again to put the tools away. **Tab** opens the planet map.
 
-Press **Esc** for the menu. Closing the client leaves the server running. Use **Ctrl+C** in the server console to save positions and stop hosting.
+Press **Esc** for the menu. Closing the client leaves the server running. Use **quit** in the server console to save positions and stop hosting.
 
 <details>
 <summary>Skybox connection screen</summary>
@@ -42,6 +42,12 @@ Press **Esc** for the menu. Closing the client leaves the server running. Use **
 
 ## Nearby players
 
+![A third-person view of two other players in Meadow](src/client/assets/guide/third-person.jpg)
+
+Scroll back to follow your character from up to 24 metres away. The camera pulls forward at walls and hills. Scroll forward to return to first person. Your character faces where you look and takes steps as you move. Building temporarily uses first person for accurate placement.
+
+Press **Enter** to open world chat, type a message and press **Enter** to send it to everyone on the server. **Esc** dismisses the draft. Press **/** to start a command. Use `/help` for the list, `/clear` to clear your own view, `/disconnect` to return to the connection screen and `/quit` to exit your client. Messages are limited to 180 UTF-16 units. The host records chat in the server log.
+
 **On one PC**, open `Skybox.exe` twice. The first window uses `world/profile.txt` and the second uses `world/profile-2.txt`. Later windows take the next available profile. Each remembers its own username, bindings and equipment. To change names in the world, open **Esc → Settings** and choose **Save and rejoin**.
 
 **On different PCs**, connect to the same host and port. Press **M** then **3** for Meadow and take a few steps apart to see each other. **V** hides nearby travelers. To hide only their names, turn off **Show player names** in Settings.
@@ -50,7 +56,7 @@ Each online player needs a distinct name. `Chris` and `chris` count as the same 
 
 ## Object packs
 
-Drop a **`.skyasset`** file into the **`assets/`** folder beside `SkyboxServer.exe`. The server scans for changes every second. Connected players can open **E → Building** and scroll down to find the new object. Only the visual data travels to players. They can join without any local packs.
+Drop a **`.skyasset`** file into the **`assets/`** folder beside `SkyboxServer.exe`. The server scans for changes every second. Connected players can open **E → Building** and find the new object in the grid. Only the visual data travels to players. They can join without any local packs.
 
 | CRT TV and Lit Table | Jade Cluster |
 | :---: | :---: |
@@ -80,12 +86,12 @@ The [Jade example](https://github.com/ChrisToumanian/Skybox/tree/main/examples/j
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.3.0\assets\Jade-Cluster.skyasset
+.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.3.1\assets\Jade-Cluster.skyasset
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
 - For **TVs**, supply a JPEG `texture` and an animated GIF `screen`. For OBJ TVs, use `usemtl screen` and UV coordinates on the screen faces. The client follows GIF frame delays and uses the screen colors to illuminate nearby surfaces. Keep animations within 256 frames and 18 million pixels across the frames.
-- An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The trusted server plugin still enforces reach, collisions and build permissions.
+- An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The server still enforces reach, collisions and build permissions.
 - Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 12 files and 12 MiB expanded. A server supports 56 additional object IDs across its save history, four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
 - Renaming a file preserves its identity. Removing a pack hides the inventory item and leaves a placeholder for placed objects. Restoring that ID brings the visuals back. Keep `world/data/asset-ids.json` with your saves.
 
@@ -99,7 +105,10 @@ After the first build, run the packer from the repository.
 | Space / Ctrl | Jump on land. Swim up / dive. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
 | M then 1–6 | Visit Cove, Badlands, Meadow, Pines, Islands or Summit |
 | M then F3 | Type a name and press Enter to save a shared landmark. Up and Down select saved places in the travel menu. Enter visits the selection. |
-| V | Show or hide nearby players and their names. You stay in first person. |
+| V | Show or hide nearby players and their names |
+| Wheel in play | Zoom between first person and third person |
+| Enter in play | Open world chat or send the current message |
+| / | Start a client command |
 | Tab | Open or close the world map |
 | E / B | Toggle Inventory / open directly to Building |
 | P | Toggle the Player window |
@@ -111,7 +120,7 @@ After the first build, run the packer from the repository.
 | Right click in Building | Remove the targeted object |
 | R in Building | Toggle glow, change a finish or cycle wood colors |
 | Enter / Esc while editing | Save and end selection |
-| Y as an admin | Toggle flight. Space rises and Shift descends. |
+| Y with permission | Toggle flight. Space rises and Shift descends. |
 | F1 | Toggle controls |
 | F2 | Save a PNG in `world/photos` |
 | F11 | Toggle borderless fullscreen |
@@ -121,9 +130,11 @@ A faint white grid fades in within a few cells of the aim point. It fades away w
 
 ## Building and equipment
 
-Press **E** for Inventory on the left and **P** for Player on the right. You can use either window alone or open both. Hover over the three icons for their names. Click an icon to switch tabs.
+![The Inventory grid, Player equipment and four build tools](src/client/assets/guide/workshop.jpg)
 
-- **Building** has concrete, travertine, Wood Plank, white glazed tile, a pier light, a ceramic pot, a CRT TV and a lit table. Scroll over the list to reach the furniture. Pick an item to aim with the mouse and click to place it. Hold **Alt** for the pointer. Blocks snap to a local grid. The four props follow the point you aim at and sit slightly below the soil.
+Press **E** for Inventory on the left and **P** for Player on the right. You can use either window alone or open both. Hover over the three icons down the left edge for their names. Click an icon to switch tabs.
+
+- **Building** has concrete, travertine, Wood Plank, white glazed tile, a pier light, a ceramic pot, a CRT TV and a lit table. Scroll over the grid when you have more than twelve items. Pick an item to aim with the mouse and click to place it. Hold **Alt** for the pointer. Blocks snap to a local grid. The four props follow the point you aim at and sit slightly below the soil.
 - For **Wood Plank**, click a labeled finish while holding **Alt** or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. Press **R** on the TV or table to switch its glow on or off. The table uses a single smooth orange shell with diffused internal lighting. The silent 25 fps screen keeps looping with glow off. Each client plays the same 126 frames against server time. The renderer limits local illumination to eight nearby sources shared with pier lights.
 - **Equipment** holds your flashlight. It starts in the accessory slot under the character. **F** switches it on or off. Drag it to Inventory to stow it and back to the accessory slot to use it again.
@@ -155,7 +166,13 @@ Start `SkyboxServer.exe`. Remote players can use a fresh package or a copy of `S
 
 The default server listens on all IPv4 interfaces. For local-only play, set `bind: 127.0.0.1` in `world.yaml` before starting the server. Names identify players and grant admin privileges without account authentication. Anyone can choose an unused name, including an admin name. All players can edit shared structures. Use a trusted network.
 
-### Admin flight
+### Server console
+
+The server opens a Windows command window. Its tray icon brings the console back. Type `help` for commands, `status` or `players` for the world and player list, and `hide` to minimize the window. Use `restart` to save, reload the server and let clients reconnect. Use `quit` to save and shut down. For unattended operation use `SkyboxServer.exe --headless`.
+
+The server records timestamps in local time for joins, departures, world chat, environment changes, asset loads and restarts. It appends to `world/logs/YYYY-MM-DD.log`. Keep the logs private.
+
+### Admins and World controls
 
 `admins.yaml` starts with `admins: []`. Set it to `admins: ["PlayerOne", "PlayerTwo"]` or use a list like this one.
 
@@ -165,11 +182,19 @@ admins:
   - PlayerTwo
 ```
 
-Names are case-sensitive. The server checks for changes every second. Admins see **Fly** enabled in **Settings → Key bindings**. Press **Y** to toggle flight. Use **WASD** to fly, **Space** to rise and **Shift** to descend. Removing a name also ends active flight.
+Names are case-sensitive. The server checks for changes every second. Admins see **Fly** enabled in **Settings → Key bindings**. Press **Y** to toggle flight. Use **WASD** to fly, **Space** to rise and **Shift** to descend. Admins can always fly and teleport. To teleport, press **Tab**, click a destination, then click **Teleport** next to the pointer. Dragging still pans. The server chooses a landing above the ground or at the sea surface.
+
+Admins can open **Esc → World** to adjust the time, freeze or resume the clock and change weather for everyone. Click **Apply environment**. These settings last until restart. For permanent defaults, edit the corresponding fields in `world.yaml`.
+
+To change planets, enter a different seed or use **Random**. Choose **Regenerate** and confirm **Switch planet**. The server saves everyone’s position and loads the selected planet for all connected players. It writes the seed to `world.yaml`. Entering an earlier seed restores that planet’s buildings, landmarks and positions.
+
+| World controls | Map teleport |
+| --- | --- |
+| ![World controls for time, weather and seed](src/client/assets/guide/admin-world.jpg) | ![Teleport beside the selected location](src/client/assets/guide/map-teleport.jpg) |
 
 ### World settings
 
-Stop the server before editing `world.yaml`. It accepts a flat YAML mapping of scalar values with optional comments. Keep the first seven keys. Nested structures, aliases and lists are unsupported.
+The server reloads `allow_flight` and `allow_teleport` every second. Set either to `true` to enable that ability for everyone. Revoking flight returns affected players to normal movement. Stop the server before changing other fields in `world.yaml`. It accepts a flat YAML mapping of scalar values with optional comments. Keep the first seven keys. Nested structures, aliases and lists are unsupported.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -185,20 +210,20 @@ Stop the server before editing `world.yaml`. It accepts a flat YAML mapping of s
 | start_hour | 6.75 | Hour at server start, from 0 to 24 |
 | weather | 0 | 0 local weather, 1 clear, 2 rain, 3 thunderstorm, 4 fog, 5 blowing dust |
 | avatars | true | Share nearby travelers within 180 metres |
+| allow_flight | false | Let all players fly |
+| allow_teleport | false | Let all players teleport using the world map |
 
-Each combination of seed, radius and terrain mode uses its own files in `world/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Named positions and up to 32 shared landmarks go to `.places`. Back up the folder with the YAML settings and plugins. Coastal files have a `-coast` suffix. Skybox 0.3 uses protocol 3 for live object streaming. Update both executables together. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `world/data`. Object edits go to `.owb` before broadcast. An optional `COLORS` section stores paint choices. Existing saves without the section load with their original materials. Named positions and up to 32 shared landmarks go to `.places`. Back up the folder with the YAML settings and assets. Coastal files have a `-coast` suffix. Skybox 0.3.1 uses protocol 4. Update both executables together. A 0.1 YAML remains compatible.
 
-## Blocks example
+## Blocks pack
 
-The six base items and any installed object packs share the placement rules in `world/plugins/blocks/`. The server reads the folder on startup. Remove the folder or set `enabled: false` for walking only. Existing structures stay solid. Missing custom models fall back to cubes.
+`assets/Blocks.skyasset` supplies the four structural materials, lamp, pot and optional starter pier. Move this one file out of `assets` to remove those tools. Saved structures remain, and independent packs such as the TV and table stay usable. Restore the file to bring the tools back.
 
-- `blocks.yaml` sets the block size, reach, object limit, cooldown, removal and finish options. Restart after changing it. The default size is 1 metre and reach is 7 metres. Set `starter_pier: false` before first launch for an empty coast. With the default settings, `pier()` supplies the editable cells near Cove only during creation of the object save. Set `tile_red`, `tile_green` and `tile_blue` to customize glazed tile.
-- `model.obj` supplies the ceramic vessel. Replace this local Y-up OBJ and restart the server. The importer reads vertices and positive face indices, triangulates polygons, and scales the result to one cell. Stay within 256 KiB and 1,024 triangles. Materials and external files are ignored. Back up the original mesh first, since all vessels use the current file.
-- `ui.xml` names the concrete card and its actions. Restart to publish label changes to clients. Labels accept letters, digits, spaces and hyphens, up to 24 characters.
-- `plugin.py` runs on the server. Save edits to reload on the next targeted action. Reloading resets the script's in-memory state.
-- `interact(event, config)` receives the player number, input, count, target ID, placement eligibility, proposed centre in planet space, `underwater` and `material` (0–7 for concrete, travertine, wood, lamp, vessel, tile, TV and table, then 8–63 for added packs). A `glow` value of 0 or 1 requests an updated light state during an edit. A value of -1 leaves the lighting unchanged on move events. It returns `place`, `remove`, `finish`, `move` or `deny`. The default script uses `allow_remove` for move, rotation and paint edits. The server validates the target, range and collisions before it saves the result. A script exception denies the action and prints a traceback.
+Open the pack as a ZIP to edit its contents. Repack with `asset.json` at the root. The server scans the folder once per second.
 
-Only install trusted code in `world/plugins`. Python files in that folder execute with the server account’s permissions on the simulation thread. The restricted rules in `.skyasset` packs are parsed separately. The client receives labels and world updates, never executable Python. The client also receives normalized triangle positions. Only structural blocks snap. Each free-placed prop has its own collision bounds. Each TV or table comes from its own server pack. You can step onto low ledges up to 41 cm and walk on decks. There is no gravity simulation for unsupported blocks.
+- `blocks.yaml` controls size, reach, cooldown, limits, tile color, removal and finishes. Set `starter_pier: false` before a planet’s first visit for an empty coast. The default pier uses `pier.json` and metre-sized blocks.
+- `ui.xml` defines the concrete tool labels. `model.obj` supplies the pot mesh.
+- `script.py` defines interaction rules using the same restricted syntax as other packs. The server validates placement distance and collisions.
 
 ## Portable folders and upgrades
 
@@ -207,15 +232,15 @@ Skybox.exe
 SkyboxServer.exe
 world.yaml
 admins.yaml
-blocks.yaml
 assets/
+    Blocks.skyasset
     CRT-TV.skyasset
     Lit-Table.skyasset
 world/
     assets/     Skybox artwork and guide images
     audio/      sound effects
     shaders/    OpenGL shaders
-    plugins/    trusted server code
+    logs/       daily server logs, created on first run
     runtime/    embedded Python
     data/       saved planets and object IDs, created on first run
     cache/      downloaded visuals, created as needed
@@ -223,9 +248,9 @@ world/
 
 Stop both applications and keep a backup before upgrading. Extract the new build into a fresh folder.
 
-- From 0.2.6 or 0.2.7, copy `Server/world/data` to `world/data`. Copy the three YAML files from `Server` beside the executables and `Client/world/profile.txt` to `world/profile.txt`. Merge any custom server plugins into `world/plugins`.
-- From 0.2.5 or earlier, use `Server/data` and `Client/profile.txt` instead. Merge the old `Server/plugins/blocks/config.yaml` into `blocks.yaml`.
-- From 0.3, preserve the three YAML files, `assets`, `world/data`, your profiles and any custom plugins. Downloaded files in `world/cache` can be recreated.
+- From 0.3.0, copy `world.yaml`, `admins.yaml`, `world/data`, profiles and custom assets. Merge any edits to the old standalone `blocks.yaml` into the file inside `assets/Blocks.skyasset`.
+- From 0.2.6 or 0.2.7, use `Server/world/data` and `Client/world/profile.txt` as the source. For earlier versions use `Server/data` and `Client/profile.txt`. Copy the world and admin settings from the server folder.
+- From 0.3.1 onward, preserve both YAML files, `assets`, `world/data`, profiles, photos and logs. The client can recreate `world/cache`.
 
 Existing structures retain their coordinates and colors. If terrain changed between versions, you may need to adjust individual objects.
 
@@ -239,15 +264,17 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.3.0`. An existing `world.yaml` tells the script to leave that file and the plugins directory intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.3.1`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
 The build also creates the two starter packs from `server/assets`. These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.3.0"
+$package = ".\dist\Skybox-0.3.1"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package
+& $python tests\world_admin.py $package
+& $python tests\console.py $package
 & $python tests\two_windows.py $package
 & $python tests\ten_clients.py $package
 & $python tests\gallery.py $package
@@ -260,7 +287,7 @@ The integration test exercises player movement, inventory, building, multiplayer
 - `src/world.*` defines planet sampling, tangent frames, spawning, motion, collision and ray casting. Sharing this code allows the client to predict movement at 60 simulation steps per second. The server validates inputs, simulates movement and acknowledges poses.
 - `src/net.*` implements a small versioned TCP protocol with bounded buffers. `src/server/` owns the authoritative world, saves and Python bridge.
 - `src/client/` contains the Win32 window, raw mouse input, inventory, equipment, map, editing controls, XAudio2 playback, OpenGL loader, background terrain meshing and GLSL shaders. The renderer draws concentric terrain rings, shadow maps, a procedural sunset sky and contact shading.
-- `server/` contains default settings, the Python host, the two starter packs and the example plugin. `tests/` contains the unit and integration checks.
+- `server/` contains default settings, the Python host, the three starter packs. `tests/` contains the unit and integration checks.
 
 The connection and pause menus use the wordmarks from the original [Skybox illustration](src/client/assets/skybox.jpg) and [compact logo](src/client/assets/skybox-thumbnail.jpg). The artwork ships in `world/assets`.
 

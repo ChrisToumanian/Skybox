@@ -147,35 +147,45 @@ void addImported(Mesh& m, const Chart& chart, const Block& b, const std::vector<
 }
 void traveler(Mesh& m, const Chart& chart, const Visitor& peer) {
     Vec origin = chart.toLocal(peer.foot);
-    Vec u = chart.axes.local(unit(peer.foot)), f = chart.axes.local(peer.forward), x = unit(cross(f, u));
-    auto cloth = pigment(peer.id % 2 ? Vec{.706, .296, .155} : Vec{.109, .386, .432});
+    Vec u = chart.axes.local(unit(peer.foot)), look = chart.axes.local(peer.forward);
+    Vec x = unit(cross(look,u)), f = unit(cross(u,x));
+    double tilt = std::clamp(dot(look,u),-.56,.56);
+    Vec headUp = unit(u-f*tilt);
+    // The same coat color is visible to the wearer and other players.
+    auto cloth = pigment(!peer.name.empty() && (peer.name.front() % 2) ? Vec{.706, .296, .155} : Vec{.109, .386, .432});
     auto leather = pigment({.184, .142, .125}), linen = pigment({.917, .819, .627});
     auto neutral = pigment({.41, .383, .352});
     auto shirt = (peer.outfit & 2) ? linen : neutral;
     auto jacket = (peer.outfit & 4) ? cloth : shirt;
     auto trousers = (peer.outfit & 16) ? pigment({.234, .221, .255}) : neutral;
+    double bob = .041 * peer.movement * cos(2*peer.stride);
     for (int i : {-1, 1}) {
-        double sway = sin(peer.stride) * i;
-        auto hip = origin + u * .88 + x * (i * .107),
-             knee = origin + u * .48 + x * (i * .124) + f * (.14 * sway + .042);
-        auto ankle = origin + u * (.087 + .103 * std::max(.0, sway)) + x * (i * .118) + f * (.29 * sway);
+        double sway = sin(peer.stride) * i * peer.movement;
+        double lift = std::max(0.,cos(peer.stride)*i) * peer.movement;
+        auto hip = origin + u * (.88+bob) + x * (i * .107),
+             knee = origin + u * (.48 + bob*.5 + lift*.09) + x * (i * .124) + f * (.145 * sway + .042 + .14*lift);
+        auto ankle = origin + u * (.087 + .135 * lift) + x * (i * .118) + f * (.29 * sway);
         taper(m, hip, knee, .11, .076, trousers);
         taper(m, knee, ankle, .087, .058, trousers);
         if (peer.outfit & 32)
             taper(m, ankle - f * .062, ankle + f * .163, .089, .075, leather, 8, true);
         else
             oval(m, ankle, .067, .071, neutral);
-        auto shoulder = origin + u * 1.32 + x * (i * .205);
+        auto shoulder = origin + u * (1.32+bob) + x * (i * .205) - f * (sway*.04);
         auto hand = shoulder - u * .557 + x * (.098 * i) - f * (sway * .229);
-        taper(m, shoulder, hand, .093, .053, jacket);
+        Vec elbow = (shoulder+hand)*.5 - f*(.045+.04*std::abs(sway));
+        taper(m, shoulder, elbow, .093, .071, jacket);
+        taper(m, elbow, hand, .074, .053, jacket);
         oval(m, hand, .06, .078, (peer.outfit & 8) ? leather : neutral);
     }
+    origin = origin + u*bob;
     taper(m, origin + u * .71, origin + u * 1.425, .298, .204, jacket, 12, true);
     taper(m, origin + u * 1.33, origin + u * 1.498, .278, .151, shirt, 12, true);
-    oval(m, origin + u * 1.593, .138, .174, leather);
+    Vec head = origin + u*1.49 + headUp*.103;
+    oval(m, head, .138, .174, leather);
     if (peer.outfit & 1) {
-        taper(m, origin + u * 1.698, origin + u * 1.727, .275, .29, linen, 14, true);
-        taper(m, origin + u * 1.727, origin + u * 1.814, .162, .135, linen, 14, true);
+        taper(m, head + headUp*.105, head + headUp*.134, .275, .29, linen, 14, true);
+        taper(m, head + headUp*.134, head + headUp*.221, .162, .135, linen, 14, true);
     }
     oval(m, origin + u * 1.101 - f * .235, .177, .234, pigment({.432, .265, .163}));
 }

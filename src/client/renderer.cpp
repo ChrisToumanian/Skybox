@@ -90,6 +90,11 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     modelNormals = smoothModel(model);
     accept(buildLandscape(planet, {body.axes, body.foot}, {}), blocks);
 }
+void Renderer::reloadModels(const Planet& p, const Blocks& blocks) {
+    environment(p);
+    modelNormals = smoothModel(model);
+    changed(blocks);
+}
 void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     chart = result.chart;
     lastCenter = result.center;
@@ -170,14 +175,14 @@ void Renderer::project(const Program& p, const View& v, double aspect) {
     p.set("front", front);
     p.set("rightDir", right);
     p.set("upDir", cross(right, front));
-    p.set("eye", chart.toLocal(v.body.eye()));
+    p.set("eye", chart.toLocal(v.eye()));
     p.set("scale", viewScale);
     p.set("aspect", aspect);
     lighting(p);
 }
 void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiState& state) {
     clock = v.seconds;
-    double hour = planet.hour + (planet.dayMinutes > 0 ? clock * .4 / planet.dayMinutes : 0.);
+    double hour = hourAt(planet, clock);
     double angle = (hour - 6) * .261799387799;
     Vec dir =
         unit({.427 * cos(angle) + .45 * sin(angle), sin(angle), -.885 * cos(angle) + .03 * sin(angle)});
@@ -294,6 +299,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                       furniture.lightAt(screenLights[i], clock));
     scene.set("grain", 0);
     scene.set("flashlight", int(state.flash));
+    scene.set("cameraOffset", chart.axes.local(v.cameraOffset));
+    scene.set("localFoot", chart.toLocal(v.body.foot));
+    scene.set("thirdPerson", int(v.cameraOffset.length2() > 0));
     texture(5, groundMap);
     scene.set("groundMap", 5);
     scene.set("tileColor", planet.tile);
@@ -317,8 +325,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         furniture.bind(scene, clock, i);
         screens[i].draw();
     }
-    if (planet.avatars && !v.visitors.empty()) {
+    if ((planet.avatars && !v.visitors.empty()) || v.cameraOffset.length2() > 0) {
         Mesh avatars;
+        if (v.cameraOffset.length2() > 0) traveler(avatars, chart, v.self);
         for (auto& peer : v.visitors)
             traveler(avatars, chart, peer);
         people.upload(avatars);
@@ -349,7 +358,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     }
     // Blend projected drops and suspended motes into the geometry pass
     // with the scene depth test still enabled. Neither writes depth.
-    double level = v.body.eye().length() - planet.radius;
+    double level = v.eye().length() - planet.radius;
     if (rain > .01 || (planet.ocean && level < .25)) {
         particles.use();
         project(particles, v, aspect);
@@ -357,7 +366,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         particles.set("shelter", 6);
         particles.set("pixelScale", 2. * viewScale / rh);
         particles.set("altitude", level);
-        particles.set("radial", chart.axes.local(unit(v.body.eye())));
+        particles.set("radial", chart.axes.local(unit(v.eye())));
         BindVertexArray(emptyVAO);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
@@ -380,8 +389,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     project(finish, v, aspect);
     texture(2, noiseMap);
     finish.set("grain", 2);
-    finish.set("altitude", v.body.eye().length() - planet.radius);
-    finish.set("radial", chart.axes.local(unit(v.body.eye())));
+    finish.set("altitude", v.eye().length() - planet.radius);
+    finish.set("radial", chart.axes.local(unit(v.eye())));
     texture(0, screen[0]);
     texture(1, screen[1]);
     finish.set("sceneTex", 0);
@@ -392,7 +401,11 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     ActiveTexture(texture0);
     if (state.page == Page::Play && state.showTags && planet.avatars && !v.visitors.empty())
-        ui.drawTags(w, h, v.body, v.yaw, v.pitch, v.visitors, tags);
+    {
+        Body camera = v.body;
+        camera.foot = camera.foot + v.cameraOffset;
+        ui.drawTags(w, h, camera, v.yaw, v.pitch, v.visitors, tags);
+    }
     ui.draw(w, h, state);
     overlay.use();
     overlay.set("atlas", 0);

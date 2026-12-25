@@ -52,6 +52,9 @@ struct Planet {
     bool avatars = true;
     Vec tile{1, 1, 1};
 };
+inline double hourAt(const Planet& p, double seconds) {
+    return std::fmod(p.hour + (p.dayMinutes > 0 ? seconds * .4 / p.dayMinutes : 0.), 24.);
+}
 struct Sample {
     double height, wash, rock;
     double heat = 0, moisture = 0;
@@ -141,6 +144,7 @@ struct Visitor {
     double stride = 0;
     std::string name;
     int outfit = 63;
+    double movement = 1;
 };
 enum class Region { Coast, Desert, Meadow, Forest, Island, Alpine };
 inline constexpr const char* locations[] = {"Cove", "Badlands", "Meadow", "Pines", "Islands", "Summit"};
@@ -164,6 +168,7 @@ double walkRadius(const Planet&, Vec up);
 void move(Body&, const Motion&, const Planet&, const Blocks&);
 Body spawn(const Planet&, uint32_t entropy, const Blocks&);
 Body destination(const Planet&, Region, uint32_t variant = 0);
+double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, double reach);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
         int material = 0);
 } // namespace skybox

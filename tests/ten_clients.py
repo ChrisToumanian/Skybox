@@ -110,7 +110,7 @@ def run(source, folder):
     settings = {"bind": "127.0.0.1", "port": str(port), "max_players": "16", "avatars": "true"}
     lines = [line for line in lines if line.partition(":")[0].strip() not in settings]
     config.write_text("\n".join(lines+[f"{k}: {v}" for k,v in settings.items()])+"\n")
-    proc = subprocess.Popen([folder/"SkyboxServer.exe"], cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW)
+    proc = subprocess.Popen([folder/"SkyboxServer.exe", "--headless"], cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         with contextlib.ExitStack() as stack:
             players = {}
@@ -128,7 +128,7 @@ def run(source, folder):
                 stack.enter_context(s)
                 s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 players[s] = f"Walker{i:05d}".encode()
-                s.sendall(b"HELLO 3 "+players[s]+b"\n")
+                s.sendall(b"HELLO 4 "+players[s]+b"\n")
                 stream = stack.enter_context(s.makefile("rb",buffering=0))
                 size=0
                 while True:

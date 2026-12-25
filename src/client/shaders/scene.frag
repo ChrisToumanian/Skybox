@@ -6,7 +6,8 @@ flat in vec4 coating;
 out vec4 color;
 uniform vec3 climate,weather,tileColor;
 uniform float phase,radius;
-uniform int lampCount,flashlight;
+uniform int lampCount,flashlight,thirdPerson;
+uniform vec3 cameraOffset,localFoot;
 uniform vec3 front,rightDir,upDir;
 uniform vec3 lampPos[8],lampRGB[8],lampDir[8];
 uniform sampler2D cabinetTex;
@@ -466,9 +467,13 @@ void main(){
     }
     // The reflector projects a tight warm core through a colder spill.
     // Offset the lens to the right of the eye, converging at about 6 m.
-    if(flashlight!=0&&d<38.){
+    if(thirdPerson!=0){
+        vec3 feet=pos-localFoot;
+        rgb*=1.-.38*exp(-9.*dot(feet.xz,feet.xz)-16.*feet.y*feet.y);
+    }
+    if(flashlight!=0 && length(v+cameraOffset)<38.){
         vec3 offset=.145*rightDir-.144*upDir;
-        vec3 delta=v-offset-front*.08;
+        vec3 delta=v+cameraOffset-offset-front*.08;
         float z=dot(delta,front);
         if(z>.025){
             vec3 beam=delta+offset*(z/6.);
@@ -484,7 +489,8 @@ void main(){
             vec3 profile=vec3(1.,.961,.862)*hot+vec3(1.,.814,.564)*corona+
                 vec3(.82,.905,1.)*spill+vec3(.99,.841,.582)*lip;
             vec3 l=-normalize(delta);
-            float lightFalloff=3.5*(1.-smoothstep(27.,38.,d))/(1.+.039*d*d);
+            float range=length(delta);
+            float lightFalloff=3.5*(1.-smoothstep(27.,38.,range))/(1.+.039*range*range);
             float gloss=pow(max(0.,dot(reflect(ray,n),l)),32.);
             rgb+=profile*lightFalloff*(albedo*(.16+.84*max(0.,dot(n,l)))+.035*gloss);
         }

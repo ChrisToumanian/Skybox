@@ -520,12 +520,13 @@ bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
     return true;
 }
 // Intersect in the block's own tangent frame, retaining the actual hit face.
-static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal) {
+static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, double margin = 0) {
     Vec o = block.axes.local(origin - block.center), d = block.axes.local(dir);
     double nearT = 0, farT = 1e9, half = block.halfExtents().y;
     auto slab = [&](double a, double v, Vec axis, double extent) {
+        extent += margin;
         if (std::abs(v) < 1.e-10)
-            return fabs(a) <= half;
+            return fabs(a) <= extent;
         double t = (-extent - a) / v, u = (extent - a) / v;
         if (t > u)
             std::swap(t, u);
@@ -540,6 +541,32 @@ static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal) {
         !slab(o.z, d.z, block.axes.z, block.halfExtents().z))
         return 1e9;
     return nearT;
+}
+// Sweep an expanded box for near-plane clearance and sample the same relief
+// (including climbable boulders) that supports the player.
+double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec dir, double reach) {
+    if (reach <= 0) return 0;
+    for (const auto& object : blocks) {
+        Vec normal;
+        reach = std::min(reach, rayBox(object, origin, dir, normal, .18));
+    }
+    auto clear = [&](double d) {
+        Vec p = origin + dir*d;
+        return p.length() > walkRadius(planet, unit(p)) + .23;
+    };
+    for (double near = 0; near < reach;) {
+        double far = std::min(near+.30, reach);
+        if (!clear(far)) {
+            for (int i=0; i<6; ++i) {
+                double mid = (near+far)*.5;
+                if (clear(mid)) near = mid;
+                else far = mid;
+            }
+            return near;
+        }
+        near = far;
+    }
+    return reach;
 }
 Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
         double reach, int material) {

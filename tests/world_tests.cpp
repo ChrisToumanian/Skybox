@@ -249,6 +249,14 @@ int wmain() {
             move(c, m, p, {});
         double ratio = (c.foot - b.foot).length() / (a.foot - b.foot).length();
         check(p.sprint == 6.4 && ratio > 1.25 && ratio < 1.65, "moderate sprint");
+        Vec eye = b.eye() + b.axes.y*15;
+        Vec back = b.axes.z;
+        Block wall;
+        wall.center = eye + back*3;
+        wall.axes = b.axes;
+        check(cameraRoom(p, {wall}, eye, back, 24) < 2.5, "follow camera clears wall");
+        check(cameraRoom(p, {}, eye, b.axes.y, 24) == 24, "unobstructed camera");
+        check(cameraRoom(p, {}, eye, b.axes.y*(-1), 24) < 17, "follow camera clears ground");
         p.radius = 4000;
         Vec n = unit({.0001, 1., .0001});
         Body polar{northFrame(n), surface(p, n)};

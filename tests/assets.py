@@ -12,7 +12,7 @@ import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from integration import host
+from integration import host, edit_pack
 
 sample = Path(__file__).resolve().parents[1] / "examples" / "Jade-Cluster.skyasset"
 
@@ -58,8 +58,7 @@ def run(stage, target):
         port = sock.getsockname()[1]
     (target/"world.yaml").write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                                      "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
-    config = target / "blocks.yaml"
-    config.write_text(config.read_text().replace("starter_pier: true", "starter_pier: false"))
+    edit_pack(packs / "Blocks.skyasset", {"blocks.yaml": lambda t: t.replace("starter_pier: true", "starter_pier: false")})
     variant(sample, packs/"bad-path.skyasset", "unsafe.path", "Unsafe", unsafe=True)
     variant(sample, packs/"bad-code.skyasset", "unsafe.code", "Unsafe",
             'import os\nopen("bad.txt", "w")\n')

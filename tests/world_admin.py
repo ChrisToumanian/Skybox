@@ -1,0 +1,148 @@
+"""Check live world controls, independent permissions and non-destructive planet changes."""
+import contextlib
+import math
+from pathlib import Path
+import shutil
+import socket
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from integration import host, Client, edit_pack
+
+
+def transition(client, seed):
+    msg = client.read("PLANET")
+    assert msg[2] == str(seed)
+    result = []
+    while True:
+        row = client.read()
+        if row[0] == "READY":
+            break
+        assert row[0] in ("BLOCK", "MARK"), row
+        result.append(row)
+    # A late input from the previous world must not create a block here.
+    client.send(f"ACT 0 0 -0.7 0\nSYNC {msg[1]}\nPING")
+    client.read("PONG")
+    return result, tuple(map(float, msg[3:6]))
+
+
+def check(stage, folder):
+    shutil.copytree(stage, folder, ignore=shutil.ignore_patterns("data", "cache", "profile*", "*.log"))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    yaml = folder / "world.yaml"
+    defaults = yaml.read_text()
+    assert "allow_flight: false" in defaults and "allow_teleport: false" in defaults
+    yaml.write_text(f"# header\nseed: 4567  # keep\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
+                    "max_players: 6\nwalk_mps: 4\nsprint_mps: 8\nocean: true\nday_minutes: 23\n"
+                    "allow_flight: false\nallow_teleport: false\n")
+    admins = folder / "admins.yaml"
+    admins.write_text("admins: [Scout]\n")
+    pack = folder / "assets" / "Blocks.skyasset"
+    edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")})
+    with host(folder, port, "Dune") as (a, b):
+        assert a.world[-5:-2] == ["1","1","1"] and b.world[-5:-2] == ["0","0","0"]
+        a.send("CHAT Meet at the pier? 🌊")
+        assert a.read("CHAT") == b.read("CHAT") == ["CHAT","Scout","Meet","at","the","pier?","🌊"]
+        for message in ("again", "/quit", "x"*181, "bad\ttext"):
+            a.send("CHAT "+message)
+            a.read("NOTE")
+        b.send("CHAT Yes")
+        assert b.read("CHAT") == a.read("CHAT") == ["CHAT","Dune","Yes"]
+        print("PASS: global chat, server names, Unicode, rate limit and command isolation")
+        for cmd in ("ENV 0 1 1", "REGENERATE 4567 42"):
+            b.send(cmd)
+            b.read("WORLD_ERROR")
+        b.send("TELEPORT .9 .4")
+        b.read("NOTE")
+        a.send("ENV 1440 1 7")
+        a.read("WORLD_ERROR")
+        time.sleep(.3)
+        a.send("ENV 1110 1 3")
+        assert a.read("ENV") == b.read("ENV") == ["ENV", "18.5", "0", "3"]
+        a.read("WORLD_OK")
+        with contextlib.closing(Client(port, "Late")) as late:
+            assert late.world[2:5] == ["18.5", "0", "3"]
+        time.sleep(.3)
+        a.send("ENV -1 0 0")
+        assert a.read("ENV") == b.read("ENV")
+        a.read("WORLD_OK")
+        with contextlib.closing(Client(port, "Later")) as late:
+            assert late.world[3:5] == ["23", "0"]
+        print("PASS: non-admin denial, clock freeze, resume, original day length, weather and later joins")
+        yaml.write_text(yaml.read_text().replace("allow_flight: false", "allow_flight: true"))
+        assert b.read("FLIGHT")[1:] == ["0","0","1","0"]
+        a.read("FLIGHT")
+        b.send("FLY")
+        assert b.read("FLIGHT")[2] == "1"
+        b.read("POSE")
+        b.send("TELEPORT .5 .5")
+        b.read("NOTE")
+        yaml.write_text(yaml.read_text().replace("flight: true", "flight: false").replace("teleport: false", "teleport: true"))
+        assert b.read("FLIGHT")[1:] == ["0","0","0","1"]
+        assert a.read("FLIGHT")[1:] == ["1","0","1","1"]
+        b.send("TELEPORT -1 0.1")
+        b.read("NOTE")
+        b.send("TELEPORT 0.75 0.5")
+        arrival = b.read("ARRIVE")
+        assert abs(float(arrival[1])) < .01 and abs(float(arrival[2])) < .01 and float(arrival[3]) >= 16000
+        print("PASS: independent flight and teleport permissions, live revocation and server-side coordinates")
+        pack.rename(pack.with_suffix(".disabled"))
+        for peer in (a, b):
+            tools = peer.read()
+            while peer is b and tools[0] == "POSE":  # Settling at the waterline.
+                tools = peer.read()
+            assert tools[0] == "TOOLS" and tools[4] == "0", tools
+            peer.read("TOOLS_READY")
+        a.send("ACT 0 0 -0.73 0\nPING")
+        a.read("PONG")
+        for yaw in (0, 1, -1, 2):
+            time.sleep(.12)
+            a.send(f"ACT 0 {yaw} -.73 7\nPING")
+            block = a.read()
+            if block[0] == "BLOCK":
+                a.read("PONG")
+                break
+        assert block[0] == "BLOCK" and block == b.read("BLOCK") and block[12] == "14"
+        pack.with_suffix(".disabled").rename(pack)
+        for peer in (a, b):
+            assert peer.read("TOOLS")[4] == "1"
+            for _ in range(1008):
+                peer.read("TRI")
+            peer.read("TOOLS_READY")
+        print("PASS: live Blocks pack removal keeps other packs usable, hot installation refreshes tools")
+        a.send("SAVE Lookout")
+        assert a.read("MARK") == b.read("MARK")
+        a.read("NOTE")
+        original = yaml.read_bytes()
+        broken = folder / "world/data/98-16000-coast.owb"
+        broken.write_text("broken save")
+        a.send("REGENERATE 4567 98")
+        a.read("WORLD_ERROR")
+        assert original == yaml.read_bytes()
+        time.sleep(2.1)
+        a.send("REGENERATE 4567 4294967295")
+        assert transition(a, 4294967295)[0] == transition(b, 4294967295)[0] == []
+        assert yaml.read_bytes() == original.replace(b"4567  #", b"4294967295  #")
+        assert a.walk(False) > 0
+        time.sleep(2.1)
+        a.send("REGENERATE 4294967295 4567")
+        snap, foot = transition(a, 4567)
+        assert snap == transition(b, 4567)[0] == [["MARK", "Lookout"], block]
+        assert math.dist(foot, tuple(map(float, a.welcome[6:9]))) < .01
+        assert yaml.read_bytes() == original
+        admins.write_text("admins: []\n")
+        assert a.read("FLIGHT")[1] == "0"
+        a.send("REGENERATE 4567 42")
+        a.read("WORLD_ERROR")
+    print("PASS: rejected corrupt world, two-client transition, stale command filtering, restored save and seed")
+
+
+if __name__ == "__main__":
+    stage = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        check(stage, Path(tmp)/"admin test")

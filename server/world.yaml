@@ -14,3 +14,6 @@ day_minutes: 45
 start_hour: 6.75
 weather: 0
 avatars: true
+# Admins always have both permissions. These switches cover other players.
+allow_flight: false
+allow_teleport: false

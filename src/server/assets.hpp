@@ -2,17 +2,22 @@
 #include "net.hpp"
 
 namespace skybox {
-struct Plugins {
+struct AssetHost {
     Planet planet;
     int port = 25565, maxPlayers = 16;
     std::string bind, tool, triangles, starter, palette = "255 255 255";
-    bool enabled = false;
+    bool enabled = false, allowFlight = false, allowTeleport = false;
     double size = 1, reach = 7;
 
-    Plugins();
-    ~Plugins();
+    AssetHost();
+    ~AssetHost();
     std::string adminNames();
+    void permissions();
     std::string scanAssets();
+    std::string diagnostics();
+    bool saveSeed(uint32_t current, uint32_t next);
+    double range(int material) const { return material < tv ? reach : 7.; }
+    double cell(int material) const { return material < tv ? size : 1.; }
     std::string payload(int slot);
     std::string action(uint32_t player, int key, size_t count, const Hit& h, int material, int glow = -1);
 

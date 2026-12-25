@@ -48,9 +48,9 @@ public:
         b = i->second;
         return true;
     }
-    void flush() {
+    bool flush() {
         if (!dirty)
-            return;
+            return true;
         auto temp = path;
         temp += ".tmp";
         std::ofstream out(temp);
@@ -65,6 +65,7 @@ public:
             dirty = false;
         else
             std::cerr << "Could not save player locations.\n";
+        return !dirty;
     }
     bool mark(const std::string& name, const Body& b) {
         if (landmarks.size() >= 32 || landmarks.count(name))

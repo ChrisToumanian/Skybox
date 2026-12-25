@@ -10,11 +10,28 @@
 
 namespace skybox {
 namespace fs = std::filesystem;
-constexpr int protocol = 3;
+constexpr int protocol = 4;
 inline bool validName(const std::string& s) {
     return !s.empty() && s.size() <= 16 &&
            s.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") ==
                std::string::npos;
+}
+// Chat uses a single UTF-8 line. Size the wire limit for 180 UTF-16 units.
+constexpr int chatLimit = 180;
+inline bool chatChar(wchar_t c) {
+    return c >= 32 && !(c >= 127 && c <= 159) &&
+           !(c >= 0x2028 && c <= 0x202e) && !(c >= 0x2066 && c <= 0x2069);
+}
+inline std::wstring chatText(std::string& text) {
+    auto start = text.find_first_not_of(' ');
+    if (start == std::string::npos) return {};
+    text = text.substr(start, text.find_last_not_of(' ') - start + 1);
+    if (text.size() > 3 * chatLimit || text.front() == '/') return {};
+    wchar_t buffer[chatLimit];
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()),
+                                    buffer, chatLimit);
+    if (!count || !std::all_of(buffer, buffer+count, chatChar)) return {};
+    return {buffer, buffer+count};
 }
 struct Network {
     Network();

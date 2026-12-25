@@ -1,0 +1,118 @@
+"""Exercise the native tray callback and command controls of a temporary server."""
+import contextlib
+import ctypes as c
+from ctypes import wintypes as w
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from integration import Client
+
+u = c.windll.user32
+u.FindWindowExW.argtypes = w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR
+u.FindWindowExW.restype = w.HWND
+u.GetWindowThreadProcessId.argtypes = w.HWND, c.POINTER(w.DWORD)
+kernel = c.windll.kernel32
+kernel.CreateFileW.restype = w.HANDLE
+
+
+class Key(c.Structure):
+    _fields_ = [("kind", w.WORD), ("down", w.BOOL), ("repeat", w.WORD),
+                ("virtual", w.WORD), ("scan", w.WORD), ("char", w.WCHAR), ("state", w.DWORD)]
+
+
+def command(pid, text):
+    kernel.FreeConsole()
+    if not kernel.AttachConsole(pid): raise c.WinError()
+    try:
+        handle = kernel.CreateFileW("CONIN$", 0xc0000000, 3, None, 3, 0, None)
+        keys = [Key(1, 1, 1, ord(ch.upper()), 0, ch, 0) for ch in text+"\r"]
+        sent = w.DWORD()
+        assert kernel.WriteConsoleInputW(w.HANDLE(handle), (Key*len(keys))(*keys), len(keys), c.byref(sent))
+        assert sent.value == len(keys)
+        kernel.CloseHandle(w.HANDLE(handle))
+    finally:
+        kernel.FreeConsole()
+
+
+def console(pid):
+    owner = w.DWORD()
+    h = None
+    while h := u.FindWindowExW(None, h, "SkyboxServerTray", None):
+        u.GetWindowThreadProcessId(h, c.byref(owner))
+        if owner.value == pid:
+            return h
+
+
+def check(folder):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = folder / "world.yaml"
+    config.write_text(f"seed: 732\nradius_m: 16000\nmax_players: 4\nwalk_mps: 4\nsprint_mps: 6\nport: {port}\nbind: 127.0.0.1\n")
+    process = subprocess.Popen([folder/"SkyboxServer.exe"], cwd=folder)
+
+    def lines():
+        return "".join(path.read_text(encoding="utf8") for path in (folder/"world/logs").glob("*.log"))
+
+    def issue(text):
+        subprocess.run([sys.executable, __file__, "--write", str(process.pid), text], check=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.PIPE, stderr=sys.stderr)
+
+    def wait(fn):
+        for _ in range(200):
+            if result := fn():
+                return result
+            if process.poll() is not None:
+                break
+            time.sleep(.05)
+        raise RuntimeError(f"Console timeout {process.poll()} {lines()}")
+
+    try:
+        h = wait(lambda: console(process.pid))
+        wait(lambda: "is listening" in lines())
+        issue("hide")
+        wait(lambda: "> hide" in lines())
+        u.PostMessageW(w.HWND(h), 0x8001, 1, 0x202)
+        issue("help")
+        wait(lambda: "players" in lines())
+        with contextlib.closing(Client(port, "Scout")) as player:
+            assert player.welcome[2] == "732"
+            player.send("CHAT Hello world")
+            player.read("CHAT")
+            issue("status")
+            wait(lambda: "Seed 732" in lines() and "Online: Scout" in lines())
+            config.write_text(config.read_text().replace("732", "733"))
+            issue("restart")
+            player.read("RESTART")
+        assert "<Scout> Hello world" in lines() and "Scout joined." in lines()
+        wait(lambda: lines().count("is listening") == 2)
+        with contextlib.closing(Client(port, "Scout")) as player:
+            assert player.welcome[2] == "733"
+        wait(lambda: "Scout left." in lines())
+        assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", line) for line in lines().splitlines())
+        issue("quit")
+        assert process.wait(8) == 0
+        print("PASS: console, timestamps, join, chat, leave, tray callback, hide, help, status, restart, config reload, reconnect and clean quit")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(5)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--write":
+        command(int(sys.argv[2]), sys.argv[3])
+        sys.exit(0)
+    stage = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        folder = Path(tmp) / "test console"
+        shutil.copytree(stage, folder, ignore=shutil.ignore_patterns("data", "cache", "profile*", "*.log"))
+        check(folder)

@@ -91,7 +91,7 @@ def test(source, folder):
             assert title(first).endswith("Harbor") and one.read_bytes() == primary
             for name in ("Harbor", "MesaTwo"):
                 with socket.create_connection(("127.0.0.1", port), timeout=4) as check:
-                    check.sendall(f"HELLO 3 {name}\n".encode())
+                    check.sendall(f"HELLO 4 {name}\n".encode())
                     assert check.recv(256).strip() == b"BUSY"
         with window(folder, port) as again:
             assert title(again).endswith("MesaTwo") and one.read_bytes() == primary

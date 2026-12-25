@@ -8,13 +8,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 
 class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 3 " + player)
+        self.send("HELLO 4 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
@@ -76,7 +77,7 @@ class Client:
 
 @contextlib.contextmanager
 def host(path, port, second=""):
-    process = subprocess.Popen([path / "SkyboxServer.exe"], cwd=path,
+    process = subprocess.Popen([path / "SkyboxServer.exe", "--headless"], cwd=path,
                                creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         for _ in range(80):
@@ -96,6 +97,15 @@ def host(path, port, second=""):
         process.wait(timeout=5)
 
 
+def edit_pack(path, files):
+    temp = path.with_suffix(".tmp")
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(temp, "w") as dst:
+        for item in src.namelist():
+            data = src.read(item)
+            dst.writestr(item, files[item](data.decode()) if item in files else data)
+    temp.replace(path)
+
+
 def check(source, path):
     shutil.copytree(source, path, ignore=shutil.ignore_patterns("data", "*.log", "__pycache__"))
     with socket.socket() as s:
@@ -104,21 +114,20 @@ def check(source, path):
     yaml = path / "world.yaml"
     yaml.write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                     "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\n")
-    folder = path / "world" / "plugins" / "blocks"
-    config = path / "blocks.yaml"
-    config.write_text(config.read_text().replace("starter_pier: true", "starter_pier: false").replace("cooldown_ms: 160", "cooldown_ms: 0"))
-    xml = folder / "ui.xml"
-    xml.write_text(xml.read_text().replace('name="Concrete"', 'name="Cast stone"'))
+    pack = path / "assets" / "Blocks.skyasset"
+    edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")
+                                                     .replace("cooldown_ms: 160", "cooldown_ms: 0"),
+                     "ui.xml": lambda text: text.replace('name="Concrete"', 'name="Cast stone"')})
     with host(path, port) as (a, b):
-        assert a.world[-4:]==["FLY","0","FURNITURE","Scout"] and a.world[7:10]==["255","255","255"], a.world
+        assert a.world[-6:]==["FLY","0","0","0","FURNITURE","Scout"] and a.world[7:10]==["255","255","255"], a.world
         b.send("FLY")
-        assert b.read("FLIGHT")[1:]==["0","0"]
+        assert b.read("FLIGHT")[1:3]==["0","0"]
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
         assert a.foot != b.foot
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 3 {name}\n".encode())
+                duplicate.sendall(f"HELLO 4 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""
@@ -147,14 +156,13 @@ def check(source, path):
                 break
         assert add[0] == "BLOCK" and b.read() == add
         look = a.aim_at(add)
-        script = folder / "plugin.py"
-        source_code = script.read_text()
-        script.write_text("def interact(event, config):\n    return 'deny'\n")
-        time.sleep(.07)
+        original = pack.read_bytes()
+        edit_pack(pack, {"script.py": lambda _: "def interact(event):\n    return 'deny'\n"})
+        time.sleep(1.2)
         a.send("ACT 2 " + look + " 0\nPING")
         a.read("PONG")
-        script.write_text(source_code)
-        time.sleep(.07)
+        pack.write_bytes(original)
+        time.sleep(1.2)
         a.send("ACT 2 " + look + " 0")
         finish = a.read("BLOCK")
         assert finish[-1] == "1" and b.read() == finish
@@ -219,12 +227,12 @@ def check(source, path):
                 assert b.read("BLOCK") == obj and int(obj[12]) == 2*material+1
             saved.append(obj)
         (path/"admins.yaml").write_text("# No guest access\nadmins:\n  - 'Scout' # test player\n")
-        assert a.read("FLIGHT")[1:]==["1","0"]
+        assert a.read("FLIGHT")[1:3]==["1","0"]
         a.send("FLY")
-        assert a.read("FLIGHT")[1:]==["1","1"]
+        assert a.read("FLIGHT")[1:3]==["1","1"]
         a.read("POSE")
         (path/"admins.yaml").write_text("admins: [] # revoke\n")
-        assert a.read("FLIGHT")[1:]==["0","0"]
+        assert a.read("FLIGHT")[1:3]==["0","0"]
         a.send("GO Cove")
         arrival = a.read("ARRIVE")
         b.send("GO Cove")
@@ -248,7 +256,7 @@ def check(source, path):
         assert math.dist(a.foot, tuple(map(float, arrival[1:4]))) < .001
         b.send("GO Jetty")
         assert math.dist(tuple(map(float, b.read("ARRIVE")[1:7])), tuple(map(float, arrival[1:7]))) < .00001
-    shutil.rmtree(folder)
+    pack.unlink()
     with host(path, port) as (a, b):
         assert a.welcome[12] == "0" and a.blocks == saved
         a.send("ACT 0 0 -0.65 0\nPING")
@@ -258,8 +266,7 @@ def check(source, path):
         assert not a.blocks and not b.blocks and a.world[1] == "0" and not a.places
     if "--graphics" in sys.argv:
         yaml.write_text((source/"world.yaml").read_text().replace("bind: 0.0.0.0","bind: 127.0.0.1").replace("25565",str(port)).replace("weather: 0","weather: 1").replace("start_hour: 6.75", "start_hour: 8.35"))
-        shutil.copytree(source/"world"/"plugins"/"blocks", folder)
-        shutil.copyfile(source/"blocks.yaml", config)
+        shutil.copyfile(source/"assets"/"Blocks.skyasset", pack)
 
         (path/"admins.yaml").write_text('admins: ["Ranger_8"]\n')
         dest = Path(__file__).resolve().parents[1] / "build" / "probe"
@@ -306,7 +313,7 @@ def check(source, path):
                 assert cached.stat().st_size == int(a.assets[asset][7])
             assert (dest/"players.png").read_bytes() != (dest/"without-tags.png").read_bytes()
     print("PASS: two clients, spawn, movement, XML, Python hot reload, replication, "
-          "OBJ, wood, TV, table, glow, visitors, travel, named saves, restart, plugin removal, legacy world separation")
+          "OBJ, wood, TV, table, glow, visitors, travel, named saves, restart, block pack removal, legacy world separation")
 
 
 if __name__ == "__main__":

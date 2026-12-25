@@ -5,6 +5,9 @@ namespace skybox {
 struct View {
     Body body;
     double yaw = 0, pitch = -.105;
+    Vec cameraOffset{};
+    Vec eye() const { return body.eye() + cameraOffset; }
+    Visitor self{};
     Hit hit;
     double fade = 0, seconds = 0;
     std::vector<Visitor> visitors;
@@ -43,6 +46,14 @@ public:
     ~Renderer();
     void reset(const Planet&, const Body&, const Blocks&);
     void changed(const Blocks&);
+    void environment(const Planet& p) {
+        planet.hour = p.hour;
+        planet.dayMinutes = p.dayMinutes;
+        planet.weather = p.weather;
+        planet.tile = p.tile;
+        dirty = true;
+    }
+    void reloadModels(const Planet& p, const Blocks&);
     void draw(const View&, const Blocks&, int width, int height, const UiState& state);
 };
 } // namespace skybox

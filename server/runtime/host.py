@@ -2,16 +2,21 @@
 import pathlib
 import objects
 import re
-import traceback
+import tempfile
+import json
+import time
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 root = pathlib.Path(__file__).resolve().parent.parent
 
 
-def settings(path, schema, defaults=None):
+def settings(path, schema, defaults=None, content=None):
     """Strict flat YAML subset for the numeric, boolean and IPv4 settings."""
     values = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+    if content is None:
+        content = path.read_text(encoding="utf-8-sig")
+    for number, line in enumerate(content.splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
@@ -75,79 +80,91 @@ def world():
                   port=(int, 1, 65535), bind=(str, 0, 0), max_players=(int, 1, 64),
                   walk_mps=(float, .5, 12), sprint_mps=(float, 1, 20))
     schema.update(ocean=(bool,0,1), day_minutes=(float,0,1440), start_hour=(float,0,24),
-                  weather=(int,0,5), avatars=(bool,0,1))
+                  weather=(int,0,5), avatars=(bool,0,1),
+                  allow_flight=(bool,0,1), allow_teleport=(bool,0,1))
     config = settings(root.parent / "world.yaml", schema,
-                      dict(ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True))
+                      dict(ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
+                           allow_flight=False, allow_teleport=False))
     if config["walk_mps"] > config["sprint_mps"]:
         raise ValueError("sprint_mps must be at least walk_mps")
     return " ".join(str(int(config[key]) if isinstance(config[key], bool) else config[key]) for key in schema)
 
 
-def load_script():
-    global plugin, modified, make_pier
-    # Read source directly so rapid edits are not hidden by bytecode caching.
-    stamp = script.stat().st_mtime_ns
-    env = {"__file__": str(script), "__name__": "blocks"}
-    exec(compile(script.read_bytes(), str(script), "exec"), env)
-    if not callable(env.get("interact")):
-        raise ValueError("blocks/plugin.py must define interact(event, config)")
-    plugin, modified = env["interact"], stamp
-    make_pier = env.get("pier")
+def permissions():
+    try:
+        return " ".join(world().split()[-2:])
+    except (OSError, ValueError, KeyError):
+        return "0 0"
 
 
-def tool():
-    global config, script
-    folder = root / "plugins" / "blocks"
-    if not folder.is_dir():
-        return "0"
+def save_seed(previous, seed):
+    """Commit only the seed. Preserve comments, line endings and unrelated options."""
+    path = root.parent / "world.yaml"
+    temporary = None
+    try:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig")
+        pattern = re.compile(r"""(?m)^([ \t]*seed[ \t]*:[ \t]*["']?)(\d+)(["']?[ \t]*(?:#[^\r\n]*)?\r?)$""")
+        matches = list(pattern.finditer(text))
+        if len(matches) != 1 or int(matches[0][2]) != previous:
+            return "changed"
+        updated = pattern.sub(lambda match: match[1] + str(seed) + match[3], text)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            temporary = pathlib.Path(file.name)
+            file.write(updated.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"))
+        if path.read_bytes() != raw:
+            return "changed"
+        temporary.replace(path)
+        return "ok"
+    except (OSError, UnicodeError) as exc:
+        objects.messages.append(f"Could not save world seed: {exc}")
+        return "failed"
+    finally:
+        if temporary and temporary.exists():
+            temporary.unlink(missing_ok=True)
+
+
+def blocks_pack(m, take):
+    objects.check(m["id"] == "skybox.blocks", "unknown block set")
     switch = (bool, 0, 1)
-    config = settings(root.parent / "blocks.yaml", dict(
+    config = settings("blocks.yaml", dict(
         enabled=switch, size_m=(float, .25, 4), reach_m=(float, 2, 12),
         max_blocks=(int, 1, 16384), allow_remove=switch, allow_finish=switch,
         cooldown_ms=(int, 0, 60000), tile_red=(int,0,255),
-        tile_green=(int,0,255), tile_blue=(int,0,255), starter_pier=switch), dict(starter_pier=False,tile_red=255,tile_green=255,tile_blue=255))
-    if not config["enabled"]:
-        return "0"
-    script = folder / "plugin.py"
-    load_script()
-    xml = ET.parse(folder / "ui.xml").getroot()
+        tile_green=(int,0,255), tile_blue=(int,0,255), starter_pier=switch), dict(starter_pier=False,tile_red=255,tile_green=255,tile_blue=255),
+        take(m["config"], 8192, ".yaml").decode("utf-8-sig"))
+    xml = ET.fromstring(take(m["ui"], 4096, ".xml"))
     if xml.tag != "tool" or xml.get("icon") != "cube":
         raise ValueError("Expected a cube tool")
     labels = {node.attrib["input"]: node.attrib["label"] for node in xml.findall("action")}
     strings = [xml.attrib["name"], labels["left"], labels["right"], labels["use"]]
     if any(not re.fullmatch(r"[A-Za-z0-9 -]{1,24}", item) for item in strings):
         raise ValueError("UI labels must be 1 to 24 plain characters")
+    cells = json.loads(take(m["starter"], 16384, ".json"))
+    objects.check(isinstance(cells, list) and len(cells) <= 256, "invalid pier layout")
+    for cell in cells:
+        objects.check(len(cell) == 4 and all(type(x) is int for x in cell)
+                      and abs(cell[0]) <= 32 and abs(cell[1]) <= 16 and abs(cell[2]) <= 32
+                      and 0 <= cell[3] < 12, "invalid pier cell")
+    starter = ""
+    if config["starter_pier"] and config["size_m"] == 1 and len(cells) <= config["max_blocks"]:
+        starter = "\n".join(" ".join(map(str, row)) for row in cells)
     if not config["allow_remove"]:
         strings[2] = "-"
     if not config["allow_finish"]:
         strings[3] = "-"
-    return f'1 {config["size_m"]} {config["reach_m"]} ' + "|".join(strings)
+    return SimpleNamespace(key=m["id"], config=config,
+        tool=f'1 {config["size_m"]} {config["reach_m"]} ' + "|".join(strings),
+        palette=" ".join(str(config["tile_" + k]) for k in ("red", "green", "blue")),
+        starter=starter, model=normalize_obj(take(m["model"], 262144, ".obj")),
+        rules=objects.behavior(take(m["script"], 4096, ".py")))
 
 
-def starter():
-    make = make_pier
-    if not config["starter_pier"] or not make or config["size_m"] != 1:
-        return ""
-    cells = list(make())
-    if len(cells) > min(256, config["max_blocks"]):
-        return ""
-    return "\n".join(" ".join(str(int(v)) for v in cell) for cell in cells)
-
-
-def palette():
-    return " ".join(str(config["tile_" + k]) for k in ("red", "green", "blue"))
-
-
-def model():
+def normalize_obj(data):
     """Normalize a small, local Y-up OBJ to one building cell. No external references."""
     import math
-    path = root / "plugins" / "blocks" / "model.obj"
-    if not path.is_file():
-        return ""
-    if path.stat().st_size > 262144:
-        raise ValueError("Model must fit in 256 KiB")
     vertices, triangles = [], []
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
+    for line in data.decode("utf-8-sig").splitlines():
         parts = line.split("#",1)[0].split()
         if not parts:
             continue
@@ -174,18 +191,29 @@ def model():
     return "\n".join(" ".join(f"{x:.7g}" for i in tri for x in unit(vertices[i])) for tri in triangles)
 
 
+last_use = {}
+
+
 def action(player, key, count, target, valid, x, y, z, material, underwater, glow=-1):
-    if glow != -1 and not config['allow_finish']:
-        return 'deny'
-    try:
-        if script.stat().st_mtime_ns != modified:
-            load_script()
-        event = dict(player=player, input=("left", "right", "use", "move")[key],
-                             count=count, target=target, can_place=bool(valid),
-                             position=(x, y, z), material=material, glow=glow, underwater=bool(underwater))
-        result = plugin(event.copy(), config.copy())
-        if result in ("place", "finish", "remove", "move") and objects.allows(event, result):
-            return result
-    except Exception:
-        traceback.print_exc()
-    return "deny"
+    event = dict(player=player, input=("left", "right", "use", "move")[key],
+                 count=count, target=target, can_place=bool(valid), position=(x, y, z),
+                 material=material, glow=glow, underwater=bool(underwater))
+    requested = ("place", "remove", "finish", "move")[key]
+    if (key == 0 and not valid) or (key != 0 and not target):
+        return "deny"
+    if material < 6:
+        pack = objects.blocks
+        if not pack:
+            return "deny"
+        config = pack.config
+        now = time.monotonic()
+        if now - last_use.get(player, float("-inf")) < config["cooldown_ms"] / 1000:
+            return "deny"
+        if key == 0 and count >= config["max_blocks"]:
+            return "deny"
+        if key in (1, 3) and not config["allow_remove"]:
+            return "deny"
+        if key == 2 and not config["allow_finish"]:
+            return "deny"
+        last_use[player] = now
+    return requested if objects.allows(event, requested) else "deny"

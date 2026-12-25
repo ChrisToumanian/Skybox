@@ -68,7 +68,7 @@ struct Ui::Brand {
     std::unique_ptr<Bitmap> compactLogo = wordmark(L"skybox-thumbnail.jpg", {13, 26, 197, 64});
 };
 namespace {
-constexpr DWORD ivory = 0xfffff8e9, muted = 0xffebe0d6, accent = 0xffffc283, dark = 0xff221d28;
+constexpr DWORD ivory = 0xfff7f8f9, muted = 0xffc6cace, accent = 0xffffc283, dark = 0xff191b1e;
 struct Layout {
     float s, W, H, L, Y;
     Layout(int w, int h) {
@@ -102,26 +102,26 @@ struct Layout {
                 if (id >= Swatch && id < Swatch + a.colors())
                     return {W * .5f - width * .5f + cell * (id - Swatch), H - 109, cell, 42};
             }
-            float x = 18, y = H * .5f - 176;
+            float x = 18, y = H * .5f - 206;
             if (id == PanelBody)
-                return {x, y, 218, 298};
+                return {x, y, 426, 368};
             if (id == ClosePanel)
-                return {x + 177, y + 6, 34, 34};
+                return {x + 383, y + 11, 34, 34};
             if (id >= BuildingTab && id <= ClothingTab)
-                return {x + 12 + 66 * (id - BuildingTab), y + 48, 62, 31};
+                return {x + 9, y + 66 + 51 * (id - BuildingTab), 40, 42};
             if (id == ScrollTrack && a.overflow() > 0)
-                return {x + 197, y + 89, 16, 196};
+                return {x + 411, y + 66, 14, 252};
             if (isItem(id)) {
                 int index = id - Item, cell = -1;
-                if (a.category == 0 && a.plugin && index <= materialCount)
+                if (a.category == 0 && a.canBuild() && index <= materialCount)
                     cell = a.buildRow(index - 1);
                 if (a.category == 1 && index == flashlightItem)
                     cell = 0;
                 if (a.category == 2 && index >= firstClothing)
                     cell = index - firstClothing;
-                cell -= a.scroll;
-                if (cell >= 0 && cell < 5)
-                    return {x + 12, y + 89 + 40 * cell, 183, 36};
+                cell -= a.scroll * UiState::columns;
+                if (cell >= 0 && cell < UiState::columns * UiState::visibleRows)
+                    return {x + 70 + 86 * (cell % UiState::columns), y + 66 + 86 * (cell / UiState::columns), 80, 80};
             }
             return {};
         }
@@ -129,6 +129,11 @@ struct Layout {
             float x = W * .5f - 420, y = H * .5f - 263;
             if (id == ClosePanel)
                 return {x + 783, y + 13, 34, 34};
+            if (id == Teleport && a.targetMap && a.canTeleport) {
+                float px = a.mapDownX / s, py = a.mapDownY / s;
+                return {px + 130 <= x + 824 ? px + 11 : px - 121,
+                        std::clamp(py - 17, y + 61, y + 428), 110, 34};
+            }
             if (id == MapView)
                 return {x + 16, y + 60, 808, 404};
             if (id == Recenter)
@@ -137,6 +142,26 @@ struct Layout {
                 return {x + 787, y + 475, 37, 37};
             if (id == ZoomOut)
                 return {x + 743, y + 475, 37, 37};
+            return {};
+        }
+        if (a.page == Page::World) {
+            float x = W * .5f - 213, y = H * .5f - 208;
+            if (id == WorldBack) return {x+396,y,30,30};
+            if (a.world.confirm) {
+                if (id == WorldCancel) return {x,y+343,202,40};
+                if (id == WorldConfirm) return {x+214,y+343,212,40};
+                return {};
+            }
+            if (id == Freeze) return {x+304,y+58,122,30};
+            if (id == TimeBar) return {x,y+90,426,28};
+            if (id >= TimePreset && id < TimePreset+4)
+                return {x+108*(id-TimePreset),y+124,102,32};
+            if (id >= WeatherChoice && id < WeatherChoice+6)
+                return {x+72*(id-WeatherChoice),y+199,66,33};
+            if (id == ApplyWorld) return {x+244,y+250,182,36};
+            if (id == SeedInput) return {x,y+347,182,36};
+            if (id == RandomSeed) return {x+190,y+347,90,36};
+            if (id == SwitchSeed) return {x+288,y+347,138,36};
             return {};
         }
         if (a.page == Page::Settings) {
@@ -178,10 +203,12 @@ struct Layout {
             return a.page == Page::Paused ? RectF(L, H * .45f + 44, 189, 37) : RectF(L, Y + 67, 138, 40);
         case Resume:
             return {L, H * .45f, 189, 37};
+        case OpenWorld:
+            return a.admin ? RectF(L,H*.45f+88,189,37) : RectF();
         case Disconnect:
-            return {L, H * .45f + 88, 189, 37};
+            return {L, H * .45f + (a.admin ? 132 : 88), 189, 37};
         case Quit:
-            return {L, H * .45f + 132, 189, 37};
+            return {L, H * .45f + (a.admin ? 176 : 132), 189, 37};
         default:
             return {};
         }
@@ -235,15 +262,61 @@ struct Paint : Layout {
         SolidBrush brush{Color(tint)};
         g.FillPolygon(&brush, pts.begin(), int(pts.size()));
     }
+    // A shallow bevel, with the light coming from above. Recesses reverse it.
+    void matte(RectF r, DWORD top, DWORD bottom, DWORD edge, bool inset = false, float radius = 4) {
+        GraphicsPath path;
+        float d = radius * 2;
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.GetRight()-d, r.Y, d, d, 270, 90);
+        path.AddArc(r.GetRight()-d, r.GetBottom()-d, d, d, 0, 90);
+        path.AddArc(r.X, r.GetBottom()-d, d, d, 90, 90);
+        path.CloseFigure();
+        LinearGradientBrush brush(PointF(r.X, r.Y-1), PointF(r.X, r.GetBottom()+1),
+                                  Color(top), Color(bottom));
+        g.FillPath(&brush, &path);
+        Pen outline(Color(edge), 1.f);
+        g.DrawPath(&outline, &path);
+        float a = r.X+radius, b = r.GetRight()-radius;
+        line(a,r.Y+1,b,r.Y+1,inset ? 0x6b000000 : 0x25ffffff,1.f);
+        line(a,r.GetBottom()+1,b,r.GetBottom()+1,inset ? 0x17ffffff : 0x47000000,1.f);
+    }
+    void surface(RectF r) {
+        for (int n : {6, 3, 1})
+            box({r.X-n, r.Y-n*.5f, r.Width+2*n, r.Height+2*n}, 5.f+n, 0x1e000000);
+        matte(r, 0xff303235, 0xff1c1d1f, 0xff101112, false, 6);
+    }
+    void keycap(RectF r, bool over, bool on = false) {
+        matte(r, on ? 0xff273b43 : over ? 0xff595c60 : 0xff404246,
+                 on ? 0xff34535d : over ? 0xff424549 : 0xff303235,
+                 on ? 0xff87dce8 : over ? 0xff8c9296 : 0xff161719, on);
+    }
+    void categoryIcon(int id, float x, float y, DWORD ink) {
+        auto state = g.Save();
+        g.TranslateTransform(x,y);
+        if (id == BuildingTab) {
+            poly({{0,-11},{11,-5},{0,0},{-11,-5}}, ink);
+            poly({{-11,-3},{-1,2},{-1,12},{-11,6}}, ink);
+            poly({{11,-3},{1,2},{1,12},{11,6}}, ink);
+        } else if (id == EquipmentTab) {
+            g.RotateTransform(42);
+            box({-7,-12,14,4}, 1, ink);
+            poly({{-7,-6},{7,-6},{4,-2},{-4,-2}},ink);
+            box({-4,0,8,12},1,ink);
+        } else {
+            poly({{-5,-10},{-2,-7},{2,-7},{5,-10},{13,-5},{10,1},{7,-1},
+                  {7,10},{-7,10},{-7,-1},{-10,1},{-13,-5}},ink);
+        }
+        g.Restore(state);
+    }
     void settings(const UiState& a) {
         SolidBrush shade(Color(77, 19, 15, 34));
         g.FillRectangle(&shade, 0.f, 0.f, W, H);
         float x = W * .5f - 196, y = H * .5f - 164;
-        box({x - 32, y - 30, 456, 388}, 10, 0xf41a1924, 0x50fff2df);
+        surface({x - 32, y - 30, 456, 388});
         label(a.keyPage ? "Controls" : "Settings", x, y + 17, 24, ivory, L"Segoe UI Semibold");
         bool reconnect = a.inWorld && a.draft != a.player;
         auto r = rect(KeyPanel, a);
-        box(r, 7, a.hover == KeyPanel ? 0xff4c4652 : 0xff34323e, 0x52ffffff);
+        keycap(r, a.hover == KeyPanel);
         label(a.keyPage ? "General" : "Key bindings", r.X + r.Width / 2, r.Y + 17, 14, ivory,
               L"Segoe UI Semibold", true);
         if (a.keyPage) {
@@ -251,23 +324,23 @@ struct Paint : Layout {
                 int id = KeyButton + i;
                 r = rect(id, a);
                 bool active = i == a.picking;
-                box(r, 5, active ? 0xff594a41 : a.hover == id ? 0xff494550 : 0xff292732);
+                keycap(r, a.hover == id, active);
                 label(actions[i], r.X + 10, r.Y + 13, 14, ivory);
                 if (defaultKeys[i] == 'Y' && !active) {
-                    label(a.admin ? "Enabled" : "Disabled", r.X + 49, r.Y + 13, 12,
-                          a.admin ? 0xff90deae : 0xffbab4bf, L"Segoe UI Semibold");
+                    label(a.canFly ? "Enabled" : "Disabled", r.X + 49, r.Y + 13, 12,
+                          a.canFly ? 0xff90deae : 0xffbab4bf, L"Segoe UI Semibold");
                 }
                 label(active ? "Press key" : keyName(a.draftKeys[i]), r.GetRight() - 39, r.Y + 13, 13,
                       accent, L"Segoe UI Semibold", true);
             }
             r = rect(Defaults, a);
-            box(r, 6, a.hover == Defaults ? 0xff5b5155 : 0xff393542);
+            keycap(r,a.hover == Defaults);
             label("Defaults", r.X + 49, r.Y + 17, 13, ivory, L"Segoe UI Semibold", true);
         } else {
             label("USERNAME", x + 1, y + 71, 12, accent, L"Segoe UI Semibold");
             label(std::to_string(a.draft.size()) + " / 16", x + 343, y + 71, 12, muted, L"Consolas");
             r = rect(Name, a);
-            box(r, 8, 0xff302c38, a.naming ? accent : 0x60ffffff, 1.1f);
+            matte(r,0xff171819,0xff242629,a.naming ? 0xff92ddea : 0xff101112,true);
             if (a.selectAll && !a.draft.empty())
                 box({r.X + 10, r.Y + 8, float(a.draft.size()) * 10.f + 9, 29}, 4, 0xff5e5868);
             label(a.draft + (a.naming && !a.selectAll ? "|" : ""), r.X + 15, r.Y + 22, 18, ivory,
@@ -280,8 +353,7 @@ struct Paint : Layout {
             circle(r.GetRight() - (a.draftTags ? 13.f : 35.f), r.Y + 20, 9, a.draftTags ? dark : ivory);
             r = rect(AntiAlias, a);
             label("Anti-aliasing", x, r.Y + 18, 15, ivory, L"Segoe UI Semibold");
-            box({r.GetRight() - 127, r.Y, 127, 36}, 8, a.hover == AntiAlias ? 0xff4f4854 : 0xff34323e,
-                0x52ffffff);
+            keycap({r.GetRight() - 127, r.Y, 127, 36}, a.hover == AntiAlias);
             label(a.draftAA == 0   ? "Off"
                   : a.draftAA == 1 ? "Standard"
                                    : "High",
@@ -291,11 +363,9 @@ struct Paint : Layout {
         for (int id : {CancelSettings, ApplySettings}) {
             r = rect(id, a);
             bool apply = id == ApplySettings;
-            box(r, 9,
-                apply ? (a.hover == id ? accent : ivory) : (a.hover == id ? 0x42ffffff : 0x16ffffff),
-                apply ? 0 : 0x5effffff);
+            keycap(r, a.hover == id, apply);
             label(apply ? (reconnect ? "Save and rejoin" : "Save") : "Cancel", r.X + r.Width * .5f,
-                  r.Y + 22, 16, apply ? dark : ivory, L"Segoe UI Semibold", true);
+                  r.Y + 22, 16, ivory, L"Segoe UI Semibold", true);
         }
     }
     void menu(const UiState& a, const Ui::Brand& brand) {
@@ -320,7 +390,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, paused ? 27.f : 60.f, ivory, L"Segoe UI Semibold");
-        label("0.3.0", paused ? L + 142 : W - L - 36, paused ? 54 : H - 43, 13, ivory,
+        label("0.3.1", paused ? L + 142 : W - L - 36, paused ? 54 : H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -332,22 +402,24 @@ struct Paint : Layout {
               L"Consolas");
         if (a.page == Page::Paused) {
             label("Paused", L - 2, H * .45f - 46, 37);
-            for (int id : {Resume, OpenSettings, Disconnect, Quit}) {
+            for (int id : {Resume, OpenSettings, OpenWorld, Disconnect, Quit}) {
+                if (id == OpenWorld && !a.admin) continue;
                 RectF r = rect(id, a);
                 bool light = a.hover == id;
-                box(r, 5, light ? ivory : 0xc41a1822, light ? 0 : 0x45ffffff);
+                keycap(r,light);
                 label(id == Resume         ? "Resume"
                       : id == OpenSettings ? "Settings"
+                      : id == OpenWorld    ? "World"
                       : id == Disconnect   ? "Disconnect"
                                            : "Quit",
-                      L + 14, r.Y + 18, 14, light ? dark : ivory, L"Segoe UI Semibold");
+                      L + 14, r.Y + 18, 14, ivory, L"Segoe UI Semibold");
             }
 
             return;
         }
         label("SERVER ADDRESS", L + 1, Y - 22, 12, muted, L"Segoe UI Semibold");
         RectF r = rect(Address, a);
-        box(r, 9, 0xbc171622, a.editing ? accent : 0x77ffffff, 1.25f);
+        matte(r,0xff171819,0xff242629,a.editing ? 0xff92ddea : 0xff101112,true);
         std::string value = a.address;
         if (value.size() > 30)
             value = "..." + value.substr(value.size() - 27);
@@ -357,7 +429,7 @@ struct Paint : Layout {
             value += "|";
         label(value, L + 18, Y + 27, 17, ivory, L"Consolas");
         r = rect(Connect, a);
-        box(r, 9, a.hover == Connect ? 0xffa9ffef : 0xff59e1d6);
+        matte(r, a.hover == Connect ? 0xffa9ffef : 0xff71e9dd, 0xff54c9c3, 0xff213c40);
         bool joining = a.page == Page::Connecting;
         label(joining ? "Joining..." : "Connect", r.X + 16, Y + 27, 15, dark, L"Segoe UI Semibold");
         if (!joining) {
@@ -366,21 +438,93 @@ struct Paint : Layout {
             line(r.X + 111, Y + 35, r.X + 118, Y + 28, dark, 1.9f);
         }
         r = rect(OpenSettings, a);
-        box(r, 8, a.hover == OpenSettings ? 0xd43c3542 : 0x90171622, 0x55ffffff);
+        keycap(r,a.hover == OpenSettings);
         label("Settings", r.X + r.Width * .5f, Y + 86, 15, ivory, L"Segoe UI Semibold", true);
         if (!a.message.empty())
             label(a.message, L + 1, Y + 131, 15, accent);
         label("Enter   Connect      /      F11   Fullscreen      /      Esc   Quit", L, H - 43, 13,
               muted);
     }
+    void worldPanel(const UiState& a) {
+        const auto& d = a.world;
+        constexpr DWORD teal = 0xff60e0d1, soft = 0xffb2bac9;
+        constexpr const wchar_t* bold = L"Segoe UI Semibold";
+        float x = W * .5f - 213, y = H * .5f - 208;
+        surface({x - 24, y - 20, 474, 451});
+        auto button = [&](int id, const std::string& text, bool active = false, DWORD fill = 0) {
+            auto r = rect(id, a);
+            bool hover = id == a.hover;
+            if (fill) matte(r, hover ? ivory : fill, fill, 0xff171819);
+            else keycap(r,hover,active);
+            label(text, r.X + r.Width/2, r.Y + r.Height/2, 13, fill ? dark : active ? teal : ivory, bold, true);
+        };
+        label("World", x, y + 15, 26, ivory, bold);
+        label("ADMIN", x + 93, y + 19, 11, teal, bold);
+        auto close = rect(WorldBack, a);
+        float cx = close.X + 15, cy = close.Y + 15;
+        DWORD ink = a.hover == WorldBack ? teal : soft;
+        line(cx-5, cy-5, cx+5, cy+5, ink);
+        line(cx-5, cy+5, cx+5, cy-5, ink);
+        line(x, y + 47, x + 426, y + 47, 0x24ffffff, 1);
+        if (d.confirm) {
+            label("Switch planets?", x, y + 98, 22, ivory, bold);
+            label("CURRENT SEED", x, y + 155, 11, soft, bold);
+            label(std::to_string(d.seed), x, y + 179, 18, ivory, L"Consolas");
+            label("NEW SEED", x + 218, y + 155, 11, soft, bold);
+            label(d.input, x + 218, y + 179, 18, teal, L"Consolas");
+            label("Everyone connected will move to the selected planet.", x, y + 233, 15);
+            label("The current planet stays saved. A seed you have visited", x, y + 265, 14, soft);
+            label("will restore its buildings and landmarks.", x, y + 287, 14, soft);
+            button(WorldCancel, "Back");
+            button(WorldConfirm, d.waiting ? "Switching..." : "Switch planet", false, accent);
+            return;
+        }
+        auto two = [](int n) { return std::string(n < 10 ? "0" : "") + std::to_string(n); };
+        label("TIME OF DAY", x, y + 73, 12, soft, bold);
+        label(two(d.minute/60) + ":" + two(d.minute%60), x + 99, y + 72, 20, ivory, L"Consolas");
+        button(Freeze, d.paused ? "Clock frozen" : "Clock running", d.paused);
+        auto r = rect(TimeBar, a);
+        float mid = r.Y + r.Height/2;
+        DWORD sky[] = {0xff565689,0xffcc8492,0xfff2b37c,0xff89cdda,0xff83dbef,
+                       0xff8abddc,0xffffbe75,0xffaa7191,0xff555685};
+        for (int i = 0; i < 8; ++i) {
+            float left = x + r.Width * i / 8;
+            LinearGradientBrush strip(PointF(left, mid), PointF(left + r.Width/8, mid),
+                                      Color(sky[i]), Color(sky[i+1]));
+            g.FillRectangle(&strip, left, mid-3, r.Width/8 + .3f, 6.f);
+        }
+        float thumb = x + r.Width * d.minute / 1439;
+        circle(thumb, mid, 9, dark);
+        circle(thumb, mid, 6.5f, ivory);
+        static const char* times[] = {"Dawn", "Noon", "Dusk", "Night"};
+        for (int i=0; i<4; ++i)
+            button(TimePreset+i, times[i], d.minute == presetMinutes[i]);
+        label("WEATHER", x, y + 182, 12, soft, bold);
+        static const char* weather[] = {"Auto","Clear","Rain","Storm","Fog","Dust"};
+        for (int i=0; i<6; ++i)
+            button(WeatherChoice+i, weather[i], d.weather == i);
+        label("Until server restart", x, y + 268, 14, soft);
+        button(ApplyWorld, d.waiting ? "Applying..." : "Apply environment", false, teal);
+        line(x, y + 303, x + 426, y + 303, 0x24ffffff, 1);
+        label("PLANET SEED", x, y + 327, 12, soft, bold);
+        auto field = rect(SeedInput, a);
+        box(field, 5, 0xff14151d, d.typing ? teal : 0x40ffffff);
+        if (d.typing && a.selectAll)
+            box({field.X + 8,field.Y + 6,10.f*d.input.size()+4,24}, 2, 0x80518ba0);
+        label(d.input + (d.typing && !a.selectAll ? "|" : ""), x+10, y+365, 17, ivory, L"Consolas");
+        button(RandomSeed, "Random");
+        button(SwitchSeed, "Regenerate...", false, d.valid() ? accent : 0);
+        label(d.status.empty() ? "Current seed   " + std::to_string(d.seed) : d.status,
+              x, y+406, 13, d.status.empty() ? soft : teal);
+    }
     void travel(const UiState& a) {
         float y = H * .5f - 252;
-        box({L - 30, y - 18, 405, 534}, 15, 0xe5181924, 0x48fff2df);
+        surface({L - 30, y - 18, 405, 534});
         label("Travel", L, y + 28, 36, ivory, L"Segoe UI Semibold");
         label("M    Close", L + 274, y + 30, 14, muted);
         for (int i = 0; i < 6; ++i) {
             float x = L + (i % 2) * 177.f, b = y + 85 + (i / 2) * 58.f;
-            box({x, b - 21, 164, 44}, 7, 0x14ffffff, 0x33ffffff);
+            keycap({x, b - 21, 164, 44}, false);
             label(std::to_string(i + 1), x + 15, b, 15, accent, L"Consolas");
             label(locations[i], x + 42, b, 17);
         }
@@ -463,7 +607,7 @@ struct Paint : Layout {
         g.TranslateTransform(x, y);
         g.ScaleTransform(scale, scale);
         if (id == 0) {
-            poly({{-10, -15}, {10, 3}, {2, 3}, {8, 13}, {2, 16}, {-4, 5}, {-10, 12}}, ivory);
+            poly({{-8,-13},{12,2},{3,3},{8,12},{4,14},{-1,5},{-7,11}}, 0xffffffff);
         } else if (id == flashlightItem) {
             g.RotateTransform(42);
             box({-5, -5, 10, 21}, 2, 0xff727d80, 0xffa5acab);
@@ -571,7 +715,7 @@ struct Paint : Layout {
         g.Restore(saved);
     }
     void bar(const UiState& a) {
-        if (!a.plugin)
+        if (!a.canBuild())
             return;
         box(rect(BarBody, a), 12, 0xf2191923, 0x99e6c397);
         constexpr const char* names[] = {"Select", "Move", "Rotate", "Paint"};
@@ -580,17 +724,17 @@ struct Paint : Layout {
             bool active = !a.tool && i == a.mode, over = a.hover == Control + i;
             box(r, 5, active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff, active ? accent : 0);
             float x = r.X + 20, y = r.Y + 17;
-            DWORD ink = active ? accent : ivory;
+            constexpr DWORD ink = 0xffffffff;
             if (over && !a.showPalette()) {
                 box({x - 35, r.Y - 34, 70, 26}, 6, 0xf51a1922, 0x72eec99d);
                 label(names[i], x, r.Y - 21, 13, ivory, L"Segoe UI Semibold", true);
             }
             auto miniature = g.Save();
             g.TranslateTransform(x, y);
-            g.ScaleTransform(.72f, .72f);
+            g.ScaleTransform(.64f, .64f);
             g.TranslateTransform(-x, -y);
             if (i == 0)
-                icon(x, y, 0, .95f);
+                icon(x, y, 0, 1.f);
             if (i == 1) {
                 auto saved = g.Save();
                 g.TranslateTransform(x, y);
@@ -603,15 +747,15 @@ struct Paint : Layout {
             }
             if (i == 2) {
                 Pen arc(Color(ink), 2.8f);
-                g.DrawArc(&arc, x - 9, y - 9, 18.f, 18.f, -48.f, 292.f);
-                poly({{x - 8, y - 14}, {x + 1, y - 10}, {x - 6, y - 4}}, ink);
+                g.DrawArc(&arc, x - 10, y - 10, 20.f, 20.f, -45.f, 305.f);
+                poly({{x - 8, y - 10}, {x, y - 15}, {x, y - 5}}, ink);
             }
             if (i == 3) {
                 box({x - 13, y - 13, 21, 10}, 3, ink);
-                line(x + 9, y - 8, x + 12, y - 8, ivory, 2);
-                line(x + 12, y - 8, x + 12, y, ivory, 2);
-                line(x + 12, y, x, y + 3, ivory, 2);
-                line(x, y + 5, x, y + 13, accent, 5);
+                line(x + 9, y - 8, x + 12, y - 8, ink, 2);
+                line(x + 12, y - 8, x + 12, y, ink, 2);
+                line(x + 12, y, x, y + 3, ink, 2);
+                line(x, y + 5, x, y + 13, ink, 5);
             }
             g.Restore(miniature);
         }
@@ -621,10 +765,12 @@ struct Paint : Layout {
             SolidBrush dim(Color(70, 18, 16, 24));
             g.FillRectangle(&dim, 0.f, 0.f, W, H);
         }
-        bool compact = r.Width < 250;
-        box(r, compact ? 7.f : 9.f, 0xf51b1b26, 0x67fff3df);
-        label(heading, r.X + (compact ? 14 : 26), r.Y + (compact ? 23 : 33), compact ? 17.f : 20.f, ivory,
-              L"Segoe UI Semibold");
+        surface(r);
+        bool inventory = closeButton == ClosePanel && a.buildMode();
+        float top = inventory ? 54.f : 58.f;
+        line(r.X+1,r.Y+top,r.GetRight()-1,r.Y+top,0xff141517,1);
+        line(r.X+1,r.Y+top+1,r.GetRight()-1,r.Y+top+1,0x18ffffff,1);
+        label(heading, r.X + (inventory ? 18 : 24), r.Y + top/2, 19, ivory, L"Segoe UI Semibold");
         auto close = rect(closeButton, a);
         float cx = close.X + 17, cy = close.Y + 17;
         if (a.hover == closeButton)
@@ -678,14 +824,7 @@ struct Paint : Layout {
             auto r = rect(Garment + i, a);
             bool worn = (a.outfit & (1 << i)) != 0 && (!a.dragging() || a.origin != Garment + i);
             bool target = a.dragging() && accepts(Garment + i, a.drag);
-            box(r, 8,
-                a.hover == Garment + i ? 0xff49424a
-                : worn                 ? 0xff36353f
-                                       : 0xff252431,
-                target ? accent
-                : worn ? 0x67eec99d
-                       : 0x2effffff,
-                target ? 2.f : 1.f);
+            keycap(r,a.hover == Garment+i,target);
             if (worn)
                 circle(r.GetRight() - 10, r.Y + 10, 2.6f, accent);
             float cx = r.X + r.Width / 2, cy = r.Y + 22;
@@ -697,8 +836,7 @@ struct Paint : Layout {
             auto r = rect(id, a);
             bool over = a.dragging() ? accepts(id, a.drag) : a.hover == id;
             float x = r.X + 52.5f, y = r.Y + 26;
-            box(r, 8, over ? 0xff4b454e : 0xff302f3c, over || (i == 2 && a.flash) ? accent : 0x4dfff1d8,
-                over ? 1.5f : 1.f);
+            keycap(r,over,over || (i == 2 && a.flash));
             bool visible = !a.dragging() || a.origin != id;
             if (i == 2)
                 label(keyName(a.physical('F')), r.X + 6, r.Y + 10, 11, accent, L"Segoe UI Semibold");
@@ -721,80 +859,84 @@ struct Paint : Layout {
         }
     }
     void inventory(const UiState& a) {
-        auto bounds = rect(PanelBody, a);
-        float x = bounds.X, y = bounds.Y;
+        const auto bounds = rect(PanelBody, a);
+        const float x = bounds.X, y = bounds.Y;
+        constexpr const char* categories[] = {"Building", "Equipment", "Clothing"};
+        constexpr DWORD cyan = 0xff92ddea, grey = 0xffc3c8cc;
+        constexpr const wchar_t* bold = L"Segoe UI Semibold";
         panel(bounds, a, "Inventory");
+        label("/", x+129, y+28, 15, 0xff83888c);
+        label(categories[a.category], x+148, y+28, 15, grey, bold);
         if (a.looking) {
-            box({x + 135, y + 13, 33, 21}, 5, 0x18ffffff, 0x66fff3df);
-            label("Alt", x + 151, y + 23, 12, muted, L"Segoe UI Semibold", true);
+            keycap({x+338,y+17,34,22},false);
+            label("Alt", x+355, y+28, 12, ivory, bold, true);
             circle(W * .5f, H * .5f, 3.4f, 0xb91a1723);
             circle(W * .5f, H * .5f, 2.f, ivory);
         }
+        line(x+57,y+55,x+57,y+329,0xff151618,1);
+        line(x+58,y+55,x+58,y+329,0x12ffffff,1);
         for (int id : {BuildingTab, EquipmentTab, ClothingTab}) {
-            auto r = rect(id, a);
-            bool active = id - BuildingTab == a.category, over = a.hover == id;
-            box(r, 6,
-                active ? 0xff504238
-                : over ? 0xff46404c
-                       : 0xff302e3a,
-                active ? accent
-                : over ? ivory
-                       : 0x28ffffff,
-                1.2f);
-            icon(r.X + 31, r.Y + 15,
-                 id == BuildingTab    ? 1
-                 : id == EquipmentTab ? flashlightItem
-                                      : firstClothing + 1,
-                 .66f);
+            auto r = rect(id,a);
+            bool active = id == BuildingTab+a.category, over = a.hover == id;
+            if (active || over) keycap(r,over,active);
+            categoryIcon(id, r.X+20, r.Y+21, active || over ? 0xffffffff : 0xffb4b7b9);
         }
-        for (int i = 1; i <= lastItem; ++i) {
-            auto r = rect(Item + i, a);
-            if (!r.Width)
-                continue;
-            bool selected = a.tool && a.material == i - 1, over = a.hover == Item + i;
-            box(r, 6,
-                selected ? 0xff514238
-                : over   ? 0xff48424e
-                         : 0xff302f3b,
-                selected ? accent
-                : over   ? ivory
-                         : 0x26ffffff);
-            icon(r.X + 22, r.Y + 18, i, .78f);
+        int count = a.items();
+        std::string detail;
+        for (int i=1; i<=lastItem; ++i) {
+            auto r = rect(Item+i,a);
+            if (!r.Width) continue;
+            bool selected = a.tool && a.material == i-1, over = a.hover == Item+i;
+            matte(r, selected ? 0xff243941 : over ? 0xff393c40 : 0xff1b1c1e,
+                     selected ? 0xff37505a : over ? 0xff46494d : 0xff282a2c,
+                     selected ? cyan : over ? 0xff8d9599 : 0xff111214, true);
+            float cx = r.X+r.Width/2;
+            icon(cx, r.Y+31, i, 1.12f);
             std::string name = i == 1                ? a.labels[0]
                                : i == flashlightItem ? "Flashlight"
-                               : i >= firstClothing  ? garments[i - firstClothing]
-                                                     : materialName(i - 1);
-            label(name, r.X + 45, r.Y + 18, name.size() > 16 ? 10.f : 13.f, selected ? accent : ivory,
-                  L"Segoe UI Semibold");
-            if (selected && name.size() <= 11 && (display(i - 1) || diffuser(i - 1)))
-                label(keyName(a.physical('R')) + "   Glow", r.GetRight() - 54, r.Y + 18, 11, accent,
-                      L"Segoe UI Semibold");
-            else if (selected)
-                circle(r.GetRight() - 13, r.Y + 18, 2.8f, accent);
-            if (i >= flashlightItem && holds(a, i)) {
-                float cx = r.GetRight() - 14, cy = r.Y + 18;
-                line(cx - 4, cy, cx - 1, cy + 3, accent, 1.7f);
-                line(cx - 1, cy + 3, cx + 4, cy - 3, accent, 1.7f);
+                               : i >= firstClothing  ? garments[i-firstClothing]
+                                                     : materialName(i-1);
+            bool equipped = i >= flashlightItem && holds(a,i);
+            if (over || (selected && detail.empty())) {
+                detail = name;
+                if (equipped) detail += "    /    Equipped";
+                if (selected && (display(i-1) || diffuser(i-1)))
+                    detail += "    /    " + keyName(a.physical('R')) + "   Glow";
+            }
+            // The footer carries the full name for downloaded assets.
+            Font font(bold, 12.f, FontStyleRegular, UnitPixel);
+            SolidBrush text(Color(selected ? cyan : 0xffeff1f2));
+            StringFormat format(StringFormat::GenericTypographic());
+            format.SetAlignment(StringAlignmentCenter);
+            format.SetFormatFlags(StringFormatFlagsNoWrap);
+            format.SetTrimming(StringTrimmingEllipsisCharacter);
+            std::wstring wide(name.begin(),name.end());
+            g.DrawString(wide.c_str(),int(wide.size()),&font,RectF(r.X+3,r.Y+55,r.Width-6,22),&format,&text);
+            if (equipped) {
+                float px = r.GetRight()-11, py = r.Y+11;
+                line(px-4,py,px-1,py+3,cyan,1.7f);
+                line(px-1,py+3,px+4,py-3,cyan,1.7f);
             }
         }
         if (a.overflow() > 0) {
-            auto r = rect(ScrollTrack, a);
-            float size = r.Height * 5 / a.rows();
-            box({r.X + 6, r.Y, 4, r.Height}, 2, 0x22ffffff);
-            box({r.X + 6, r.Y + (r.Height - size) * a.scroll / a.overflow(), 4, size}, 2,
-                a.hover == ScrollTrack ? accent : 0xaae0d6c5);
+            auto r = rect(ScrollTrack,a);
+            float size = r.Height * UiState::visibleRows / a.rows();
+            box({r.X+5, r.Y, 4, r.Height}, 2, 0xff141517);
+            box({r.X+5, r.Y+(r.Height-size)*a.scroll/a.overflow(), 4, size}, 2,
+                a.hover == ScrollTrack ? cyan : 0xff9da1a5);
         }
+        line(x+1,y+330,bounds.GetRight()-1,y+330,0xff101112,1);
+        line(x+1,y+331,bounds.GetRight()-1,y+331,0x17ffffff,1);
+        if (!count) label("No tools",x+74,y+97,14,grey);
+        if (detail.size()>36) detail=detail.substr(0,33)+"...";
+        label(detail, x+17,y+349,13,cyan,bold);
+        label(std::to_string(count)+(count==1 ? " item" : " items"),x+374,y+349,13,grey,bold,true);
         if (a.hover >= BuildingTab && a.hover <= ClothingTab && !a.dragging()) {
-            auto tab = rect(a.hover, a);
-            float cx = tab.X + tab.Width / 2, cy = tab.GetBottom() + 19;
-            box({cx - 45, cy - 14, 90, 28}, 6, 0xff171620, 0x93eec99d);
-            label(a.hover == BuildingTab    ? "Building"
-                  : a.hover == EquipmentTab ? "Equipment"
-                                            : "Clothing",
-                  cx, cy, 13, ivory, L"Segoe UI Semibold", true);
+            auto tab = rect(a.hover,a);
+            float cx = tab.GetRight()+56, cy = tab.Y+21;
+            matte({cx-48,cy-15,96,30},0xff262729,0xff141517,0xff525659);
+            label(categories[a.hover-BuildingTab],cx,cy,13,ivory,bold,true);
         }
-        if (!a.plugin && a.category == 0)
-            label("No tools", x + 16, y + 120, 15, muted);
         bar(a);
         if (a.showPalette()) {
             box(rect(PaletteBody, a), 9, 0xf7191923, 0x80e6c397);
@@ -923,6 +1065,13 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Drawing map...", W * .5f, H * .5f, 17, ivory, L"Segoe UI Semibold", true);
+        if (a.targetMap && a.canTeleport) {
+            auto b = rect(Teleport, a);
+            circle(a.mapDownX / s, a.mapDownY / s, 6, dark);
+            circle(a.mapDownX / s, a.mapDownY / s, 4, 0xff60e0d1);
+            box(b, 6, a.hover == Teleport ? ivory : 0xff60e0d1, 0x9c151621);
+            label("Teleport", b.X + 55, b.Y + 17, 14, dark, L"Segoe UI Semibold", true);
+        }
         float x = r.X + 17, y = r.GetBottom() + 30;
         for (auto row : {std::pair<DWORD, const char*>{0xff478a9c, "Ocean"},
                          {0xffe2bb85, "Desert"},
@@ -935,7 +1084,7 @@ struct Paint : Layout {
         }
         for (int id : {Recenter, ZoomOut, ZoomIn}) {
             auto b = rect(id, a);
-            box(b, 7, a.hover == id ? 0x44ffffff : 0x1effffff);
+            keycap(b,a.hover == id);
             label(id == Recenter ? "My location"
                   : id == ZoomIn ? "+"
                                  : "-",
@@ -943,7 +1092,45 @@ struct Paint : Layout {
                   true);
         }
     }
+    void chat(const UiState& a) {
+        if (!a.chatting && (!a.chatVisible || a.chat.empty())) return;
+        constexpr float width = 440;
+        float base = H-23;
+        Font body(L"Segoe UI", 15.f, FontStyleRegular, UnitPixel);
+        auto row = [&](const std::wstring& text, bool input, DWORD tint) {
+            StringFormat fmt(StringFormat::GenericDefault());
+            RectF bounds, area(0,0,width-30,300);
+            g.MeasureString(text.c_str(),int(text.size()),&body,area,&fmt,&bounds);
+            float height = std::ceil(bounds.Height)+14;
+            if (base-height < H-(a.chatting ? 382 : 188)) return false;
+            base -= height;
+            RectF r(22,base,width,height);
+            if (input) matte(r,0xff16191b,0xff25292c,0xff87dce8,true);
+            else box(r,4,0xd21a1c1f);
+            SolidBrush ink{Color(tint)};
+            area.X = r.X+14;
+            area.Y = base+7;
+            g.DrawString(text.c_str(),int(text.size()),&body,area,&fmt,&ink);
+            base -= 3;
+            return true;
+        };
+        if (a.chatting) {
+            row(L">   "+a.chatInput+L"|",true,ivory);
+            base -= 4;
+        }
+        int count = 0;
+        for (auto i=a.chat.rbegin(); i!=a.chat.rend() && count < (a.chatting ? 7 : 3); ++i,++count) {
+            if (!row(i->sender.empty() ? i->body : i->sender + L"    \u00b7    " + i->body,
+                     false, i->sender.empty() ? 0xff9ee3ef : ivory)) break;
+        }
+        if (a.chatting) {
+            box({22,base-32,width,31},4,0xf2282b2e);
+            label("World chat",37,base-17,14,0xff9ee3ef,L"Segoe UI Semibold");
+            label("Enter   Send       Esc   Close       /help",236,base-17,12,muted);
+        }
+    }
     void play(const UiState& a) {
+        chat(a);
         float x = W * .5f, y = H * .5f;
         circle(x, y, 3.05f, 0x7b231920);
         circle(x, y, 1.95f, ivory);
@@ -954,7 +1141,7 @@ struct Paint : Layout {
             label(hint, x, H - 154, 14, ivory, L"Segoe UI Semibold", true);
         }
         if (a.help) {
-            box({25, 25, 337, 468}, 12, 0xe51b1823, 0x50ffffff);
+            surface({25, 25, 337, 496});
             label("Controls", 45, 51, 17, ivory, L"Segoe UI Semibold");
             int row = 0;
             auto hint = [&](std::string key, std::string text) {
@@ -967,6 +1154,7 @@ struct Paint : Layout {
             hint("1 - 4", "Build controls");
             hint("Alt", "Hold for build pointer");
             hint("Right click", "Remove while building");
+            hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");
         }
         if (!a.message.empty()) {
@@ -989,7 +1177,7 @@ void scrollList(UiState& a, int w, int h, int y) {
     Layout m(w, h);
     auto r = m.rect(ScrollTrack, a);
     if (r.Height > 0)
-        a.scroll = std::clamp(int((y / m.s - r.Y) * a.rows() / r.Height) - 2, 0, a.overflow());
+        a.scroll = std::clamp(int((y / m.s - r.Y) * a.rows() / r.Height) - UiState::visibleRows / 2, 0, a.overflow());
 }
 void panMap(UiState& a, int w, int h, int dx, int dy) {
     Layout m(w, h);
@@ -998,6 +1186,21 @@ void panMap(UiState& a, int w, int h, int dx, int dy) {
     a.mapX -= floor(a.mapX);
     double margin = .5 / a.mapZoom;
     a.mapY = std::clamp(a.mapY - dy / (m.s * r.Height * a.mapZoom), margin, 1. - margin);
+}
+void chooseMapSpot(UiState& a, int w, int h) {
+    Layout m(w, h);
+    auto r = m.rect(MapView, a);
+    double x = a.mapDownX / m.s, y = a.mapDownY / m.s;
+    a.targetX = a.mapX + ((x - r.X) / r.Width - .5) / a.mapZoom;
+    a.targetX -= floor(a.targetX);
+    a.targetY = std::clamp(a.mapY + ((y - r.Y) / r.Height - .5) / a.mapZoom, 0., 1.);
+    a.targetMap = true;
+}
+void changeTime(UiState& a, int w, int h, int x) {
+    Layout m(w,h);
+    auto r = m.rect(TimeBar,a);
+    a.world.minute = std::clamp(int(round((x / m.s - r.X) * 1439 / r.Width)),0,1439);
+    a.world.changed = true;
 }
 void Ui::prepareMap(const Planet& p) {
     if ((pendingMap.valid() || !atlas.pixels.empty()) && mapPlanet.seed == p.seed &&
@@ -1012,6 +1215,11 @@ void Ui::prepareMap(const Planet& p) {
 int hitButton(int w, int h, int x, int y, const UiState& a) {
     Layout m(w, h);
     auto hit = [&](int id) { return m.rect(id, a).Contains(x / m.s, y / m.s); };
+    if (a.page == Page::World) {
+        for (int id = WorldBack; id < WeatherChoice + 6; ++id)
+            if (hit(id)) return id;
+        return None;
+    }
     if (a.page == Page::Settings) {
         if (hit(KeyPanel))
             return KeyPanel;
@@ -1046,7 +1254,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
             return ScrollTrack;
         if (hit(PanelBody))
             return PanelBody;
-        if (!a.plugin)
+        if (!a.canBuild())
             return None;
         for (int i = 0; i < 4; ++i)
             if (hit(Control + i))
@@ -1067,6 +1275,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         }
     }
     if (a.page == Page::Map) {
+        if (a.targetMap && a.canTeleport && hit(Teleport)) return Teleport;
         for (int i = ClosePanel; i <= ZoomOut; ++i)
             if (hit(i))
                 return i;
@@ -1105,7 +1314,7 @@ Ui::~Ui() {
 void Ui::draw(int w, int h, const UiState& a) {
     glBindTexture(GL_TEXTURE_2D, texture);
     std::ostringstream key;
-    key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.plugin
+    key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.equipment << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.selected << '|' << a.landmark;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld << '|' << a.overlap;
@@ -1129,7 +1338,15 @@ void Ui::draw(int w, int h, const UiState& a) {
         key << '|' << v;
     if (a.dragging())
         key << '|' << a.drag << '|' << a.origin << '|' << a.mx << '|' << a.my;
+    key << '|' << a.chatRevision << '|' << a.chatting << a.chatVisible;
+    key << '|' << a.canFly << a.canTeleport << a.hasBlocks;
+    if (a.page == Page::World) {
+        auto& d = a.world;
+        key << '|' << d.input << '|' << d.status << '|' << d.minute << '|' << d.weather
+            << d.paused << d.typing << d.confirm << d.waiting;
+    }
     if (a.page == Page::Map) {
+        key << '|' << a.targetMap << '|' << a.mapDownX << '|' << a.mapDownY;
         if (pendingMap.valid() &&
             pendingMap.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
             atlas = pendingMap.get();
@@ -1166,6 +1383,8 @@ void Ui::draw(int w, int h, const UiState& a) {
             paint.dragged(a);
         } else if (a.page == Page::Map)
             paint.map(a, atlas, detail);
+        else if (a.page == Page::World)
+            paint.worldPanel(a);
         else if (a.page == Page::Settings)
             paint.settings(a);
         else if (a.page == Page::Play)

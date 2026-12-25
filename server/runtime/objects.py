@@ -14,8 +14,16 @@ reserved = {"skybox.crt": 6, "skybox.table": 7}
 limit = 64
 mib = 1024 * 1024
 active = {}
+blocks = None
 slots = None
 stamp = None
+messages = []
+
+
+def drain():
+    text = "\n".join(messages)
+    messages.clear()
+    return text
 
 
 def check(ok, reason):
@@ -45,7 +53,7 @@ def behavior(source):
             check(field in ("input", "underwater", "glow", "can_place"), "unknown event field")
             node = node.body[0]
         check(isinstance(node, ast.Return) and isinstance(node.value, ast.Constant)
-              and node.value.value in ("default", "deny", "toggle_glow"), "unknown decision")
+              and node.value.value in ("default", "deny", "toggle_glow", "place", "finish", "remove", "move"), "unknown decision")
         rules.append((field, value, node.value.value))
     check(rules[-1][0] is None, "missing final return")
     return rules
@@ -121,7 +129,7 @@ def read(path):
         check(1 <= len(names) <= 12 and len(set(names)) == len(names)
               and sum(e.file_size for e in z.infolist()) <= 12*mib, "bad file count or expanded size")
         for info in z.infolist():
-            check(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}\.(json|py|obj|owm|gif|jpg)", info.filename)
+            check(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}\.(json|py|obj|owm|gif|jpg|yaml|xml)", info.filename)
                   and info.compress_type in (0, 8) and info.flag_bits & 1 == 0, "unsupported archive member")
 
         def take(name, maximum, extensions):
@@ -133,6 +141,10 @@ def read(path):
         check(m["format"] == 1 and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,47}", m["id"])
               and re.fullmatch(r"[A-Za-z0-9][ A-Za-z0-9_-]{0,19}", m["name"]), "bad format, id or name")
         key = m["id"]
+        if m["kind"] == "blocks":
+            import host
+            return host.blocks_pack(m, take)
+        check(key != "skybox.blocks", "reserved object ID")
         kind = {"prop": 0, "tv": 1, "table": 2}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
         color = m.get("color", "67B3AD")
@@ -158,7 +170,7 @@ def read(path):
 
 def scan():
     """One stable material number per ID, across restarts, removals and renames."""
-    global active, slots, stamp
+    global active, slots, stamp, blocks
     folder = base / "assets"
     folder.mkdir(exist_ok=True)
     db = base / "world" / "data" / "asset-ids.json"
@@ -175,11 +187,17 @@ def scan():
     if stamp == current:
         return ""
     updated, mapping = {}, slots.copy()
+    building = None
     used = {row[0] for row in mapping.values()}
     total = screens = 0
     for path in files:
         try:
             obj = read(path)
+            if obj.key == "skybox.blocks":
+                check(building is None, "duplicate blocks pack")
+                if obj.config["enabled"]:
+                    building = obj
+                continue
             row = mapping.get(obj.key)
             slot = row[0] if row else reserved.get(obj.key, next((s for s in range(8,limit) if s not in used), -1))
             check(slot >= 6 and slot not in updated, "duplicate id or catalog full")
@@ -191,19 +209,19 @@ def scan():
             total += len(obj.data)
             screens += int(obj.kind == 1)
         except Exception as error:
-            print(f"Skipping {path.name}: {error}", flush=True)
+            messages.append(f"Skipping {path.name}: {error}")
     if mapping != slots:
         tmp = db.with_suffix(".tmp")
         tmp.write_text(json.dumps(mapping, sort_keys=True), encoding="utf8")
         tmp.replace(db)
-    slots, active, stamp = mapping, updated, current
-    result = []
+    slots, active, stamp, blocks = mapping, updated, current, building
+    result = ["UPDATE"]
     for slot, kind, bounds in slots.values():
         obj = active.get(slot)
         prefix = " ".join(map(str, [slot, kind, *bounds]))
         result.append(f"{prefix} {obj.color} {len(obj.data)} {obj.digest} {obj.name}" if obj
                       else f"{prefix} 0 0 - Missing asset")
-    print(f"Skybox assets: {len(active)} loaded", flush=True)
+    messages.append(f"Skybox assets: {len(active) + int(blocks is not None)} loaded")
     return "\n".join(result)
 
 
@@ -211,21 +229,21 @@ def poll():
     try:
         return scan()
     except Exception as error:
-        print(f"Asset scan failed: {error}", flush=True)
+        messages.append(f"Asset scan failed: {error}")
         return ""
 
 
 def allows(event, action):
     slot = event["material"]
-    if slot < 6:
-        return True
-    if slot not in active:
+    if slot >= 6 and slot not in active:
         return action in ("remove", "move")
-    obj = active[slot]
+    obj = blocks if slot < 6 else active[slot]
     decision = next((answer for key, value, answer in obj.rules if key is None or event[key] == value),
                     "default")
+    if slot < 6:
+        return decision in ("default", action)
     if decision == "deny":
         return False
     if decision == "toggle_glow":
         return action == "finish" and obj.kind in (1, 2)
-    return action != "finish" or obj.kind in (1, 2)
+    return decision in ("default", action) and (action != "finish" or obj.kind in (1, 2))

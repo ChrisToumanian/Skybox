@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "skybox.blocks",
+  "name": "Blocks",
+  "kind": "blocks",
+  "config": "blocks.yaml",
+  "model": "model.obj",
+  "ui": "ui.xml",
+  "starter": "pier.json",
+  "script": "script.py"
+}

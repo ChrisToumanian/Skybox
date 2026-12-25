@@ -4,7 +4,7 @@
 #include "map.hpp"
 namespace skybox {
 
-enum class Page { Welcome, Connecting, Play, Paused, Travel, Settings, Inventory, Map, Edit, Player };
+enum class Page { Welcome, Connecting, Play, Paused, Travel, Settings, Inventory, Map, Edit, Player, World };
 using KeySet = std::array<int, 16>;
 inline constexpr KeySet defaultKeys = {'B', 'E', VK_TAB, 'F', VK_SPACE, 'R',        'M', 'V',
                                        'W', 'S', 'A',    'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
@@ -31,7 +31,29 @@ inline std::string keyName(int code) {
     }
 }
 
+inline constexpr int presetMinutes[] = {390, 720, 1110, 1320};
+struct WorldControls {
+    uint32_t seed = 0;
+    int minute = 0, weather = 0;
+    bool paused = false, changed = false, sliding = false, typing = false, confirm = false, waiting = false;
+    std::string input, status;
+    bool valid() const {
+        return !input.empty() && input.size() <= 10 && input.find_first_not_of("0123456789") == std::string::npos &&
+               std::stoull(input) <= UINT32_MAX && std::stoull(input) != seed;
+    }
+};
 struct UiState {
+    struct ChatLine {
+        std::wstring sender, body;
+    };
+    std::vector<ChatLine> chat;
+    std::wstring chatInput;
+    bool chatting = false, chatVisible = false;
+    unsigned chatRevision = 0;
+    WorldControls world;
+    bool canFly = false, canTeleport = false, targetMap = false, mapDragged = false;
+    int mapDownX = 0, mapDownY = 0;
+    double targetX = 0, targetY = 0;
     KeySet bindings = defaultKeys, draftKeys = defaultKeys;
     bool keyPage = false, admin = false, flying = false;
     int picking = -1;
@@ -51,7 +73,7 @@ struct UiState {
     Page page = Page::Welcome;
     bool buildMode() const { return page == Page::Inventory || page == Page::Edit; }
     std::string address = "127.0.0.1:25565", message;
-    bool editing = false, selectAll = false, plugin = true, tool = false, help = false;
+    bool editing = false, selectAll = false, hasBlocks = true, tool = false, help = false;
     std::array<std::string, 4> labels{"Concrete", "Place", "Remove", "Change finish"};
     int hover = 0, material = 0, selected = 0;
     bool naming = false;
@@ -70,7 +92,10 @@ struct UiState {
         return canWood && (page == Page::Edit ? edit.source.finish / 2 == 2 : material == 2);
     }
     int colors() const { return woodPalette() ? int(woodCount) : int(basicPaints); }
+    bool canBuild() const { return hasBlocks || (canFurnish && std::any_of(
+        assets.begin()+tv, assets.end(), [](const auto& asset) {return asset.ready;})); }
     bool available(int index) const {
+        if (index < tv && !hasBlocks) return false;
         if (index == 4)
             return hasModel;
         return index < tv || (canFurnish && assets[index].ready);
@@ -88,12 +113,14 @@ struct UiState {
         }
         return index < 0 ? row : -1;
     }
-    int rows() const {
-        return category == 0   ? (plugin ? buildRow(-1) : 0)
+    static constexpr int columns = 4, visibleRows = 3;
+    int items() const {
+        return category == 0   ? buildRow(-1)
                : category == 1 ? 1
                                : 6;
     }
-    int overflow() const { return std::max(0, rows() - 5); }
+    int rows() const { return (items() + columns - 1) / columns; }
+    int overflow() const { return std::max(0, rows() - visibleRows); }
     int category = 0, outfit = 63;
     bool flash = false, hasFlashlight = true, canWear = false;
     bool equipment = false;
@@ -112,6 +139,7 @@ enum Button {
     Connect,
     OpenSettings,
     Resume,
+    OpenWorld,
     Disconnect,
     Quit,
     ToggleTags,
@@ -141,7 +169,10 @@ enum Button {
     BarBody,
     PaletteBody,
     PlayerBody,
-    Item = 130
+    Item = 130,
+    Teleport = 210,
+    WorldBack, Freeze, TimeBar, ApplyWorld, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
+    TimePreset = 220, WeatherChoice = 224
 };
 // Item indices map to stable material IDs plus one. Player slots use the
 // same indices for drag and drop, independently of their screen positions.
@@ -171,6 +202,8 @@ inline bool accepts(int id, int item) {
         return id == Accessory;
     return isHand(id) && item > 0;
 }
+void chooseMapSpot(UiState&, int w, int h);
+void changeTime(UiState&, int w, int h, int x);
 void scrollList(UiState&, int w, int h, int y);
 void panMap(UiState&, int w, int h, int dx, int dy);
 int hitButton(int w, int h, int x, int y, const UiState&);
