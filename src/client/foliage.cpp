@@ -155,7 +155,7 @@ struct Painter {
     }
 };
 } // namespace
-std::vector<uint8_t> foliageAtlas() {
+static std::vector<uint8_t> makeAtlas() {
     Painter p;
     p.tile = Spruce - 10;
     p.evergreen(false);
@@ -174,5 +174,9 @@ std::vector<uint8_t> foliageAtlas() {
     p.tile = Sedge - 10;
     p.clump(true, false);
     return std::move(p.map);
+}
+const std::vector<uint8_t>& foliageAtlas() {
+    static const auto atlas = makeAtlas();
+    return atlas;
 }
 } // namespace skybox::plants

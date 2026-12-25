@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.yucca",
+  "name": "Yucca",
+  "kind": "foliage",
+  "species": "yucca",
+  "radius": 0.26,
+  "height": 0.74,
+  "icon": "icon.png"
+}

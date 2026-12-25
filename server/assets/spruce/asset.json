@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.spruce",
+  "name": "Spruce",
+  "kind": "foliage",
+  "species": "spruce",
+  "radius": 0.18,
+  "height": 7.5,
+  "icon": "icon.png"
+}

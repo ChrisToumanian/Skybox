@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.fan-palm",
+  "name": "Fan Palm",
+  "kind": "foliage",
+  "species": "fan-palm",
+  "radius": 0.19,
+  "height": 5.4,
+  "icon": "icon.png"
+}

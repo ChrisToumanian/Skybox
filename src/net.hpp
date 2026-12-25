@@ -10,7 +10,7 @@
 
 namespace skybox {
 namespace fs = std::filesystem;
-constexpr int protocol = 10;
+constexpr int protocol = 11;
 inline bool validWorldName(const std::string& name) {
     if (name.empty() || name.size()>32 || name.front()==' ' || name.back()==' ' ||
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-")!=std::string::npos)
@@ -60,7 +60,7 @@ struct Channel {
     void adopt(SOCKET s);
     void connectTo(const std::string& host, int port);
     void listenOn(std::string address, int port);
-    bool pump();
+    bool pump(size_t maxOutput = 4 * 1024 * 1024);
     bool line(std::string& dest);
     template <class... T> void sendLine(const T&... args) {
         std::ostringstream s;

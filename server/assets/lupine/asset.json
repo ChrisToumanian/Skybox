@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.lupine",
+  "name": "Lupine",
+  "kind": "foliage",
+  "species": "lupine",
+  "radius": 0.17,
+  "height": 0.66,
+  "icon": "icon.png"
+}

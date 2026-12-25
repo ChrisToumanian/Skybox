@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.wood-fern",
+  "name": "Wood Fern",
+  "kind": "foliage",
+  "species": "wood-fern",
+  "radius": 0.26,
+  "height": 0.44,
+  "icon": "icon.png"
+}

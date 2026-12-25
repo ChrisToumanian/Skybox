@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.seagrass",
+  "name": "Seagrass",
+  "kind": "foliage",
+  "species": "seagrass",
+  "radius": 0.19,
+  "height": 0.62,
+  "icon": "icon.png"
+}

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.red-trillium",
+  "name": "Red Trillium",
+  "kind": "foliage",
+  "species": "red-trillium",
+  "radius": 0.16,
+  "height": 0.36,
+  "icon": "icon.png"
+}

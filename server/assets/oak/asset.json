@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.oak",
+  "name": "Oak",
+  "kind": "foliage",
+  "species": "oak",
+  "radius": 0.26,
+  "height": 5.8,
+  "icon": "icon.png"
+}

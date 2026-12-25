@@ -156,7 +156,7 @@ struct Layout {
             if (id == PanelBody)
                 return {x, y, 526, 409};
             if (id >= InventoryTab && id <= ClothingTab)
-                return {x + 10, y + 74 + 48 * (id - InventoryTab), 40, 42};
+                return {x + 10, y + 68 + 43 * (id - InventoryTab), 40, 40};
             if (id == ScrollTrack && a.overflow() > 0)
                 return {x + 510, y + 74, 14, 282};
             if (isItem(id)) {
@@ -360,6 +360,12 @@ struct Paint : Layout {
             box({-7,8,14,3},1,ink);
             line(6,0,6,4,ink,1.25f);
             circle(6,5,1.5f,ink);
+        } else if (id == FoliageTab) {
+            // A pair of leaves on a common stem.
+            poly({{0,1},{0,-4},{3,-9},{11,-12},{10,-5},{7,-1},{3,1}}, ink);
+            poly({{-2,6},{-7,5},{-11,0},{-12,-5},{-5,-3},{-2,0}}, ink);
+            line(-1,11,1,-2,ink,2.f);
+            line(0,6,-4,2,ink,2.f);
         } else if (id == FunctionalTab) {
             box({-11,-9,22,6},1.5f,ink);
             box({-12,1,24,4},1,ink);
@@ -460,7 +466,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.4.0", W - L - 36, H - 43, 13, ivory,
+        label("0.5.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -879,7 +885,7 @@ struct Paint : Layout {
     void inventory(const UiState& a) {
         const auto bounds = rect(PanelBody, a);
         const float x = bounds.X, y = bounds.Y;
-        constexpr const char* categories[] = {"Inventory", "Building", "Decorations", "Functional",
+        constexpr const char* categories[] = {"Inventory", "Building", "Decorations", "Foliage", "Functional",
                                               "Equipment", "Clothing"};
         static_assert(std::size(categories) == ClothingTab - InventoryTab + 1);
         constexpr DWORD cyan = 0xff92ddea, grey = 0xffc3c8cc;
@@ -911,17 +917,17 @@ struct Paint : Layout {
                      selected ? 0xff37505a : over ? 0xff46494d : 0xff282a2c,
                      selected ? cyan : over ? 0xff8d9599 : 0xff111214, true);
             float cx = r.X+r.Width/2;
-            icon(cx, r.Y+r.Width/2, i, .78f);
+            icon(cx, r.Y+r.Width/2, i, a.category==FoliageTab ? 1.31f : .78f);
             std::string name = itemName(a,i);
             bool equipped = i >= flashlightItem && holds(a,i);
             if (over || (selected && detail.empty())) {
                 detail = name;
                 if (equipped) detail += "    /    Equipped";
                 if (selected && (display(i-1) || diffuser(i-1)))
-                    detail += "    /    " + keyName(a.physical('R')) + "   Glow";
+                    detail += "    /    " + keyName(a.physical('R')) + (display(i-1) ? "   Power" : "   Glow");
             }
             // Wrap two-word labels below the square. The footer shows the full name.
-            Font font(bold, 11.5f, FontStyleRegular, UnitPixel);
+            Font font(bold, a.category==FoliageTab && name.size()>=10 ? 10.f : 11.5f, FontStyleRegular, UnitPixel);
             SolidBrush text(Color(selected ? cyan : 0xffeff1f2));
             StringFormat format(StringFormat::GenericTypographic());
             format.SetAlignment(StringAlignmentCenter);
@@ -1088,7 +1094,7 @@ struct Paint : Layout {
         }
         if (e.preview.furniture())
             title +=
-                "    " + keyName(a.physical('R')) + (e.preview.finish % 2 ? "  Glow off" : "  Glow on");
+                "    " + keyName(a.physical('R')) + (display(e.preview.finish / 2) ? "  TV" : "  Glow") + (e.preview.finish % 2 ? " off" : " on");
         label(e.valid ? title : "Position blocked", cx - 109, 42, 15, e.valid ? ivory : gold,
               L"Segoe UI Semibold", true);
         label("Turn  " + std::to_string(int(round(e.rotation * 57.29578))) + " deg",

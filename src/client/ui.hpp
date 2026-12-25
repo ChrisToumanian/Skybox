@@ -63,6 +63,7 @@ enum Button {
     InventoryTab,
     BuildingTab,
     DecorationsTab,
+    FoliageTab,
     FunctionalTab,
     EquipmentTab,
     ClothingTab,
@@ -83,7 +84,7 @@ enum Button {
     BarBody,
     PaletteBody,
     PlayerBody,
-    Item = 130,
+    Item = 260,
     Teleport = 210,
     WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
     TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
@@ -171,10 +172,22 @@ struct UiState {
         return index < tv || (canFurnish && assets[index].ready);
     }
     static Button materialTab(int slot) {
+        if (foliage(slot)) return FoliageTab;
         if (bench(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }
     int buildRow(int index) const {
+        if (category == FoliageTab) {
+            // Stable alphabetical order, even on servers with different pack histories.
+            if (index >= 0 && (!available(index) || !foliage(index))) return -1;
+            int row = 0;
+            for (int n=tv; n<materialCount; ++n) {
+                if (!foliage(n) || !available(n)) continue;
+                if (index<0 || assets[n].name<assets[index].name ||
+                    (assets[n].name==assets[index].name && n<index)) ++row;
+            }
+            return row;
+        }
         constexpr int first[] = {0, 1, 2, 5, 3, 4};
         int row = 0;
         for (int n = 0; n < materialCount; ++n) {
@@ -192,6 +205,7 @@ struct UiState {
         switch (category) {
         case BuildingTab:
         case DecorationsTab:
+        case FoliageTab:
         case FunctionalTab: return buildRow(-1);
         case EquipmentTab: return 2;
         case ClothingTab: return 6;

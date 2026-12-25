@@ -15,7 +15,7 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 10 " + player)
+        self.send("HELLO 11 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
@@ -33,10 +33,15 @@ class Client:
         self.places = []
         self.environment = None
         self.assets = {}
+        self.cleared = set()
         while True:
             line = self.read()
             if line[0] == "READY":
                 break
+            if line[0] == "CLEARED":
+                assert 1 <= len(line) - 1 <= 48
+                self.cleared.update(line[1:])
+                continue
             if line[0] == "ASSET":
                 self.assets[int(line[1])] = line
                 continue
@@ -61,7 +66,7 @@ class Client:
                 self.presence.append(" ".join(line[1:]))
             if line[0] == "ICON":
                 slot, count = map(int, line[1:3])
-                assert slot in range(64) and 0 <= count <= 16384
+                assert slot in range(96) and 0 <= count <= 16384
                 png = self.stream.read(count)
                 assert not count or png.startswith(b"\x89PNG\r\n\x1a\n")
                 self.icons[slot] = png
@@ -147,14 +152,14 @@ def check(source, path):
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
         assert a.foot != b.foot
-        # The old client predicts snapped positions and rejects longer walls.
+        # Older clients cannot decode plant recipes or cleared roots.
         with socket.create_connection(("127.0.0.1", port), timeout=4) as previous:
-            previous.sendall(b"HELLO 9 OlderBuilder\n")
+            previous.sendall(b"HELLO 10 OlderBuilder\n")
             assert previous.recv(1) == b""
 
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 10 {name}\n".encode())
+                duplicate.sendall(f"HELLO 11 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""

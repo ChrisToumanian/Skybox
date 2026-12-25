@@ -6,7 +6,7 @@ namespace skybox {
 // of how many instances of the object have been placed in the world.
 class Furniture {
     struct Model {
-        Mesh mesh;
+        Mesh mesh, distant;
         GLuint maps[2]{};
         std::vector<Vec> light;
         std::vector<double> ends;
@@ -19,7 +19,7 @@ public:
     void clear() { for (auto& model : models) model.reset(); }
     void erase(int slot) { models[slot].reset(); }
     bool load(int slot, const std::string& bytes);
-    void add(Mesh&, const Chart&, const Block&) const;
+    void add(Mesh&, const Chart&, const Block&, double distance = 0) const;
     Vec lightAt(int slot, double seconds) const;
     void bind(const gl::Program&, double seconds, int slot = -1) const;
 };

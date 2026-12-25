@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.4.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.5.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.4.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.5.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -31,6 +31,10 @@ Press **M** to follow sunset around the globe or turn on the cloud layer to find
 
 ### Built in Skybox
 
+![Waterfront homes, piers and a bell tower at sunset](https://www.zipfx.net/images/skybox/guide/harbour.jpg)
+
+This gallery town uses 7,017 placed objects for 47 houses, a bell tower and the waterfront. [See the view from the pier.](https://www.zipfx.net/images/skybox/guide/quayside.jpg)
+
 | A timber crossing at dusk | Lagoon villa |
 | --- | --- |
 | ![Pier lights along a bridge spanning a river at dusk](https://www.zipfx.net/images/skybox/guide/bridge-dusk.jpg) | ![A villa made of stone, white marble and cedar overlooking the lagoon](https://www.zipfx.net/images/skybox/guide/villa.jpg) |
@@ -41,7 +45,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.4.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.4.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.5.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.5.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -90,16 +94,18 @@ Each online player needs a distinct name. `Chris` and `chris` count as the same 
 
 ## Object packs
 
-Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **27 free items in 22 packages**. The Windows release includes 21 packs. Jade Cluster is an optional example. Six items share the Blocks package, so installing it once adds all six.
+Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **71 free items in 66 packages**. The Windows release includes 65 packs. Jade Cluster is an optional example. Six items share the Blocks package, so installing it once adds all six.
 
-Drop a **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Keep the package zipped. In **E**, look under **Building**, **Decorations** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
+For a collection such as the Jungle Foliage Starter Pack, extract the outer ZIP first. Drop each **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Leave the individual `.skypack` files intact. In **E**, look under **Building**, **Decorations**, **Foliage** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
 
 | CRT TV and Lit Table | Jade Cluster |
 | :---: | :---: |
-| ![An animated screen on a glowing orange table at dusk](https://www.zipfx.net/images/skybox/guide/studio.jpg) | ![The downloadable Jade Cluster in the inventory and placed in Meadow](https://www.zipfx.net/images/skybox/guide/live-jade.jpg) |
-| Both packs come with Skybox. Aim at the tabletop to place the TV, then press **R** to toggle its light. | [Download Jade-Cluster.skypack](https://www.zipfx.net/downloads/skybox/Jade-Cluster.skypack) or [inspect the source](https://github.com/ChrisToumanian/Skybox/tree/main/examples/jade). |
+| ![TV static on a glowing orange table at dusk](https://www.zipfx.net/images/skybox/guide/studio.jpg) | ![The downloadable Jade Cluster in the inventory and placed in Meadow](https://www.zipfx.net/images/skybox/guide/live-jade.jpg) |
+| Both packs come with Skybox. Place the TV on the tabletop. In Play, click the TV to turn it on or off. | [Download Jade-Cluster.skypack](https://www.zipfx.net/downloads/skybox/Jade-Cluster.skypack) or [inspect the source](https://github.com/ChrisToumanian/Skybox/tree/main/examples/jade). |
 
 A pack is a ZIP with a different extension. **Keep `asset.json` at the archive root.** To make a new TV, copy `assets/CRT-TV.skypack`, open the copy as a ZIP, change its `id` and `name` in `asset.json`, and replace `screen.gif`. Repack the files with the `.skypack` extension. Keep the same ID to update an existing object and use a new ID for a separate inventory item.
+
+A [Yucca pack](server/assets/yucca/asset.json) shows how to reuse a native plant. Its `asset.json` sets `kind` to `foliage`, names a supported `species`, and gives a height, radius and icon. The client grows the mesh locally using the same models as wild plants.
 
 <details>
 <summary>Make a pack from an OBJ model</summary>
@@ -123,7 +129,7 @@ The [Jade example](https://github.com/ChrisToumanian/Skybox/tree/main/examples/j
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.4.0\assets\Jade-Cluster.skypack
+.\build\python\python.exe tools\pack.py examples\jade .\dist\Skybox-0.5.0\assets\Jade-Cluster.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -131,7 +137,7 @@ After the first build, run the packer from the repository.
 - Include an `icon.png` in the pack and reference it from `icon` in the manifest. Use a square PNG up to 128 × 128 and 16 KiB. The bundled icons use transparent backgrounds at 96 × 96. The Blocks manifest has six entries in `icons`, one for each material or prop. Replacing an icon updates connected inventories.
 - For **TVs**, supply a JPEG `texture` and an animated GIF `screen`. For OBJ TVs, use `usemtl screen` and UV coordinates on the screen faces. The client follows GIF frame delays and uses the screen colors to illuminate nearby surfaces. Keep animations within 256 frames and 18 million pixels across the frames.
 - An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The server still enforces reach, collisions and build permissions.
-- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A server supports 56 additional object IDs across its save history, four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
+- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A server supports 88 additional object IDs across its save history, four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
 - Renaming a file preserves its identity. Removing a pack hides the inventory item and leaves a placeholder for placed objects. Restoring that ID brings the visuals back. Keep `worlds/<world name>/data/asset-ids.json` with your saves.
 
 </details>
@@ -158,10 +164,10 @@ After the first build, run the packer from the repository.
 | 2–6 while building | Select, Move, Rotate, Paint, Stretch |
 | Left click in Building | Place the selected item or pick an existing object with a control |
 | Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
-| Right click in Building | Remove the targeted object |
+| Right click in Building | Remove the targeted object or wild plant |
 | Left click a nearby bench in Play | Sit down. Start walking to stand up. |
 | Ctrl + left click in Build | Align compatible pieces at a bridge or timber joint |
-| R in Building | Toggle glow, change a finish or cycle wood colors |
+| R in Building | Switch TV power, toggle table glow, change a finish or cycle wood colors |
 | Enter / Esc while editing | Save and end selection |
 | Y with permission | Toggle flight. Space rises and Shift descends. |
 | F1 | Toggle controls |
@@ -177,7 +183,7 @@ Place a block, fence or decoration anywhere within reach. The preview follows th
 | --- | --- |
 | ![Six-column inventory](https://www.zipfx.net/images/skybox/guide/workshop.jpg) | ![Player clothing, hand slots and accessory](https://www.zipfx.net/images/skybox/guide/player.jpg) |
 
-Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Open both windows to drag equipment between them. The first tab, [**Inventory**](https://www.zipfx.net/images/skybox/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
+Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Open both windows to drag equipment between them. The first tab, [**Inventory**](https://www.zipfx.net/images/skybox/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Foliage**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
 
 | Play | Menu |
 | --- | --- |
@@ -190,7 +196,9 @@ The gear or **Esc** opens a centered menu with Settings, Environment for admins,
 - **Building** includes Concrete, Travertine, Wood Plank and white Glazed Tile. Ten individual packs add Fired Brick, Fieldstone, Sandstone, White Marble, Slate Tile, Parquet Oak, Hammered Copper, Weathered Bronze, Terrazzo and Shoji Panel. Press **R** for an alternate finish. Click to place the material where you point.
 - **Decorations** holds the pier light, ceramic pot, CRT TV, lit table and downloaded props. They face you, follow the point under the mouse and sit slightly below the soil.
 - For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
-- Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. Press **R** on the TV or table to switch its glow on or off. The table uses a single smooth orange shell with diffused internal lighting. The silent 25 fps screen keeps looping with glow off. Each client plays the same 126 frames against server time. The renderer limits local illumination to eight nearby sources shared with pier lights.
+- Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. In third-person Play, stand within three metres and move the pointer over the TV. Click when it turns into a hand. The picture, light and receiver hiss switch together for everyone. The server saves the power state. The bundled CRT plays animated static and its directional hiss fades out over ten metres. **R** in Build also switches TV power or toggles the table’s glow. The renderer shares eight nearby light sources among TVs, tables and pier lights.
+- [**Foliage**](https://www.zipfx.net/images/skybox/guide/foliage.jpg) has 44 kinds of trees, shrubs, flowers, grasses and aquatic plants. Pick a plant and left-click to place it. You can move or rotate it like any other object.
+- To clear a building site, enter third-person Build mode with **Tab** and right-click a wild plant within seven metres. Everyone sees it disappear. It stays gone when you leave the area or restart the server. Dragging with the right button still turns the camera. Hosts can disable removal using `allow_remove: false` in the Blocks pack.
 - **Functional** includes the [Rustic Bench](https://www.zipfx.net/images/skybox/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the pointer becomes a hand, left-click the bench to sit. Start walking to stand up and walk away.
 - **Equipment** holds the backpack and flashlight. Drag the pack off **Back** to stow it without changing your jacket. **E** still opens your inventory. Equip the flashlight in **Accessory** and press **F** to draw or put it away. The beam follows the lamp in your hand.
 - **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. New players start with the hat in their backpack. Existing outfits are preserved. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
@@ -321,7 +329,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Let all players teleport using the world map |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Optional `COLORS` and `STRETCH` sections store paint and dimensions. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 10. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 11. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 
@@ -352,7 +360,8 @@ assets/
     Bridge-Rail.skypack
     Bridge-Post.skypack
     4X8-Beam.skypack
-    ... additional materials and timbers
+    Yucca.skypack
+    ... additional materials, timbers and foliage
 engine/
     assets/     Skybox artwork and guide images
     audio/      sound effects
@@ -367,6 +376,7 @@ worlds/
 
 Stop both applications and keep a backup before upgrading. Extract the new build into a fresh folder.
 
+- From 0.4.0, update both the client and server. Copy your settings, profiles, `worlds` and custom packs to the new folder. Keep the new `CRT-TV.skypack` for the static screen and the 44 included foliage packs in `assets` to make them available in the backpack.
 - From 0.3.0, copy `world.yaml`, `admins.yaml`, `world/data`, profiles and custom assets. Merge any edits to the old standalone `blocks.yaml` into the file inside `assets/Blocks.skypack`.
 - From 0.2.6 or 0.2.7, use `Server/world/data` and `Client/world/profile.txt` as the source. For earlier versions use `Server/data` and `Client/profile.txt`. Copy the world and admin settings from the server folder.
 - Preserve both YAML files, `assets`, `worlds`, profiles, photos and logs. A first launch with a blank world name copies older `world/data` saves into the named world. Keep the originals until you have verified the result. Rename older custom asset archives to use `.skypack`. The client can recreate its cache.
@@ -383,15 +393,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.4.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.5.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
 The build also creates the two starter packs from `server/assets`. These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.4.0"
+$package = ".\dist\Skybox-0.5.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package
+& $python tests\foliage.py $package
 & $python tests\world_admin.py $package
 & $python tests\console.py $package
 & $python tests\two_windows.py $package

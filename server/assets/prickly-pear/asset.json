@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.prickly-pear",
+  "name": "Prickly Pear",
+  "kind": "foliage",
+  "species": "prickly-pear",
+  "radius": 0.25,
+  "height": 0.74,
+  "icon": "icon.png"
+}

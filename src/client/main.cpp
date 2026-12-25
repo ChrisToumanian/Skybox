@@ -204,9 +204,9 @@ class Game {
     double pickYaw = 0, pickPitch = 0;
     bool turning = false, scrolling = false;
     UINT cameraButton = 0;
-    bool benchHover = false;
-    uint32_t pressedBench = 0;
-    LPARAM benchDown = 0;
+    bool handHover = false;
+    uint32_t pressedObject = 0;
+    LPARAM objectDown = 0;
     int turnX = 0, turnY = 0;
     double orbit = 0;
     struct KeyboardTurn {
@@ -407,10 +407,13 @@ class Game {
                 return;
         }
         ui.bindings = loaded;
-        if (file >> format && format == "actions") {
+        if (file >> format && (format == "actions" || format == "actions2")) {
             auto slots = ui.shortcuts;
             for (auto& item : slots)
                 if (!(file >> item) || item < 0 || item > lastItem) return;
+            // In v0.4 the flashlight and clothing started after material 64.
+            if (format == "actions")
+                for (auto& item : slots) if (item > 64) item += materialCount - 64;
             ui.shortcuts = slots;
         }
     }
@@ -424,7 +427,7 @@ class Game {
         file << " keys3";
         for (auto code : ui.bindings)
             file << ' ' << code;
-        file << "\nactions";
+        file << "\nactions2";
         for (auto item : ui.shortcuts) file << ' ' << item;
         file << '\n';
         file.close();
@@ -450,6 +453,7 @@ class Game {
         planet = {};
         epoch = now();
         nearby.clear();
+        renderer->newGarden();
         renderer->model.clear();
         renderer->furniture.clear();
         assets = {};
@@ -628,6 +632,7 @@ class Game {
                 !(fabs(foot.length() - planet.radius) < 500 && fabs(east.length() - 1) < .001 &&
                   fabs(dot(unit(foot), east)) < .001))
                 return false;
+            renderer->newGarden();
             // Leave the connection, profile, permissions and asset cache in place.
             clearInput();
             sequence = 0;
@@ -831,7 +836,8 @@ class Game {
                     endPreview();
                 if (b.furniture() && b.finish != it->finish && ui.buildMode())
                     message(materialName(b.finish / 2) +
-                                (b.finish % 2 ? "   Glow off" : "   Glow on"),
+                                (display(b.finish / 2) ? (b.finish % 2 ? "   Off" : "   On")
+                                                       : (b.finish % 2 ? "   Glow off" : "   Glow on")),
                             1.6);
                 *it = b;
                 if (continueId == b.id) {
@@ -861,6 +867,19 @@ class Game {
                 return false;
             if (ui.page != Page::Connecting)
                 renderer->changed(blocks);
+        } else if (key == "CLEARED" && ui.page == Page::Connecting) {
+            uint64_t id;
+            unsigned count = 0;
+            while (data >> id)
+                if (++count > 48 || !renderer->removePlant(id, false)) return false;
+            if (!count || !data.eof()) return false;
+        } else if (key == "UPROOT") {
+            uint64_t id;
+            Vec point;
+            if (!(data>>id>>point)) return false;
+            double d=(point-view.body.eye()).length();
+            if (!renderer->removePlant(id,true)) return false;
+            if (d<22.) sound.edit(false,d);
         } else if (key == "DELETE") {
             checkFloor = true;
             uint32_t id;
@@ -1046,8 +1065,11 @@ class Game {
             pruneForecasts(view.fronts,view.seconds);
             updateStorm();
         }
-        sound.ambience(dt, ui.page == Page::Play || ui.buildMode(),
-                       planet.ocean && view.body.eye().length() < planet.radius);
+        bool audible = ui.page == Page::Play || ui.buildMode();
+        bool submerged = planet.ocean && view.body.eye().length() < planet.radius;
+        sound.ambience(dt, audible, submerged);
+        sound.television(dt, audible, submerged, view.body.eye(),
+                         view.body.axes.world({cos(view.yaw),0,sin(view.yaw)}), blocks);
         view.visitors.clear();
         for (auto i = nearby.begin(); i != nearby.end();) {
             auto& remote = i->second;
@@ -1241,8 +1263,8 @@ class Game {
         renderer->draw(shown, blocks, win.w, win.h, ui);
     }
     // Build-only picking, previews and edits.
-    bool canPoint() const {
-        return ui.page == Page::Build && !view.self.restAmount && zoomSteps && ui.drag < 0 && ui.canBuild() && net &&
+    bool canPoint(bool clearing=false) const {
+        return ui.page == Page::Build && !view.self.restAmount && zoomSteps && ui.drag < 0 && (clearing || ui.canBuild()) && net &&
                (testing || GetForegroundWindow() == win.hwnd) &&
                !ui.worldInput() && !cameraButton && !scrolling && !ui.world.sliding &&
                ui.mx >= 0 && ui.my >= 0 && ui.mx < win.w && ui.my < win.h &&
@@ -1255,19 +1277,23 @@ class Game {
     }
     // Cast through the screen pixel from the follow camera. Recheck the
     // contact from the player's eye, exactly as the server validates it.
-    bool pointerAim(double& yaw, double& pitch, double limit, uint32_t* benchTarget=nullptr) const {
+    Vec cursorRay() const {
         const auto& axes = view.body.axes;
         Vec f = axes.forward(view.yaw, view.pitch);
         Vec r = axes.world({cos(view.yaw), 0, sin(view.yaw)});
         Vec u = cross(r, f);
-        Vec ray = axes.local(unit(f + r * ((2 * ui.mx - win.w) * viewScale / win.h) +
-                                  u * ((win.h - 2 * ui.my) * viewScale / win.h)));
+        return unit(f + r * ((2 * ui.mx - win.w) * viewScale / win.h) +
+                    u * ((win.h - 2 * ui.my) * viewScale / win.h));
+    }
+    bool pointerAim(double& yaw, double& pitch, double limit, uint32_t* playTarget=nullptr) const {
+        const auto& axes = view.body.axes;
+        Vec ray = axes.local(cursorRay());
         Hit contact = aim(camera(), atan2(ray.x, -ray.z), asin(std::clamp(ray.y, -1., 1.)),
                           planet, blocks, cell, zoom + limit);
         if (!contact.valid) return false;
-        if (benchTarget) {
-            if (!contact.target || !nearbySeat(view.body.foot,blocks,contact.target).id) return false;
-            *benchTarget=contact.target;
+        if (playTarget) {
+            if (!contact.target) return false;
+            *playTarget=contact.target;
         }
         Vec delta = contact.point - view.body.eye();
         if (delta.length2() > limit*limit || delta.length2() < 1.e-8) return false;
@@ -1275,29 +1301,43 @@ class Game {
         yaw = atan2(ray.x, -ray.z);
         pitch = asin(std::clamp(ray.y, -1., 1.));
         auto hit = aim(view.body, yaw, pitch, planet, blocks, cell, limit);
-        // Bench clicks use the whole seat. When orbiting, the player and
-        // camera may see different faces of the same unobstructed bench.
+        // Play interactions use the whole object. An orbiting camera and
+        // the player's eye may see different sides of the same object.
         return hit.valid && hit.target == contact.target &&
-               (benchTarget || (hit.point-contact.point).length2() < .0025);
+               (playTarget || (hit.point-contact.point).length2() < .0025);
     }
-    uint32_t benchAtPointer() const {
+    uint32_t objectAtPointer(uint32_t pressed = 0) {
         if (ui.page!=Page::Play || !zoomSteps || ui.menu() || ui.chatting || ui.help ||
             cameraButton || middleWalk.held || ui.drag>=0 || restGoal || view.self.posture ||
             ui.flying || view.body.velocity.length2()>.001 || view.body.swimming(planet) ||
             ui.mx<0 || ui.my<0 || ui.mx>=win.w || ui.my>=win.h ||
             (!testing && GetForegroundWindow()!=win.hwnd)) return 0;
-        // Skip ray casting far from seats, but let the pointer choose among
-        // all reachable benches when more than one is close enough.
-        if (!nearbySeat(view.body.foot,blocks).id || hitButton(win.w,win.h,ui.mx,ui.my,ui)!=None) return 0;
-        uint32_t seat=0;
-        double yaw,pitch;
-        return pointerAim(yaw,pitch,3.,&seat) ? seat : 0;
+        if (hitButton(win.w,win.h,ui.mx,ui.my,ui)!=None) return 0;
+        auto interactive = [](const Block& b) {
+            int type = b.finish / 2;
+            return assets[type].ready && (bench(type) || display(type));
+        };
+        if (std::none_of(blocks.begin(), blocks.end(), [&](const Block& b) {
+                return interactive(b) && b.withinReach(view.body.eye(), 3.);
+            })) return 0;
+        uint32_t id = 0;
+        double yaw, pitch;
+        if (!pointerAim(yaw,pitch,3.,&id)) return 0;
+        auto it = std::find_if(blocks.begin(),blocks.end(),[&](const Block& b){ return b.id == id; });
+        if (it == blocks.end() || !interactive(*it)) return 0;
+        if (display(it->finish / 2)) {
+            if (pressed == id && net) net->sendLine("POWER", id, yaw, pitch);
+        } else {
+            if (!nearbySeat(view.body.foot,blocks,id).id) return 0;
+            if (pressed == id) rest(1,id);
+        }
+        return id;
     }
-    void updateBenchCursor() {
+    void updateHandCursor() {
         // Walking in and out of reach must update a stationary pointer too.
-        bool hand=benchAtPointer()!=0;
-        if (hand==benchHover) return;
-        benchHover=hand;
+        bool hand=objectAtPointer()!=0;
+        if (hand==handHover) return;
+        handHover=hand;
         POINT pos;
         if (GetCursorPos(&pos) && WindowFromPoint(pos)==win.hwnd &&
             ScreenToClient(win.hwnd,&pos) && pos.x>=0 && pos.y>=0 && pos.x<win.w && pos.y<win.h)
@@ -1307,8 +1347,20 @@ class Game {
         return ui.page == Page::Build && ui.tool && structural(ui.material) && keys[VK_CONTROL];
     }
     void action(int key) {
-        if (!canPoint() || (!ui.tool && key == 0))
+        if (!canPoint(key==1) || (!ui.tool && key == 0))
             return;
+        if (key==1) {
+            Vec ray = cursorRay(), local = view.body.axes.local(ray);
+            auto cam = camera();
+            auto hit=aim(cam,atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),
+                         planet,blocks,cell,zoom+7.);
+            double range = hit.valid ? (hit.point-cam.eye()).length() : zoom+7.;
+            auto plant=renderer->pickPlant(view.body.eye(),cam.eye(),ray,range);
+            if (plant.id) {
+                net->sendLine("UPROOT",plant.id,plant.point);
+                return;
+            }
+        }
         double yaw, pitch;
         if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.)) return;
         if (key == 0 && joining())
@@ -1550,7 +1602,7 @@ class Game {
     void drop() {
         ui.origin = ui.drag = -1;
         ui.edit.handle = -1;
-        pressedBench = 0;
+        pressedObject = 0;
         ui.panning = turning = scrolling = ui.world.sliding = false;
         cameraButton = 0;
         if (!middleWalk.held && GetCapture() == win.hwnd)
@@ -2284,7 +2336,7 @@ class Game {
             syncCursor();
             break;
         case WM_SETCURSOR:
-            if (LOWORD(lp)==HTCLIENT && benchHover) {
+            if (LOWORD(lp)==HTCLIENT && handHover) {
                 SetCursor(LoadCursor(nullptr,IDC_HAND));
                 return TRUE;
             }
@@ -2329,7 +2381,7 @@ class Game {
             break;
         case WM_CAPTURECHANGED:
             if (middleWalk.held) middleWalk = {};
-            pressedBench = 0;
+            pressedObject = 0;
             ui.world.sliding = false;
             ui.edit.handle = -1;
             ui.panning = false;
@@ -2403,8 +2455,8 @@ class Game {
                     if (!testing)
                         SetCapture(win.hwnd);
                 } else if (ui.page == Page::Play && !ui.firstPerson && id == None && !ui.worldInput()) {
-                    pressedBench=benchAtPointer();
-                    benchDown=lp;
+                    pressedObject=objectAtPointer();
+                    objectDown=lp;
                     beginTurn(WM_LBUTTONDOWN);
                 } else
                     button(ui.hover);
@@ -2414,15 +2466,15 @@ class Game {
             return 0;
         case WM_LBUTTONUP:
             if (cameraButton == WM_LBUTTONDOWN) {
-                // Left drag always orbits, even when it starts on a seat.
-                // Confirm a click on the same bench after releasing capture.
-                const auto seat=pressedBench;
-                bool click=seat && !turning && std::abs(GET_X_LPARAM(lp)-GET_X_LPARAM(benchDown))<=3 &&
-                           std::abs(GET_Y_LPARAM(lp)-GET_Y_LPARAM(benchDown))<=3;
+                // Left drag always orbits, even when it starts on a prop.
+                // Confirm a click on the same object after releasing capture.
+                const auto target=pressedObject;
+                bool click=target && !turning && std::abs(GET_X_LPARAM(lp)-GET_X_LPARAM(objectDown))<=3 &&
+                           std::abs(GET_Y_LPARAM(lp)-GET_Y_LPARAM(objectDown))<=3;
                 drop();
                 if (click) {
                     pointer(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
-                    if (benchAtPointer()==seat) rest(1,seat);
+                    objectAtPointer(target);
                 }
                 return 0;
             }
@@ -2498,7 +2550,7 @@ class Game {
         testing = true;
         fs::create_directories(folder);
         std::ofstream report(folder / "probe.txt");
-        report << "Audio device and 18 clips ready (muted test): " << sound.ready() << std::endl;
+        report << "Audio device, 18 clips and CRT noise ready (muted test): " << sound.ready() << std::endl;
         report << glGetString(GL_RENDERER) << " / " << glGetString(GL_VERSION) << '\n';
         profile = folder / "probe-profile.txt";
         menu();
@@ -2746,6 +2798,33 @@ class Game {
         keyDown(VK_ESCAPE);
         keyDown(VK_ESCAPE);
         simulate(.02);
+        // Exercise an actual right-click, including third-person projection,
+        // alpha-tested picking, server validation and the GPU index update.
+        setBuilding(true);
+        bool pruned=false;
+        for (int i=0;i<18 && !pruned;++i) {
+            view.yaw=i*.39;
+            view.pitch=-.57;
+            updateCamera(1.);
+            int x=win.w/2, y=win.h/2;
+            pointer(x,y);
+            auto cam=camera();
+            auto floor=aim(cam,view.yaw,view.pitch,planet,blocks,cell,zoom+7.);
+            if (!floor.valid || floor.target) continue;
+            double distance=(floor.point-cam.eye()).length();
+            auto pick=[&]{return renderer->pickPlant(view.body.eye(),cam.eye(),cursorRay(),distance);};
+            auto plant=pick();
+            if (!plant.id) continue;
+            capture("before-clearing");
+            dispatch(WM_RBUTTONDOWN,0,MAKELPARAM(x,y));
+            dispatch(WM_RBUTTONUP,0,MAKELPARAM(x,y));
+            waitFor([&]{return pick().id!=plant.id;});
+            capture("after-clearing");
+            pruned=true;
+        }
+        if (!pruned) throw std::runtime_error("Could not click a wild plant");
+        report << "PASS: right-click cleared a meadow plant in Build mode" << std::endl;
+        setBuilding(false);
         view.yaw = 3.62;
         view.pitch = -.20;
         updateCamera(1.);
@@ -2942,6 +3021,17 @@ class Game {
                 throw std::runtime_error("Missing bench on Functional tab");
         }
         capture("functional");
+        mouseClick(FoliageTab);
+        if (ui.items()!=44 || ui.overflow()!=5 || ui.buildRow(0)>=0)
+            throw std::runtime_error("Wrong foliage assortment");
+        pointer(win.w/2,win.h/2);
+        capture("foliage");
+        mouseClick(itemAt(0));
+        if (!ui.tool || !foliage(ui.material) || !ui.catalog())
+            throw std::runtime_error("Foliage did not attach to the build bar");
+        pointer(win.w/2,win.h/2);
+        ui.scroll=ui.overflow();
+        capture("foliage-last");
         mouseClick(BuildingTab);
         keyDown('P');
         mouseClick(Item + 3);
@@ -3417,6 +3507,26 @@ class Game {
         Sleep(190);
         keyDown(VK_ESCAPE);
         waitFor([&] { return blocks.back().finish == tv * 2 + 1; });
+        if (ui.menu()) keyDown('E');
+        keyDown(VK_TAB);
+        for (int power : {1, 0}) {
+            Sleep(150);
+            auto pos = pointAt(set.center);
+            updateHandCursor();
+            if (!handHover || objectAtPointer()!=set.id)
+                throw std::runtime_error("TV did not show a hand at " + std::to_string((set.center-view.body.eye()).length()) + " m");
+            dispatch(WM_LBUTTONDOWN, 0, pos);
+            dispatch(WM_LBUTTONUP, 0, pos);
+            waitFor([&] { return blocks.back().finish == tv*2 + 1 - power; });
+            simulate(.13);
+            if ((sound.receiverLevel() > .002) != bool(power))
+                throw std::runtime_error("TV power and audio mismatch");
+            capture(power ? "tv-on" : "tv-off");
+        }
+        sound.television(.3,true,false,set.center+set.axes.z*12.,set.axes.x,blocks);
+        if (sound.receiverLevel() > .0001) throw std::runtime_error("Static outside TV range");
+        report << "PASS: TV hand cursor, left-click power on/off and localized receiver noise" << std::endl;
+        keyDown(VK_TAB);
         for (auto& prop : {set, placedTable}) {
             size_t count = blocks.size();
             pointAt(prop.center);
@@ -3698,7 +3808,7 @@ class Game {
             syncCursor();
             blocks.back().center=seat.center-frameAxes.z*2.;
             auto seatClick=pointAt(blocks.back().center);
-            if (benchAtPointer()) throw std::runtime_error("Distant bench interactive");
+            if (objectAtPointer()) throw std::runtime_error("Distant bench interactive");
             dispatch(WM_LBUTTONDOWN,0,seatClick);
             dispatch(WM_LBUTTONUP,0,seatClick);
             if (restGoal) throw std::runtime_error("Distant bench sat");
@@ -3710,7 +3820,7 @@ class Game {
             if (nearbySeat(view.body.foot,blocks).id!=closer.id)
                 throw std::runtime_error("Default seat should be closest");
             seatClick=pointAt(seat.center+frameAxes.x*.48);
-            if (benchAtPointer()!=seat.id) throw std::runtime_error("Nearby bench not interactive");
+            if (objectAtPointer()!=seat.id) throw std::runtime_error("Nearby bench not interactive");
             keyDown('R');
             if (restGoal) throw std::runtime_error("R still sits");
             dispatch(WM_LBUTTONDOWN,0,seatClick);
@@ -4265,6 +4375,7 @@ class Game {
         if (assets[22].ready) {
 #include "outposts.inl"
 #include "villa.inl"
+#include "harbour.inl"
         }
     }
 
@@ -4325,7 +4436,7 @@ public:
             previous = t;
             network();
             simulate(dt);
-            updateBenchCursor();
+            updateHandCursor();
             if (!IsIconic(win.hwnd)) {
                 draw();
                 if (snap) {

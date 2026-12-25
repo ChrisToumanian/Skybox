@@ -230,7 +230,7 @@ def action(player, key, count, target, valid, x, y, z, material, underwater, glo
     pack = objects.blocks
     # Independent building materials use the same world limits when Blocks is installed.
     obj = objects.active.get(material)
-    if material < 6 or (pack and obj and (obj.kind in objects.surfaces.values() or obj.kind >= 14)):
+    if material < 6 or (pack and obj and (obj.kind in objects.surfaces.values() or 14 <= obj.kind <= 17)):
         if not pack:
             return "deny"
         config = pack.config

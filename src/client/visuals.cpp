@@ -59,11 +59,11 @@ bool Visuals::accept(Furniture& furniture, int slot, const std::string& data, bo
 bool Visuals::announce(Channel& net, Furniture& furniture, std::istream& in, int& slot) {
     Asset a;
     if (!(in >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-        slot < tv || slot >= materialCount || a.kind < 0 || a.kind > 17 ||
+        slot < tv || slot >= materialCount || a.kind < 0 || a.kind > 18 ||
         (slot == tv && a.kind != 1) || (slot == litTable && a.kind != 2) ||
         !(std::min({a.half.x, a.half.y, a.half.z}) >= .01 &&
-          std::max({a.half.x, a.half.y, a.half.z}) <= 1) ||
-        a.color > 0xffffff || a.bytes > (12u << 20) ||
+          std::max({a.half.x, a.half.z}) <= 1 && a.half.y <= (a.kind == 18 ? 5 : 1)) ||
+        (a.kind == 18 && a.bytes > 40) || a.color > 0xffffff || a.bytes > (12u << 20) ||
         (a.bytes && (a.digest.size() != 64 ||
             a.digest.find_first_not_of("0123456789abcdef") != std::string::npos)))
         return false;

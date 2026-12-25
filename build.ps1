@@ -1,4 +1,4 @@
-param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.4.0", [switch]$SkipInstall)
+param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.5.0", [switch]$SkipInstall)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $cmake = (Get-Command cmake.exe -ErrorAction SilentlyContinue).Source

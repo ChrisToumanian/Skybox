@@ -43,6 +43,9 @@ def fetch(client, row):
         assert 0 < int(size) <= 32768
         data.extend(client.stream.read(int(size)))
     assert hashlib.sha256(data).hexdigest() == row[8]
+    if int(row[2]) == 18:
+        assert data[:4] == b"OWF1" and len(data) <= 40
+        return data[4:].decode("ascii")
     mesh, texture, gif = struct.unpack_from("<III", data)
     assert len(data) == 12 + mesh + texture + gif and data[12:16] == b"OWM1"
     assert b"def interact" not in data
@@ -53,8 +56,14 @@ def fetch(client, row):
 
 def check_materials(a, b, packs):
     rows = {int(row[2]): row for row in a.assets.values() if 3 <= int(row[2]) <= 12}
-    assert a.assets == b.assets and len(a.assets) == len(materials) + 10
-    structural = [r for r in a.assets.values() if int(r[2])>=14]
+    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 44
+    seeds = {fetch(a, r) for r in a.assets.values() if r[2]=="18"}
+    assert len(seeds) == 44
+    for species in seeds:
+        with zipfile.ZipFile(packs/(species.title()+".skypack")) as z:
+            assert json.loads(z.read("asset.json"))["species"] == species
+    print("PASS: 44 unique, downloadable foliage recipes")
+    structural = [r for r in a.assets.values() if 14 <= int(r[2]) <= 17]
     assert sorted(int(r[2]) for r in structural)==[14,15,16,17,17,17,17]
     for r in structural:
         assert int(r[1]) in a.icons
@@ -65,7 +74,7 @@ def check_materials(a, b, packs):
     with zipfile.ZipFile(packs/"Rustic-Bench.skypack") as z:
         assert a.icons[int(seat[1])]==z.read("icon.png")
     assert set(a.icons) == set(range(6)) | set(a.assets) and a.icons == b.icons
-    assert len(set(a.icons.values())) == len(materials) + 16
+    assert len(set(a.icons.values())) == len(materials) + 16 + 44
     pose = None
     for kind, name in enumerate(materials, start=3):
         row = rows[kind]

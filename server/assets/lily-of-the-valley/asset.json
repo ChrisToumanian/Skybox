@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.lily-of-the-valley",
+  "name": "Lily of the Valley",
+  "kind": "foliage",
+  "species": "lily-of-the-valley",
+  "radius": 0.16,
+  "height": 0.38,
+  "icon": "icon.png"
+}

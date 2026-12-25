@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.coastal-tree",
+  "name": "Coastal Tree",
+  "kind": "foliage",
+  "species": "coastal-tree",
+  "radius": 0.21,
+  "height": 4.8,
+  "icon": "icon.png"
+}

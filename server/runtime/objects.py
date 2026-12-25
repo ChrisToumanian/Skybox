@@ -16,7 +16,16 @@ reserved = {"skybox.crt": 6, "skybox.table": 7}
 surfaces = {"fired-brick": 3, "fieldstone": 4, "sandstone": 5, "white-marble": 6,
             "slate-tile": 7, "parquet-oak": 8, "hammered-copper": 9,
             "weathered-bronze": 10, "terrazzo": 11, "shoji-panel": 12}
-limit = 64
+# Native recipes use the same leaf atlas, wind and detail levels as wild plants.
+foliage = frozenset("""
+    aspen coastal-tree oak joshua-tree coconut-palm spruce mesquite umbrella-thorn
+    pandanus fan-palm weeping-cedar scots-pine larch birch cottonwood red-maple
+    barrel-cactus ocotillo gentian paintbrush lupine black-eyed-susan lily-of-the-valley red-trillium
+    heliconia spider-lily fir-sapling prickly-pear yucca agave wood-fern leafy-shrub
+    sagebrush flowering-brush desert-grass meadow-grass sedge wild-oats buttercups white-daisies
+    poppies violet-meadow kelp seagrass
+""".split())
+limit = 96
 mib = 1024 * 1024
 active = {}
 blocks = None
@@ -181,6 +190,16 @@ def read(path):
             group.icons = [icon(m.get("icons", {}).get(name)) for name in names_by_slot]
             return group
         check(key != "skybox.blocks", "reserved object ID")
+        if m["kind"] == "foliage":
+            species = m["species"]
+            check(species in foliage and m.get("icon") and key not in reserved, "unknown plant or missing icon")
+            r, h = float(m["radius"]), float(m["height"]) * .5
+            check(.01 <= r <= 1 and .01 <= h <= 5, "invalid plant dimensions")
+            body = b"OWF1" + species.encode("ascii")
+            rules = behavior(take(m["script"], 4096, ".py")) if "script" in m else []
+            return SimpleNamespace(key=key, kind=18, name=m["name"], bounds=[r,h,r],
+                                   color=0x69824b, data=body, digest=hashlib.sha256(body).hexdigest(),
+                                   rules=rules, icon=icon(m["icon"]))
         if m["kind"] == "building":
             check(m.get("surface") in surfaces and m.get("icon"), "expected a building surface and icon")
             kind = surfaces[m["surface"]]
@@ -230,8 +249,8 @@ def scan():
         ids = [row[0] for row in slots.values()]
         check(len(ids) == len(set(ids)) and all(reserved.get(k, v[0]) == v[0]
               and (k in reserved or v[0] >= 8) and v[0] < limit
-              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17) or v[1] in surfaces.values())
-              and len(v[2]) == 3 and all(.01 <= d <= 1 for d in v[2])
+              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18) or v[1] in surfaces.values())
+              and len(v[2]) == 3 and all(.01 <= d <= (5 if v[1] == 18 and i == 1 else 1) for i, d in enumerate(v[2]))
               for k, v in slots.items()), "bad asset ID registry")
     files = sorted(folder.glob("*.skypack"))
     current = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in files]

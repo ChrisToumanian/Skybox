@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.weeping-cedar",
+  "name": "Weeping Cedar",
+  "kind": "foliage",
+  "species": "weeping-cedar",
+  "radius": 0.18,
+  "height": 7.6,
+  "icon": "icon.png"
+}

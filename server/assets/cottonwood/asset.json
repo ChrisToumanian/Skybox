@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.cottonwood",
+  "name": "Cottonwood",
+  "kind": "foliage",
+  "species": "cottonwood",
+  "radius": 0.24,
+  "height": 7.6,
+  "icon": "icon.png"
+}

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.meadow-grass",
+  "name": "Meadow Grass",
+  "kind": "foliage",
+  "species": "meadow-grass",
+  "radius": 0.2,
+  "height": 0.44,
+  "icon": "icon.png"
+}

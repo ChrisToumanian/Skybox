@@ -485,7 +485,7 @@ void shadeScene(){
                     picture*=1.-.055*scan*(1.-smoothstep(.002,.006,fwidth(uv.y)));
                     float rim=pow(1.-abs(dot(ray,n)),3.);
                     vec3 glass=vec3(.12,.18,.25)*(.12+rim+.27*smoothstep(.36,.79,reflect(ray,n).y));
-                    color=vec4(picture*(.91+.16*mat.z)+glass,1.);
+                    color=vec4(mix(vec3(.014,.018,.022),picture*1.07,mat.z)+glass,1.);
                     return;
                 }else{
                     vec3 pigment=texture(cabinetTex,uv.xy).rgb;

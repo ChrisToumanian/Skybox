@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.aspen",
+  "name": "Aspen",
+  "kind": "foliage",
+  "species": "aspen",
+  "radius": 0.18,
+  "height": 6.8,
+  "icon": "icon.png"
+}

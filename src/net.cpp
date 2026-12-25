@@ -63,8 +63,8 @@ void Channel::connectTo(const std::string& host, int port) {
             throw std::runtime_error("No response. Check the address and start the server.");
     }
 }
-bool Channel::pump() {
-    if (failed || sock == INVALID_SOCKET || out.size() > 4194304)
+bool Channel::pump(size_t maxOutput) {
+    if (failed || sock == INVALID_SOCKET || out.size() > maxOutput)
         return false;
     if (!out.empty()) {
         int sent = send(sock, out.data(), int(out.size()), 0);

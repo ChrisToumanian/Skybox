@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.poppies",
+  "name": "Poppies",
+  "kind": "foliage",
+  "species": "poppies",
+  "radius": 0.19,
+  "height": 0.46,
+  "icon": "icon.png"
+}

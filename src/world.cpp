@@ -325,6 +325,7 @@ struct Floor {
 Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, double step) {
     Floor result{terrain, terrain, 1.e12};
     for (const auto& o : blocks) {
+        if (foliage(o.finish / 2)) continue;
         Vec delta = up * height - o.center;
         if (delta.length2() > 100. && delta.length2() > 2.*o.halfExtents().length2()+12.)
             continue;
@@ -360,6 +361,7 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
         Vec correction;
         double deepest = 0;
         for (const auto& o : blocks) {
+            if (foliage(o.finish / 2)) continue;
             Vec delta = target - o.center;
             if (delta.length2() > 100. && delta.length2() > 2.*o.halfExtents().length2()+12.)
                 continue;
@@ -396,6 +398,7 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
 }
 } // namespace
 bool Block::overlaps(Vec feet, double width) const {
+    if (foliage(finish / 2)) return false;
     Vec delta = feet - center;
     if (delta.length2() > 100. && delta.length2() > 2.*halfExtents().length2()+12.) return false;
     Vec up = unit(feet);
@@ -909,6 +912,7 @@ bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
     // Tilted boxes also separate along edge cross-products. Keep the same
     // two millimetre tolerance for contacts along every unit axis.
     for (const auto& o : blocks) {
+        if (foliage(o.finish/2)) continue;
         Vec d = next.center - o.center;
         if (o.id == next.id || d.length2() > 2.*(o.halfExtents().length2() + next.halfExtents().length2()))
             continue;
@@ -957,6 +961,7 @@ double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec di
     if (reach <= 0) return 0;
     for (const auto& object : blocks) {
         Vec normal;
+        if (foliage(object.finish/2)) continue;
         reach = std::min(reach, rayBox(object, origin, dir, normal, .18));
     }
     auto clear = [&](double d) {
@@ -1039,7 +1044,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         next.axes = facePlayer(up, h.point);
         double depth = next.support(h.normal);
         if (terrain)
-            depth -= size * (next.furniture() ? .022 : material == 3 ? .07 : .05);
+            depth -= size * (foliage(material) ? .012 : next.furniture() ? .022 : material == 3 ? .07 : .05);
         else if (dot(h.normal, up) <= .65) {
             // Side placement offsets the center horizontally. Turn toward
             // the player from that center and solve for a flush contact.

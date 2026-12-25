@@ -42,7 +42,7 @@ Renderer::Renderer() {
     GenVertexArrays(1, &emptyVAO);
     glGenTextures(1, &foliageMap);
     texture(3, foliageMap);
-    auto leaves = plants::foliageAtlas();
+    const auto& leaves = plants::foliageAtlas();
     glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::textureSize, plants::textureSize, 0, 0x8227,
                  GL_UNSIGNED_BYTE, leaves.data());
     GenerateMipmap(GL_TEXTURE_2D);
@@ -93,16 +93,40 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     planet = p;
     editing = {};
     modelNormals = smoothModel(model);
-    accept(buildLandscape(planet, {body.axes, body.foot}, {}), blocks);
+    whileBuilding.clear();
+    accept(buildLandscape(planet, {body.axes, body.foot}, {}, *cleared), blocks);
 }
 void Renderer::reloadModels(const Planet& p, const Blocks& blocks) {
     environment(p);
     modelNormals = smoothModel(model);
     changed(blocks);
 }
+bool Renderer::removePlant(uint64_t id, bool live) {
+    if (!id || cleared->size()>=maxClearedPlants) return false;
+    // A terrain worker may still be using the pre-edit snapshot.
+    if (cleared.use_count()!=1) cleared=std::make_shared<ClearedPlants>(*cleared);
+    if (!cleared->insert(id).second) return false;
+    if (live) {
+        if (job.valid()) whileBuilding.push_back(id);
+        for (const auto& range : plantRanges) {
+            if (range.id!=id) continue;
+            terrain.hide(range);
+            dirty=true;
+            break;
+        }
+    }
+    return true;
+}
 void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     chart = result.chart;
     lastCenter = result.center;
+    plantRanges=std::move(result.plants);
+    // A server edit can arrive after this worker started and before upload.
+    for (auto id : whileBuilding)
+        for (const auto& range : plantRanges)
+            if (range.id==id)
+                std::fill_n(result.terrain.indices.begin()+range.first,range.count,0u);
+    whileBuilding.clear();
     terrain.upload(result.terrain);
     changed(blocks);
 }
@@ -125,7 +149,7 @@ void Renderer::changed(const Blocks& blocks) {
             if (d < 26. * 26.)
                 lights.push_back(&b);
         } else if (type >= tv && (!building(type) || structural(type))) {
-            furniture.add(m, chart, b);
+            furniture.add(m, chart, b, sqrt(d));
             if (b.furniture() && assets[type].ready && b.finish % 2 == 0 && d < 26. * 26.)
                 lights.push_back(&b);
         } else if (b.finish / 2 == 4 && !model.empty())
@@ -261,11 +285,12 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
     Vec center = chart.toLocal(v.body.foot);
     if (!job.valid() && (center - lastCenter).length() > 9.) {
-        if (center.length() > std::min(850., planet.radius * .072)) {
-            job = std::async(std::launch::async, buildLandscape, planet, Chart{v.body.axes, v.body.foot},
-                             Vec{});
-        } else
-            job = std::async(std::launch::async, buildLandscape, planet, chart, center);
+        bool recenter = center.length() > std::min(850., planet.radius * .072);
+        Chart next = recenter ? Chart{v.body.axes, v.body.foot} : chart;
+        job = std::async(std::launch::async,
+            [p=planet, next, focus=recenter ? Vec{} : center, removals=cleared] {
+                return buildLandscape(p, next, focus, *removals);
+            });
     }
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);

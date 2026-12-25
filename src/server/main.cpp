@@ -1,4 +1,5 @@
 #include "assets.hpp"
+#include "client/mesh.hpp"
 #include "environment.hpp"
 #include "console.hpp"
 #include "journal.hpp"
@@ -26,6 +27,7 @@ class Save {
     fs::path path;
 
 public:
+    ClearedPlants cleared;
     explicit Save(const Planet& p) {
         fs::create_directories("data");
         path = fs::path("data") / (worldName(p) + ".owb");
@@ -57,6 +59,15 @@ public:
                 for (auto& b : blocks)
                     if (!(in >> b.stretch) || !validStretch(b.stretch))
                         throw std::runtime_error("Corrupt object dimensions");
+            } else if (trailer=="CLEARED") {
+                size_t total;
+                if (!(in>>total) || total > maxClearedPlants || !cleared.empty())
+                    throw std::runtime_error("Invalid foliage count");
+                for (size_t i=0;i<total;++i) {
+                    uint64_t id;
+                    if (!(in>>id) || !id || !cleared.insert(id).second)
+                        throw std::runtime_error("Invalid foliage key");
+                }
             } else throw std::runtime_error("Unknown save extension");
         }
     }
@@ -77,6 +88,10 @@ public:
             out << "STRETCH";
             for (const auto& b : blocks) out << ' ' << b.stretch;
             out << '\n';
+        }
+        if (!cleared.empty()) {
+            out << "CLEARED " << cleared.size() << '\n';
+            for (auto id : cleared) out << id << '\n';
         }
         out.close();
         return out && MoveFileExW(temp.c_str(), path.c_str(),
@@ -288,7 +303,7 @@ class Server {
             int slot;
             Asset a;
             if (!(fields >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-                slot < tv || slot >= materialCount || a.kind<0 || a.kind>17)
+                slot < tv || slot >= materialCount || a.kind<0 || a.kind>18)
                 throw std::runtime_error("Invalid object catalog");
             if (catalog[slot] == row)
                 continue;
@@ -382,7 +397,34 @@ class Server {
         return std::count_if(world.blocks.begin(), world.blocks.end(),
                              [](const Block& b) { return b.finish / 2 < tv || building(b.finish/2); });
     }
-    void act(Peer& p, int key, double yaw, double pitch, int material, unsigned wood, bool join) {
+    void clearPlant(Peer& p, uint64_t id, Vec point) {
+        Vec eye = p.body.eye(), delta = point-eye;
+        double distance = delta.length();
+        auto& cleared = world.save.cleared;
+        if (!cfg.allowClear || !id || !(distance>.001 && distance<=7.01) ||
+            Clock::now()-p.action < std::chrono::milliseconds(50) || cleared.count(id)) return;
+        p.action = Clock::now();
+        if (cleared.size() >= maxClearedPlants) {
+            p.net.sendLine("NOTE","The world has reached its plant removal limit.");
+            return;
+        }
+        // Never accept an arbitrary cell or a click through a wall. Recreate
+        // the requested root from this world's seed at the authoritative pose.
+        Vec ray=p.body.axes.local(delta/distance);
+        Hit wall=aim(p.body,atan2(ray.x,-ray.z),asin(std::clamp(ray.y,-1.,1.)),
+                     world.planet,world.blocks,cfg.size,distance);
+        if (wall.valid && (wall.point-eye).length()+.035<distance) return;
+        if (!wildPlant(world.planet,{p.body.axes,p.body.foot},eye,point,{},0.,cleared,id).id) return;
+        cleared.insert(id);
+        if (!world.save.write(world.blocks,world.nextObject)) {
+            cleared.erase(id);
+            p.net.sendLine("ERROR","World save failed");
+            return;
+        }
+        for (auto& other : players)
+            if (other.ready) other.net.sendLine("UPROOT",id,point);
+    }
+    void act(Peer& p, int key, double yaw, double pitch, int material, unsigned wood, bool join, uint32_t powerTarget = 0) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return;
         p.action = Clock::now();
@@ -397,6 +439,8 @@ class Server {
             for (auto& o : world.blocks)
                 if (o.id == h.target)
                     material = o.finish / 2;
+        if (powerTarget && (h.target != powerTarget || !display(material) ||
+                            (h.point - p.body.eye()).length2() > 9.)) return;
         if (key != 0 && (h.point - p.body.eye()).length() > cfg.range(material))
             return;
         if (key == 0 && ((material == 4 && cfg.triangles.empty()) ||
@@ -526,6 +570,19 @@ class Server {
             p.net.sendLine("MARK", entry.first);
         for (const auto& b : world.blocks)
             p.sendBlock(b);
+        // 48 decimal uint64s plus the prefix fit a 1024-byte protocol line.
+        // Batch the initial snapshot only. Live edits arrive one at a time.
+        unsigned batch = 0;
+        for (auto id : world.save.cleared) {
+            if (!batch) p.net.out += "CLEARED";
+            p.net.out += ' ';
+            p.net.out += std::to_string(id);
+            if (++batch == 48) {
+                p.net.out += '\n';
+                batch = 0;
+            }
+        }
+        if (batch) p.net.out += '\n';
         p.net.sendLine("READY");
     }
     void switchSeed(Peer& actor, uint32_t next, const std::string& name) {
@@ -892,6 +949,21 @@ class Server {
                 p.net.sendLine("NOTE", "Could not update that object.");
             return true;
         }
+        if (kind == "UPROOT") {
+            uint64_t id;
+            Vec point;
+            if (!(s>>id>>point) || !(s>>std::ws).eof()) return false;
+            clearPlant(p,id,point);
+            return true;
+        }
+        if (kind == "POWER") {
+            uint32_t id;
+            double yaw, pitch;
+            if (!(s >> id >> yaw >> pitch) || !id || !(fabs(yaw) <= 3.142 && fabs(pitch) <= 1.571)
+                || !(s >> std::ws).eof()) return false;
+            act(p, 2, yaw, pitch, tv, 0, false, id);
+            return true;
+        }
         if (kind == "ACT") {
             int key;
             double yaw, pitch;
@@ -937,7 +1009,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.4.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.5.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1044,7 +1116,9 @@ public:
                 }
                 if (ok) {
                     sendVisuals(p);
-                    ok = p.net.pump() && !(p.refused && p.net.out.empty());
+                    // A full join may carry 16,384 transformed objects, 65,536
+                    // removals and a catalogue of up to 96 icons.
+                    ok = p.net.pump(8 * 1024 * 1024) && !(p.refused && p.net.out.empty());
                 }
                 if (!ok && p.ready) {
                     world.journal.remember(p.name, p.body);

@@ -31,6 +31,7 @@ namespace skybox::gl {
     X(void, GenBuffers, GLsizei, GLuint*)                                                                \
     X(void, BindBuffer, GLenum, GLuint)                                                                  \
     X(void, BufferData, GLenum, ptrdiff_t, const void*, GLenum)                                          \
+    X(void, BufferSubData, GLenum, ptrdiff_t, ptrdiff_t, const void*)                                   \
     X(void, DeleteBuffers, GLsizei, const GLuint*)                                                       \
     X(void, TexImage3D, GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum,          \
       const void*)                                                                                       \
@@ -66,6 +67,7 @@ struct Geometry {
     GLuint vao = 0, buffers[2]{};
     GLsizei count = 0;
     void upload(const Mesh&);
+    void hide(const PlantRange&);
     void draw() const;
     ~Geometry();
 };

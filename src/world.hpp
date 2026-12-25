@@ -103,9 +103,9 @@ static_assert(sizeof(paints) / sizeof(*paints) == basicPaints + woodCount - 1);
 inline constexpr int tv = 6, litTable = 7;
 // Stable save IDs. The first six types use the original construction tools.
 // Slots 6 and 7 retain the original TV and table IDs across upgrades.
-inline constexpr int materialCount = 64;
+inline constexpr int materialCount = 96;
 struct Asset {
-    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber
+    int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage
     Vec half{.5, .5, .5};
     unsigned color = 0;
     size_t bytes = 0;
@@ -120,10 +120,11 @@ inline bool bridge(int slot) {
     return slot>litTable && slot<materialCount && assets[slot].kind>=14 && assets[slot].kind<=16;
 }
 inline bool lumber(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==17; }
+inline bool foliage(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==18; }
 inline bool structural(int slot) { return bridge(slot) || lumber(slot); }
 inline bool building(int slot) {
     return slot==0 || slot==1 || slot==2 || slot==5 ||
-           (slot>litTable && slot<materialCount && assets[slot].kind>=3 && !bench(slot));
+           (slot>litTable && slot<materialCount && assets[slot].kind>=3 && !bench(slot) && !foliage(slot));
 }
 // The factors are continuous. Keep an upper bound for physics and vertex
 // precision, including when loading an untrusted server's object snapshot.

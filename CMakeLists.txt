@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Skybox VERSION 0.4.0 LANGUAGES CXX)
+project(Skybox VERSION 0.5.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The first build targets 64-bit Windows.")
 endif()
@@ -22,6 +22,7 @@ target_link_libraries(SkyboxServer PRIVATE world user32 shell32)
 add_library(scenery src/client/mesh.cpp src/client/plants.cpp src/client/grove.cpp
     src/client/foliage.cpp src/client/textures.cpp)
 target_link_libraries(scenery PUBLIC world)
+target_link_libraries(SkyboxServer PRIVATE scenery)
 add_executable(Skybox WIN32 src/client/main.cpp src/client/renderer.cpp
     src/client/client.rc src/client/furniture.cpp src/client/visuals.cpp src/client/forms.cpp src/client/ui.cpp src/client/gl.cpp src/client/sound.cpp)
 target_link_libraries(Skybox PRIVATE scenery opengl32 gdiplus gdi32 shell32 user32 xaudio2 ole32 shlwapi bcrypt)

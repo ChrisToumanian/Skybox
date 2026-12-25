@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
     for pack in (stage/"assets").glob("*.skypack"):
         if pack.stem in ("Blocks","CRT-TV","Lit-Table"): continue
         item=objects.read(pack)
-        if getattr(item,"kind",0)>=3 and (item.kind!=17 or item.name=="4x8 Beam"):
+        if 3<=getattr(item,"kind",0)<=17 and (item.kind!=17 or item.name=="4x8 Beam"):
             (folder / f"{item.kind+5}.visual").write_bytes(item.data)
     subprocess.run([stage / "Skybox.exe", "--gallery", folder], check=True, timeout=120)
     assert (folder / "screen-warm.png").read_bytes() != (folder / "screen-blue.png").read_bytes()
@@ -30,12 +30,13 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
                  "drawing", "lantern", "torch", "torch-first", "pack", "no-pack", "portrait",
                  "sit","sleep","kneel","sit-rise","sleep-rise","kneel-rise","stormheads","snow","surfaces",
                  "bench", "bench-sit", "bridge", "bridge-walk", "bridge-dusk",
-                 "terrace", "chalet", "villa"):
+                 "terrace", "chalet", "villa", "harbour", "quayside"):
         assert (folder / f"{view}.png").stat().st_size > 50000, f"Missing or blank view: {view}"
     for a, b in (("head", "hair"), ("run-front", "base-layers"), ("pack","no-pack"),("snow","snow-later"),
                  ("profile","drawing"), ("drawing","lantern"), ("torch-first","torch-off")):
         assert (folder / f"{a}.png").read_bytes() != (folder / f"{b}.png").read_bytes()
     print((folder / "landscapes.txt").read_text())
+    (folder/'harbour.txt').replace(dest/'harbour.txt')
     for screenshot in folder.glob("*.png"):
         screenshot.replace(dest / screenshot.name)
 print(f"PASS: gallery, GIF animation and lighting in {dest}")

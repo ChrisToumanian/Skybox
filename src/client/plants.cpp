@@ -307,9 +307,10 @@ void pricklyPear(Mesh& m, Vec base, double scale, Dice rng, double dist) {
     }
 }
 
-void rosette(Mesh& m, Vec base, double h, Dice rng, double distance) {
+void rosette(Mesh& m, Vec base, double h, Dice rng, double distance, int variant = -1) {
     double turn = rng.roll() * tau;
     bool yucca = rng.roll() < .53;
+    if (variant >= 0) yucca = variant == 28;
     Vec green = yucca ? Vec{.411, .509, .245} : Vec{.252, .508, .432};
     green = green * rng.between(.85, 1.12);
     bool close = distance < 26;
@@ -382,24 +383,24 @@ void tree(Mesh& m, Vec base, double h, uint32_t seed, double dist, bool palm) {
         conifer(m, base, h, Dice{seed}, dist);
 }
 
-void shrub(Mesh& m, Vec base, double h, uint32_t seed, double dist, double moisture) {
+void shrub(Mesh& m, Vec base, double h, uint32_t seed, double dist, double moisture, int variant) {
     Dice rng{seed};
     double turn = rng.roll() * tau;
     bool damp = moisture > .49;
-    if (moisture < .28 && h > .413 && hash32(seed + 23u) % 100 < 26) {
+    if (variant == 27 || (variant < 0 && moisture < .28 && h > .413 && hash32(seed + 23u) % 100 < 26)) {
         pricklyPear(m, base, h, rng, dist);
         return;
     }
-    if (!damp && rng.roll() < .57) {
-        rosette(m, base, h, rng, dist);
+    if (variant == 28 || variant == 29 || (variant < 0 && !damp && rng.roll() < .57)) {
+        rosette(m, base, h, rng, dist, variant);
         return;
     }
-    bool fern = damp && rng.roll() < .74;
+    bool fern = variant >= 0 ? variant == 30 : damp && rng.roll() < .74;
     bool near = dist < 28;
     Vec green = damp ? Vec{.248, .481, .159} : Vec{.453, .509, .241};
     if (!damp && rng.roll() < .43)
         green = {.476, .574, .398};
-    bool bloom = !damp && rng.roll() < .38;
+    bool bloom = variant >= 0 ? variant == 33 : !damp && rng.roll() < .38;
     Vec baseColor = green * rng.between(.74, 1.1);
     int count = dist < 45 ? 15 : 8;
     for (int i = 0; i < count; i++) {
@@ -431,11 +432,11 @@ void shrub(Mesh& m, Vec base, double h, uint32_t seed, double dist, double moist
 }
 
 void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch, double moisture,
-           bool sea) {
+           bool sea, int variant) {
     Dice rng{seed};
     double turn = rng.roll() * tau;
     if (sea) {
-        bool tall = rng.roll() > .56;
+        bool tall = variant >= 0 ? variant == 42 : rng.roll() > .56;
         int count = dist < 24 ? 16 : 7;
         for (int i = 0; i < count; i++) {
             Vec d = radial(turn + i * 2.4);
@@ -451,7 +452,7 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
     Vec green = moisture < .28 ? Vec{.799,.626,.354} : lush ? Vec{.237, .433, .196} : Vec{.428, .574, .201};
     green = green * rng.between(.84, 1.18) + Vec{.115, .044, .02} * patch;
     Vec root = base - up * (.14 * h);
-    bool oats = rng.roll() > .906;
+    bool oats = variant >= 0 ? variant == 37 : rng.roll() > .906;
     int count = dist < 29 ? 4 : 3;
     for (int i = 0; i < count; i++) {
         double a = turn + i * 2.4;
@@ -502,8 +503,11 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
             m.indices.insert(m.indices.end(), {v + 4, v + 5, v + 6});
         }
     }
-    if (moisture >= .28 && dist < 26 && patch > .08 && hash32(seed + 509u) % 100 < (lush ? 7u : 48u)) {
+    if (dist < 26 && ((variant >= 38 && variant <= 41) ||
+        (variant < 0 && moisture >= .28 && patch > .08 && hash32(seed + 509u) % 100 < (lush ? 7u : 48u)))) {
         Vec petal = rng.roll() > .43 ? Vec{.986, .764, .128} : Vec{.988, .972, .858};
+        if (variant == 38) petal = {.986, .764, .128};
+        if (variant == 39) petal = {.988, .972, .858};
         if (patch > .33)
             petal = {.676, .488, .968};
         else if (patch > .195 && !lush)
@@ -515,5 +519,48 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
             flower(m, root, tip, rng.between(.034, .067), petal, turn + j, dist < 18);
         }
     }
+}
+
+// Height is measured above the root. Match the high-detail silhouette first,
+// then keep the root and scale fixed when switching to a cheaper distant mesh.
+bool specimen(Mesh& out, const std::string& species, double height, double distance) {
+    static constexpr const char* names[] = {
+        "aspen", "coastal-tree", "oak", "joshua-tree", "coconut-palm", "spruce",
+        "mesquite", "umbrella-thorn", "pandanus", "fan-palm", "weeping-cedar", "scots-pine",
+        "larch", "birch", "cottonwood", "red-maple", "barrel-cactus", "ocotillo",
+        "gentian", "paintbrush", "lupine", "black-eyed-susan", "lily-of-the-valley", "red-trillium",
+        "heliconia", "spider-lily", "fir-sapling", "prickly-pear", "yucca", "agave",
+        "wood-fern", "leafy-shrub", "sagebrush", "flowering-brush", "desert-grass", "meadow-grass",
+        "sedge", "wild-oats", "buttercups", "white-daisies", "poppies", "violet-meadow",
+        "kelp", "seagrass"
+    };
+    auto found = std::find(std::begin(names),std::end(names),species);
+    if (found == std::end(names) || !(height>=.02 && height<=10.)) return false;
+    int k = int(found - names);
+    static_assert(int(TreeForm::Empty)==16 && int(GroundKind::SpiderLily)==10);
+    uint32_t seed = hash32(7331u+k);
+    auto grow = [&](double d) {
+        if (k < 16) growTree(out,{},8.,seed,d,TreeForm(k),.34);
+        else if (k < 26) GroundFlora{out,{},.65,seed,d}.grow(GroundKind(k-15));
+        else if (k == 26) growTree(out,{},2.3,seed,d,TreeForm::Conifer,0.);
+        else if (k <= 33) shrub(out,{},.62,seed,d,(k==30||k==31) ? .76 : .22,k);
+        else grass(out,{},.52,seed,d,k==41 ? .41 : k==40 ? .26 : .07,
+                   k==34 ? .17 : k==36 ? .78 : .46,k>=42,k);
+    };
+    grow(0.);
+    double top=0.;
+    for (const auto& v : out.vertices) top=std::max(top,double(v.pos.y));
+    if (top<=0.) return false;
+    if (distance>0.) {
+        out.vertices.clear();
+        out.indices.clear();
+        grow(distance);
+    }
+    double scale=height/top;
+    for (auto& v : out.vertices) {
+        v.pos=Vec(v.pos)*scale - up*(.5*height);
+        v.uv.z*=float(scale);
+    }
+    return !out.indices.empty();
 }
 } // namespace skybox::plants

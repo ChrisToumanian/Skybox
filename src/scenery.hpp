@@ -4,6 +4,7 @@
 namespace skybox::scenery {
 struct Random {
     uint32_t n;
+    uint64_t cell = 0;
     double get() {
         n += 0x9e3779b9u;
         return hash32(n) * (1. / 4294967296.);
@@ -53,6 +54,13 @@ void scatterCells(const Planet& p, Vec direction, double grid, double range, int
                 if (type == boulderLayer && patch < .17)
                     continue;
                 Vec n = pt / p.radius;
+                // Two signed 21-bit coordinates cover a 500 km radius at
+                // the finest plant spacing. Four low bits identify siblings.
+                if (type>=2) {
+                    uint64_t layer = type*6 + face*2 + (axis[face]<0);
+                    rng.cell = (layer<<46) | ((uint64_t(i)&0x1fffff)<<25) |
+                               ((uint64_t(j)&0x1fffff)<<4);
+                }
                 visit(n, d, patch, r, rng);
             }
     }

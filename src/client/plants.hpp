@@ -36,10 +36,12 @@ TreeForm chooseTree(const Sample&, double patch, double grove, double sizeRoll, 
 void growTree(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm, double season);
 void broadleaf(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm form,
                double autumn);
+// A pack selects a native generator. Nothing in the payload is executable.
+bool specimen(Mesh&, const std::string& species, double height, double distance);
 constexpr int textureSize = 1024;
-std::vector<uint8_t> foliageAtlas();
+const std::vector<uint8_t>& foliageAtlas();
 void tree(Mesh&, Vec base, double height, uint32_t seed, double distance, bool palm);
-void shrub(Mesh&, Vec base, double radius, uint32_t seed, double distance, double moisture);
+void shrub(Mesh&, Vec base, double radius, uint32_t seed, double distance, double moisture, int variant = -1);
 enum class GroundKind {
     Original, BarrelCactus, Ocotillo, Gentian, Paintbrush, Lupine, BlackEyedSusan,
     LilyOfTheValley, RedTrillium, Heliconia, SpiderLily
@@ -48,5 +50,5 @@ GroundKind groundKind(const Sample& site, uint32_t seed, double patch);
 bool groundPlant(Mesh&, Vec base, double size, uint32_t seed, double distance,
                  const Sample& site, double patch);
 void grass(Mesh&, Vec base, double height, uint32_t seed, double distance, double patch, double moisture,
-           bool sea);
+           bool sea, int variant = -1);
 } // namespace skybox::plants

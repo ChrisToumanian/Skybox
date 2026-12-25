@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.pandanus",
+  "name": "Pandanus",
+  "kind": "foliage",
+  "species": "pandanus",
+  "radius": 0.23,
+  "height": 4.2,
+  "icon": "icon.png"
+}

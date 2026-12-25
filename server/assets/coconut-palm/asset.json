@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.coconut-palm",
+  "name": "Coconut Palm",
+  "kind": "foliage",
+  "species": "coconut-palm",
+  "radius": 0.18,
+  "height": 5.4,
+  "icon": "icon.png"
+}

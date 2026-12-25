@@ -6,7 +6,7 @@ struct AssetHost {
     Planet planet;
     int port = 25565, maxPlayers = 16;
     std::string bind, tool, triangles, starter, palette = "255 255 255";
-    bool enabled = false, allowFlight = false, allowTeleport = false;
+    bool allowClear = true, enabled = false, allowFlight = false, allowTeleport = false;
     double size = 1, reach = 7;
 
     AssetHost();

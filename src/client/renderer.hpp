@@ -38,6 +38,9 @@ class Renderer {
     bool dirty = true;
     Planet planet;
     std::future<Landscape> job;
+    std::vector<PlantRange> plantRanges;
+    std::vector<uint64_t> whileBuilding;
+    std::shared_ptr<ClearedPlants> cleared = std::make_shared<ClearedPlants>();
     void accept(Landscape&& result, const Blocks& blocks);
     void lighting(const gl::Program& program);
     void project(const gl::Program&, const View&, double aspect);
@@ -47,6 +50,11 @@ public:
     Furniture furniture;
     Block editing{};
     std::vector<Vec> model;
+    void newGarden() { cleared = std::make_shared<ClearedPlants>(); whileBuilding.clear(); }
+    bool removePlant(uint64_t id, bool live);
+    WildHit pickPlant(Vec eye, Vec camera, Vec ray, double range) const {
+        return wildPlant(planet,chart,eye,camera,ray,range,*cleared);
+    }
     Renderer();
     ~Renderer();
     void reset(const Planet&, const Body&, const Blocks&);

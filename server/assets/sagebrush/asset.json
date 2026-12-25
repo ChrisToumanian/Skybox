@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.sagebrush",
+  "name": "Sagebrush",
+  "kind": "foliage",
+  "species": "sagebrush",
+  "radius": 0.28,
+  "height": 0.6,
+  "icon": "icon.png"
+}

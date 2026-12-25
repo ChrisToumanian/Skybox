@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.mesquite",
+  "name": "Mesquite",
+  "kind": "foliage",
+  "species": "mesquite",
+  "radius": 0.22,
+  "height": 3.1,
+  "icon": "icon.png"
+}

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.barrel-cactus",
+  "name": "Barrel Cactus",
+  "kind": "foliage",
+  "species": "barrel-cactus",
+  "radius": 0.21,
+  "height": 0.48,
+  "icon": "icon.png"
+}

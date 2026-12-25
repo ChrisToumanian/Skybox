@@ -1,6 +1,8 @@
 #include "client/plants.hpp"
 #include "scenery.hpp"
 #include <array>
+#include <chrono>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 using namespace skybox;
@@ -216,8 +218,53 @@ static void stretchedBlockCheck() {
     }
 }
 
-int main() {
+static void clearingCheck(bool report) {
+    using namespace std::chrono;
+    const Planet p;
+    const Body b=destination(p,Region::Meadow);
+    Chart chart{b.axes,b.foot};
+    ClearedPlants removed;
+    for (int i=0; i<36 && removed.size()<4; ++i) {
+        Vec ray=b.axes.forward(i*.4,-.67);
+        auto ground=aim(b,i*.4,-.67,p,{},1.,7.);
+        double range=ground.valid ? (ground.point-b.eye()).length() : 7.;
+        auto picked=wildPlant(p,chart,b.eye(),b.eye(),ray,range,removed);
+        if (!picked.id) continue;
+        require(wildPlant(p,chart,b.eye(),picked.point,{},0.,removed,picked.id).id==picked.id,
+                "server could not reproduce clicked plant");
+        require(!wildPlant(p,chart,b.eye(),b.eye(),ray,(picked.point-b.eye()).length()-.01,removed).id,
+                "picked through an obstacle");
+        removed.insert(picked.id);
+        require(!wildPlant(p,chart,b.eye(),picked.point,{},0.,removed,picked.id).id,"removed root returned");
+        if (report) std::cout<<std::setprecision(17)<<"UPROOT "<<picked.id<<' '<<picked.point.x<<' '
+                             <<picked.point.y<<' '<<picked.point.z<<'\n';
+    }
+    require(removed.size()>=2,"no distinct meadow plants picked");
+    if (!report) return;
+    auto measure=[&](const ClearedPlants& cleared) {
+        auto start=steady_clock::now();
+        auto scene=buildLandscape(p,chart,{},cleared);
+        std::cout<<"Landscape "<<cleared.size()<<" removals: "
+                 <<duration_cast<microseconds>(steady_clock::now()-start).count()/1000.
+                 <<" ms, "<<scene.terrain.indices.size()/3<<" triangles\n";
+        return scene.terrain.indices.size();
+    };
+    auto before=measure({});
+    require(measure(removed)<before,"no triangles removed");
+    for (uint64_t id=1;id<=10000;++id) removed.insert(id);
+    for (int i=0;i<4;++i) { measure({}); measure(removed); }
+    auto start=steady_clock::now();
+    for (int n=0;n<40;++n)
+        wildPlant(p,chart,b.eye(),b.eye(),b.axes.forward(n*.18,-.77),7.,removed);
+    std::cout<<"Average local pick (ms) "<<duration_cast<microseconds>(steady_clock::now()-start).count()/40000.<<'\n';
+}
+int main(int argc, char** argv) {
     try {
+        if (argc==2 && std::string(argv[1])=="--clearing") {
+            clearingCheck(true);
+            return 0;
+        }
+        clearingCheck(false);
         stretchedBlockCheck();
         groveCheck();
         auto map = plants::foliageAtlas();

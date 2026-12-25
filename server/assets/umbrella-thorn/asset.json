@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.umbrella-thorn",
+  "name": "Umbrella Thorn",
+  "kind": "foliage",
+  "species": "umbrella-thorn",
+  "radius": 0.2,
+  "height": 3.9,
+  "icon": "icon.png"
+}

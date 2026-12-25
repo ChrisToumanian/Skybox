@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.black-eyed-susan",
+  "name": "Black Eyed Susan",
+  "kind": "foliage",
+  "species": "black-eyed-susan",
+  "radius": 0.19,
+  "height": 0.58,
+  "icon": "icon.png"
+}

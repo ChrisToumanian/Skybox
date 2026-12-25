@@ -2,6 +2,7 @@
 #include "world.hpp"
 #include <future>
 #include <memory>
+#include <unordered_set>
 
 namespace skybox {
 struct Float3 {
@@ -27,11 +28,24 @@ struct Chart {
     Vec toLocal(Vec point) const { return axes.local(point - origin); }
     Vec toWorld(Vec point) const { return origin + axes.world(point); }
 };
+struct PlantRange {
+    uint64_t id;
+    uint32_t first, count;
+};
 struct Landscape {
     Chart chart;
     Vec center;
     Mesh terrain;
+    std::vector<PlantRange> plants;
 };
-Landscape buildLandscape(Planet planet, Chart chart, Vec center);
+using ClearedPlants = std::unordered_set<uint64_t>;
+constexpr size_t maxClearedPlants = 65536;
+struct WildHit {
+    uint64_t id = 0;
+    Vec point{};
+};
+WildHit wildPlant(const Planet&, const Chart&, Vec eye, Vec origin, Vec ray, double limit,
+                  const ClearedPlants&, uint64_t requested = 0);
+Landscape buildLandscape(Planet planet, Chart chart, Vec center, const ClearedPlants& cleared = {});
 void addBlock(Mesh&, const Chart&, const Block&, bool ghost = false);
 } // namespace skybox

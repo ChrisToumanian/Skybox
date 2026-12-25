@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.fir-sapling",
+  "name": "Fir Sapling",
+  "kind": "foliage",
+  "species": "fir-sapling",
+  "radius": 0.13,
+  "height": 2.2,
+  "icon": "icon.png"
+}

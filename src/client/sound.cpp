@@ -5,7 +5,7 @@
 #include <array>
 namespace skybox {
 namespace {
-enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder, Count };
+enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder, Receiver, Count };
 int ground(const Body& b, const Planet& p, const Blocks& blocks) {
     for (const auto& o : blocks) {
         Vec q = o.axes.local(b.foot - o.center);
@@ -21,7 +21,7 @@ int ground(const Body& b, const Planet& p, const Blocks& blocks) {
 struct Sound::Mixer {
     IXAudio2* engine = nullptr;
     IXAudio2MasteringVoice* master = nullptr;
-    IXAudio2SourceVoice* voices[10]{};
+    IXAudio2SourceVoice* voices[11]{};
     std::array<std::vector<BYTE>, Count> clips;
     // Align the impact rather than the beginning of each recording. Values
     // are offsets in milliseconds into the bundled mono recordings.
@@ -50,7 +50,7 @@ struct Sound::Mixer {
         const char* names[] = {"sand0",  "sand1",  "sand2",  "grass0", "grass1", "grass2",
                                "stone0", "stone1", "stone2", "wood0",  "wood1",  "wood2",
                                "jump",   "land",   "place",  "remove", "wind", "thunder"};
-        for (int i = 0; i < Count; ++i) {
+        for (int i = 0; i < Receiver; ++i) {
             // Bundled mono PCM16 files all have a canonical 44 byte RIFF header.
             std::ifstream file(home() / "audio" / (std::string(names[i]) + ".wav"),
                                std::ios::binary | std::ios::ate);
@@ -61,6 +61,17 @@ struct Sound::Mixer {
             clips[i].resize(size_t(length) - 44);
             if (!file.read(reinterpret_cast<char*>(clips[i].data()), std::streamsize(clips[i].size())))
                 return false;
+        }
+        // Mono analog receiver noise. A short FIR cuts the rumble and
+        // highest frequencies. Wrap the taps so the loop has no splice.
+        auto& noise = clips[Receiver];
+        constexpr unsigned samples = 3 * 24000;
+        noise.reserve(samples * 2);
+        auto tap = [=](unsigned i) { return int(hash32(i % samples) & 65535) - 32768; };
+        for (unsigned i = 0; i < samples; ++i) {
+            int sample = (tap(i) + tap(i + 1) - tap(i + 3) - tap(i + 4)) / 5;
+            noise.push_back(BYTE(sample));
+            noise.push_back(BYTE(sample >> 8));
         }
         return true;
     }
@@ -77,11 +88,12 @@ void Sound::start(bool muted) {
         return;
     }
     play(Wind, 0);
+    play(Receiver, 0);
 }
 void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
     if (!mixer)
         return;
-    for (int i = id == Wind ? 0 : 1; i < 10; ++i) {
+    for (int i = id == Wind ? 0 : id == Receiver ? 1 : 2; i < 11; ++i) {
         auto* voice = mixer->voices[i];
         XAUDIO2_VOICE_STATE state{};
         voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
@@ -94,7 +106,7 @@ void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
             buffer.PlayBegin = 24 * Mixer::lead[id];
         buffer.AudioBytes = UINT32(data.size());
         buffer.Flags = XAUDIO2_END_OF_STREAM;
-        if (id == Wind)
+        if (id == Wind || id == Receiver)
             buffer.LoopCount = XAUDIO2_LOOP_INFINITE;
         XAUDIO2_VOICE_DETAILS format{};
         mixer->master->GetVoiceDetails(&format);
@@ -125,6 +137,36 @@ void Sound::ambience(double dt, bool active, bool underwater) {
     mixer->voices[0]->SetVolume(float(wind));
     if (!active)
         stepPhase = 0;
+}
+void Sound::television(double dt, bool active, bool underwater, Vec listener, Vec right, const Blocks& blocks) {
+    // A single shared voice keeps an entire shop of CRTs from adding up to
+    // deafening noise. Amplitude follows the closest set, stereo uses all.
+    double peak = 0, total = 0, pan = 0;
+    if (active && assets[tv].ready) {
+        for (const auto& b : blocks) {
+            if (b.finish != 2 * tv) continue;
+            Vec offset = b.center - listener;
+            double d2 = offset.length2();
+            if (d2 >= 100.) continue;
+            double d = sqrt(d2);
+            double gain = (1. - smooth(5., 10., d)) / (1. + .27 * d2);
+            peak = std::max(peak, gain);
+            total += gain * gain;
+            pan += gain * gain * dot(offset,right) / std::max(.3,d);
+        }
+    }
+    double response = 1. - exp(-dt * 38.);
+    hiss = mix(hiss, peak * (underwater ? .008 : .095), response);
+    balance = mix(balance, total ? .83 * pan / total : 0., response);
+    if (!mixer) return;
+    auto* voice = mixer->voices[1];
+    voice->SetVolume(float(hiss));
+    XAUDIO2_VOICE_DETAILS format{};
+    mixer->master->GetVoiceDetails(&format);
+    if (format.InputChannels == 2) {
+        float stereo[] = {float(1. - std::max(0.,balance)), float(1. + std::min(0.,balance))};
+        voice->SetOutputMatrix(mixer->master,1,2,stereo);
+    }
 }
 void Sound::movement(const Body& before, const Body& after, const Planet& p, const Blocks& blocks,
                      bool sprint) {

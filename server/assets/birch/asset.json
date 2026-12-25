@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.birch",
+  "name": "Birch",
+  "kind": "foliage",
+  "species": "birch",
+  "radius": 0.15,
+  "height": 6.4,
+  "icon": "icon.png"
+}

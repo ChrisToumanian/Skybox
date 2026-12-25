@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.red-maple",
+  "name": "Red Maple",
+  "kind": "foliage",
+  "species": "red-maple",
+  "radius": 0.21,
+  "height": 5.9,
+  "icon": "icon.png"
+}

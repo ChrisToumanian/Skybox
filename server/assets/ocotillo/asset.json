@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.ocotillo",
+  "name": "Ocotillo",
+  "kind": "foliage",
+  "species": "ocotillo",
+  "radius": 0.23,
+  "height": 1.32,
+  "icon": "icon.png"
+}

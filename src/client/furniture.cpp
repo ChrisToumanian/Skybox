@@ -1,4 +1,5 @@
 #include "furniture.hpp"
+#include "plants.hpp"
 #include <objidl.h>
 #include <shlwapi.h>
 #include <wrl/client.h>
@@ -131,6 +132,15 @@ bool texture(GLuint id, const char* data, uint32_t length,
 } // namespace
 
 bool Furniture::load(int slot, const std::string& bytes) {
+    if (foliage(slot)) {
+        if (bytes.size()>40 || bytes.compare(0,4,"OWF1")!=0) return false;
+        auto model = std::make_unique<Model>();
+        double height = 2 * assets[slot].half.y;
+        if (!plants::specimen(model->mesh,bytes.substr(4),height,0.) ||
+            !plants::specimen(model->distant,bytes.substr(4),height,80.)) return false;
+        models[slot]=std::move(model);
+        return true;
+    }
     uint32_t lengths[3]{};
     std::istringstream file(bytes, std::ios::binary);
     if (!file.read(reinterpret_cast<char*>(lengths), sizeof lengths))
@@ -180,7 +190,7 @@ void Furniture::bind(const gl::Program& program, double seconds, int slot) const
         glBindTexture(i == 1 ? array2D : GL_TEXTURE_2D, model.maps[i]);
     }
 }
-void Furniture::add(Mesh& into, const Chart& chart, const Block& b) const {
+void Furniture::add(Mesh& into, const Chart& chart, const Block& b, double distance) const {
     int slot = b.finish / 2;
     if (!models[slot]) {
         // Preserve the saved object and its bounds when the pack is offline.
@@ -190,7 +200,8 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b) const {
         addBlock(into, chart, placeholder);
         return;
     }
-    const auto& model = models[slot]->mesh;
+    const auto& model = foliage(slot) && distance > (assets[slot].half.y>1. ? 48. : 24.)
+                      ? models[slot]->distant : models[slot]->mesh;
     uint32_t start = uint32_t(into.vertices.size());
     Vec s=b.stretch;
     auto resize=[&](Vec p){ return Vec{p.x*s.x,p.y*s.y,p.z*s.z}; };

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.larch",
+  "name": "Larch",
+  "kind": "foliage",
+  "species": "larch",
+  "radius": 0.17,
+  "height": 7,
+  "icon": "icon.png"
+}

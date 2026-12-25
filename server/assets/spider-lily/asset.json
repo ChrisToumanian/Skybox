@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.spider-lily",
+  "name": "Spider Lily",
+  "kind": "foliage",
+  "species": "spider-lily",
+  "radius": 0.19,
+  "height": 0.56,
+  "icon": "icon.png"
+}

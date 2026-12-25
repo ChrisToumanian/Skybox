@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.leafy-shrub",
+  "name": "Leafy Shrub",
+  "kind": "foliage",
+  "species": "leafy-shrub",
+  "radius": 0.29,
+  "height": 0.68,
+  "icon": "icon.png"
+}

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.white-daisies",
+  "name": "White Daisies",
+  "kind": "foliage",
+  "species": "white-daisies",
+  "radius": 0.19,
+  "height": 0.46,
+  "icon": "icon.png"
+}

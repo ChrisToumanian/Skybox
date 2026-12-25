@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.sedge",
+  "name": "Sedge",
+  "kind": "foliage",
+  "species": "sedge",
+  "radius": 0.2,
+  "height": 0.48,
+  "icon": "icon.png"
+}

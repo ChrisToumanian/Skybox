@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.joshua-tree",
+  "name": "Joshua Tree",
+  "kind": "foliage",
+  "species": "joshua-tree",
+  "radius": 0.18,
+  "height": 3.3,
+  "icon": "icon.png"
+}

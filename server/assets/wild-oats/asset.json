@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.wild-oats",
+  "name": "Wild Oats",
+  "kind": "foliage",
+  "species": "wild-oats",
+  "radius": 0.19,
+  "height": 0.56,
+  "icon": "icon.png"
+}

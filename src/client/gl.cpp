@@ -91,6 +91,15 @@ void Geometry::upload(const Mesh& mesh) {
                         reinterpret_cast<void*>(offsetof(Vertex, paint)));
     BindVertexArray(0);
 }
+void Geometry::hide(const PlantRange& range) {
+    // Degenerate just this plant's triangles. No vertex re-upload, GPU readback
+    // or extra draw calls. The next moving terrain ring drops the root entirely.
+    if (!vao || size_t(range.first)+range.count>size_t(count)) return;
+    std::vector<uint32_t> empty(range.count,0);
+    BindVertexArray(vao);
+    BufferSubData(0x8893,range.first*sizeof(uint32_t),empty.size()*sizeof(uint32_t),empty.data());
+    BindVertexArray(0);
+}
 void Geometry::draw() const {
     if (!count)
         return;

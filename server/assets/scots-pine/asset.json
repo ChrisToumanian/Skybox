@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.scots-pine",
+  "name": "Scots Pine",
+  "kind": "foliage",
+  "species": "scots-pine",
+  "radius": 0.17,
+  "height": 7.1,
+  "icon": "icon.png"
+}
