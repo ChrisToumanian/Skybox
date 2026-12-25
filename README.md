@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="src/client/assets/skybox.png" alt="Skybox" width="420">
+  <img src="https://www.zipfx.net/images/skybox/wordmark.webp" alt="Skybox" width="420">
 </h1>
 
 <p align="center">
@@ -23,19 +23,19 @@
 
 Press **M** to follow sunset around the globe or turn on the cloud layer to find local storms. Rain falls in the valleys while snow drifts over the alpine passes. Your structures and last position stay with the world.
 
-![Early light over the sandstone mesas and Joshua trees](src/client/assets/guide/sunrise.jpg)
+![Early light over the sandstone mesas and Joshua trees](https://www.zipfx.net/images/skybox/guide/sunrise.jpg)
 
 | Alpine lake | Pine forest | River crossing |
 | :---: | :---: | :---: |
-| ![Sunrise over the alpine lake](src/client/assets/guide/icefall.jpg) | ![Golden hour in a mountain meadow](src/client/assets/guide/Pines.jpg) | ![Hand-built bridge in the morning light](src/client/assets/guide/bridge-dawn.jpg) |
+| ![Sunrise over the alpine lake](https://www.zipfx.net/images/skybox/guide/icefall.jpg) | ![Golden hour in a mountain meadow](https://www.zipfx.net/images/skybox/guide/Pines.jpg) | ![Hand-built bridge in the morning light](https://www.zipfx.net/images/skybox/guide/bridge-dawn.jpg) |
 
 ### Built in Skybox
 
 | A timber crossing at dusk | Lagoon villa |
 | --- | --- |
-| ![Pier lights along a bridge spanning a river at dusk](src/client/assets/guide/bridge-dusk.jpg) | ![A villa made of stone, white marble and cedar overlooking the lagoon](src/client/assets/guide/villa.jpg) |
+| ![Pier lights along a bridge spanning a river at dusk](https://www.zipfx.net/images/skybox/guide/bridge-dusk.jpg) | ![A villa made of stone, white marble and cedar overlooking the lagoon](https://www.zipfx.net/images/skybox/guide/villa.jpg) |
 | **Lakeside chalet** | **Desert lookout** |
-| ![A timber chalet with a slate roof beside an alpine lake](src/client/assets/guide/chalet.jpg) | ![Sunlit sandstone lookout with a shaded terrace](src/client/assets/guide/terrace.jpg) |
+| ![A timber chalet with a slate roof beside an alpine lake](https://www.zipfx.net/images/skybox/guide/chalet.jpg) | ![Sunlit sandstone lookout with a shaded terrace](https://www.zipfx.net/images/skybox/guide/terrace.jpg) |
 
 These examples use the materials in the Windows download. They were assembled in the in-game screenshot gallery. New worlds start with the starter pier unless the host turns it off.
 
@@ -53,13 +53,13 @@ Press **Esc** for the menu. Closing the client leaves the server running. Use **
 <details>
 <summary>Skybox connection screen</summary>
 
-![Skybox at sunset with the server address, Connect button and username](src/client/assets/guide/welcome.jpg)
+![Skybox at sunset with the server address, Connect button and username](https://www.zipfx.net/images/skybox/guide/welcome.jpg)
 
 </details>
 
 ## Nearby players
 
-![A third-person view of two other players in Meadow](src/client/assets/guide/third-person.jpg)
+![A third-person view of two other players in Meadow](https://www.zipfx.net/images/skybox/guide/third-person.jpg)
 
 You start in third person with a free pointer. Hold the left mouse button and drag to orbit your character. **A** and **D** turn you gradually, even while standing still or backing up. Hold the right mouse button to steer with the mouse and sidestep with **A** and **D**. In first person those keys always sidestep.
 
@@ -96,8 +96,8 @@ Drop a **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.ex
 
 | CRT TV and Lit Table | Jade Cluster |
 | :---: | :---: |
-| ![An animated screen on a glowing orange table at dusk](src/client/assets/guide/studio.jpg) | ![The downloadable Jade Cluster in the inventory and placed in Meadow](src/client/assets/guide/live-jade.jpg) |
-| Both packs come with Skybox. Aim at the tabletop to place the TV, then press **R** to toggle its light. | [Download Jade-Cluster.skypack](https://raw.githubusercontent.com/ChrisToumanian/Skybox/main/examples/Jade-Cluster.skypack) or [inspect the source](https://github.com/ChrisToumanian/Skybox/tree/main/examples/jade). |
+| ![An animated screen on a glowing orange table at dusk](https://www.zipfx.net/images/skybox/guide/studio.jpg) | ![The downloadable Jade Cluster in the inventory and placed in Meadow](https://www.zipfx.net/images/skybox/guide/live-jade.jpg) |
+| Both packs come with Skybox. Aim at the tabletop to place the TV, then press **R** to toggle its light. | [Download Jade-Cluster.skypack](https://www.zipfx.net/downloads/skybox/Jade-Cluster.skypack) or [inspect the source](https://github.com/ChrisToumanian/Skybox/tree/main/examples/jade). |
 
 A pack is a ZIP with a different extension. **Keep `asset.json` at the archive root.** To make a new TV, copy `assets/CRT-TV.skypack`, open the copy as a ZIP, change its `id` and `name` in `asset.json`, and replace `screen.gif`. Repack the files with the `.skypack` extension. Keep the same ID to update an existing object and use a new ID for a separate inventory item.
 
@@ -175,13 +175,13 @@ Place a block, fence or decoration anywhere within reach. The preview follows th
 
 | Inventory | Player |
 | --- | --- |
-| ![Six-column inventory](src/client/assets/guide/workshop.jpg) | ![Player clothing, hand slots and accessory](src/client/assets/guide/player.jpg) |
+| ![Six-column inventory](https://www.zipfx.net/images/skybox/guide/workshop.jpg) | ![Player clothing, hand slots and accessory](https://www.zipfx.net/images/skybox/guide/player.jpg) |
 
-Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Open both windows to drag equipment between them. The first tab, [**Inventory**](src/client/assets/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
+Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Open both windows to drag equipment between them. The first tab, [**Inventory**](https://www.zipfx.net/images/skybox/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
 
 | Play | Menu |
 | --- | --- |
-| ![Ten actions with the gear and backpack buttons](src/client/assets/guide/actions.jpg) | ![Centered menu showing Environment for an admin](src/client/assets/guide/paused.jpg) |
+| ![Ten actions with the gear and backpack buttons](https://www.zipfx.net/images/skybox/guide/actions.jpg) | ![Centered menu showing Environment for an admin](https://www.zipfx.net/images/skybox/guide/paused.jpg) |
 
 **Tab** switches between the two bars. In Play, the flashlight starts in slot **1**. Drag an item from the backpack or an equipped slot to assign an action. Click an action or press its number to use it. **0** activates slot **10**. Drag between actions to swap them or right-click to clear one. A building shortcut takes you straight into Build. The backpack button displays its current key.
 
@@ -191,7 +191,7 @@ The gear or **Esc** opens a centered menu with Settings, Environment for admins,
 - **Decorations** holds the pier light, ceramic pot, CRT TV, lit table and downloaded props. They face you, follow the point under the mouse and sit slightly below the soil.
 - For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. Press **R** on the TV or table to switch its glow on or off. The table uses a single smooth orange shell with diffused internal lighting. The silent 25 fps screen keeps looping with glow off. Each client plays the same 126 frames against server time. The renderer limits local illumination to eight nearby sources shared with pier lights.
-- **Functional** includes the [Rustic Bench](src/client/assets/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the pointer becomes a hand, left-click the bench to sit. Start walking to stand up and walk away.
+- **Functional** includes the [Rustic Bench](https://www.zipfx.net/images/skybox/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the pointer becomes a hand, left-click the bench to sit. Start walking to stand up and walk away.
 - **Equipment** holds the backpack and flashlight. Drag the pack off **Back** to stow it without changing your jacket. **E** still opens your inventory. Equip the flashlight in **Accessory** and press **F** to draw or put it away. The beam follows the lamp in your hand.
 - **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. New players start with the hat in their backpack. Existing outfits are preserved. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
 
@@ -199,7 +199,7 @@ Drag a building item to Main hand or Off hand to save a shortcut. Click an occup
 
 | Placement preview | Move and rotate |
 | --- | --- |
-| ![Concrete placement with the inventory open](src/client/assets/guide/placing.jpg) | ![Gold Turn and teal Tilt controls on a selected block](src/client/assets/guide/rotation.jpg) |
+| ![Concrete placement with the inventory open](https://www.zipfx.net/images/skybox/guide/placing.jpg) | ![Gold Turn and teal Tilt controls on a selected block](https://www.zipfx.net/images/skybox/guide/rotation.jpg) |
 
 The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate**, **5 Paint** and **6 Stretch**. Choose Select and click an existing object to see its move and rotation handles. Drag an arrow to move along its axis or the center to move in the view plane. The gold **Turn** ring rotates around the local vertical. The teal **Tilt** ring pitches the object about its right axis. Each shows its angle in degrees. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
 
@@ -207,7 +207,7 @@ Choose **6 Stretch** and click a building block. Drag **X** and **Z** to change 
 
 | Building materials | Stretch |
 | --- | --- |
-| ![Ten architectural surfaces on thin panels](src/client/assets/guide/surfaces.jpg) | ![Three local axes on a thin concrete wall](src/client/assets/guide/stretch.jpg) |
+| ![Ten architectural surfaces on thin panels](https://www.zipfx.net/images/skybox/guide/surfaces.jpg) | ![Three local axes on a thin concrete wall](https://www.zipfx.net/images/skybox/guide/stretch.jpg) |
 
 ### A timber footbridge
 
@@ -217,13 +217,13 @@ For custom framing, scroll down to **2×4 Board**, **4×4 Timber**, **4×8 Beam*
 
 | Timber span | Rest stop |
 | --- | --- |
-| ![Wooden footbridge with X-braced sides and timber piles](src/client/assets/guide/bridge.jpg) | ![Explorer resting on a two-plank bench](src/client/assets/guide/bench-sit.jpg) |
+| ![Wooden footbridge with X-braced sides and timber piles](https://www.zipfx.net/images/skybox/guide/bridge.jpg) | ![Explorer resting on a two-plank bench](https://www.zipfx.net/images/skybox/guide/bench-sit.jpg) |
 
 **M** opens Map centered on you. Drag to pan and use the wheel to zoom. The house marks the shared spawn. On worlds with random spawns, it marks your entry point for this session until an admin sets a spawn. The map shows daylight, night and the moving twilight boundary. Toggle the cloud in the lower right to see cloud cover, rain and thunderstorms.
 
 | Day and night | Weather radar |
 | --- | --- |
-| ![The sun and the dark side of the planet](src/client/assets/guide/map-day-night.jpg) | ![Clouds and rain over the terrain](src/client/assets/guide/map-radar.jpg) |
+| ![The sun and the dark side of the planet](https://www.zipfx.net/images/skybox/guide/map-day-night.jpg) | ![Clouds and rain over the terrain](https://www.zipfx.net/images/skybox/guide/map-radar.jpg) |
 
 Tap **Space** once per jump. You can clear a metre-high block and fall without taking damage. Sprints top out at 6.4 m/s by default. Footfalls use quieter, surface-specific sounds timed to your stride. Rain and underwater particles move in the 3D scene. Badlands have eroded shelves and fine strata. Sun shadows fade between updates, and the flashlight has a warm central beam and a softer outer ring.
 
@@ -233,29 +233,29 @@ In **Settings**, choose Off, Standard or High anti-aliasing. High renders at 1.5
 
 New ocean planets start from five to nine continental cores. Their coastlines may split or merge. Small islands form along the shelves. River channels follow drainage basins to the sea and use the same swimmable water level as the ocean. The default 45 km radius gives a circumference of about 283 km (176 miles).
 
-The sun follows one planet-wide orbit. Local solar time depends on longitude. Stars turn across the night sky with a faint Milky Way, an occasional meteor and one bright amber planet. Wispy cirrus, low cloud banks and taller clouds follow local conditions. Rain turns to [drifting snow](src/client/assets/guide/snow.jpg) across the snowline, including during storms. Lightning touches the ground or sea. Thunder arrives after the sound has crossed the distance to your character at 343 metres per second.
+The sun follows one planet-wide orbit. Local solar time depends on longitude. Stars turn across the night sky with a faint Milky Way, an occasional meteor and one bright amber planet. Wispy cirrus, low cloud banks and taller clouds follow local conditions. Rain turns to [drifting snow](https://www.zipfx.net/images/skybox/guide/snow.jpg) across the snowline, including during storms. Lightning touches the ground or sea. Thunder arrives after the sound has crossed the distance to your character at 343 metres per second.
 
 | Storm | Night |
 | --- | --- |
-| ![A branching strike reaching the hills](src/client/assets/guide/storm.jpg) | ![The night sky through the palms](src/client/assets/guide/night-stars.jpg) |
+| ![A branching strike reaching the hills](https://www.zipfx.net/images/skybox/guide/storm.jpg) | ![The night sky through the palms](https://www.zipfx.net/images/skybox/guide/night-stars.jpg) |
 
 In **Cove**, look across the water to see the cloud banks catch the light. Turn uphill to see wind ripples and clusters of small stones in the sand. The client generates small, repeating textures at startup. Cloud shading follows the sun, and the ground detail softens with distance. On continental worlds, the shared terrain sampler shapes stepped sandstone caps, side ridges and glacial basins above the riverbanks. Older coastal and desert-only worlds retain their original elevations.
 
 | Sandstone country | Alpine water |
 | --- | --- |
-| ![A traveler among Joshua trees and desert mesas](src/client/assets/guide/joshua.jpg) | ![Snow accumulating in sheltered mountain gullies](src/client/assets/guide/icefields.jpg) |
+| ![A traveler among Joshua trees and desert mesas](https://www.zipfx.net/images/skybox/guide/joshua.jpg) | ![Snow accumulating in sheltered mountain gullies](https://www.zipfx.net/images/skybox/guide/icefields.jpg) |
 
 A short runoff pass on each terrain mesh traces drainage paths and loose rock deposits. The renderer projects rock texture from three directions, shades hollows at the foot of cliffs and varies snow cover by slope, altitude and shelter. These surface details are visual. The server and client use the same underlying heights for walking and placing objects.
 
 | The high divide | A storm in the badlands |
 | --- | --- |
-| ![A traveler crossing a snow slope below a rocky ridge](src/client/assets/guide/divide.jpg) | ![Storm clouds above the desert](src/client/assets/guide/stormheads.jpg) |
+| ![A traveler crossing a snow slope below a rocky ridge](https://www.zipfx.net/images/skybox/guide/divide.jpg) | ![Storm clouds above the desert](https://www.zipfx.net/images/skybox/guide/stormheads.jpg) |
 
 In cold uplands, long ridges branch into shorter spurs. The terrain generator samples along the downhill direction to cut narrower gullies into the slopes. This approximates erosion without running a full simulation when a player explores a new area. Wind-exposed rock shows through the snow and mist gathers in valleys.
 
-The [flashlight](src/client/assets/guide/torch-first.jpg) and backpack are visible to nearby players. On dry ground use [`/sit`](src/client/assets/guide/sit.jpg), [`/kneel`](src/client/assets/guide/kneel.jpg) or [`/sleep`](src/client/assets/guide/sleep.jpg). The explorer rolls onto her side and closes her eyes to sleep. Movement brings her back to her feet.
+The [flashlight](https://www.zipfx.net/images/skybox/guide/torch-first.jpg) and backpack are visible to nearby players. On dry ground use [`/sit`](https://www.zipfx.net/images/skybox/guide/sit.jpg), [`/kneel`](https://www.zipfx.net/images/skybox/guide/kneel.jpg) or [`/sleep`](https://www.zipfx.net/images/skybox/guide/sleep.jpg). The explorer rolls onto her side and closes her eyes to sleep. Movement brings her back to her feet.
 
-The explorer leans into slopes and changes stride while running or stepping sideways. See the [mountain pass](src/client/assets/guide/cirque.jpg), [sandstone cliffs](src/client/assets/guide/spires.jpg) and [alpine shoreline](src/client/assets/guide/moraine.jpg).
+The explorer leans into slopes and changes stride while running or stepping sideways. See the [mountain pass](https://www.zipfx.net/images/skybox/guide/cirque.jpg), [sandstone cliffs](https://www.zipfx.net/images/skybox/guide/spires.jpg) and [alpine shoreline](https://www.zipfx.net/images/skybox/guide/moraine.jpg).
 
 ## Groves and coastal details
 
@@ -297,7 +297,7 @@ To change planets, enter a different seed or use **Random**. Choose **Regenerate
 
 | Environment | Spawn | Map teleport |
 | --- | --- | --- |
-| ![World controls for time, weather and seed](src/client/assets/guide/admin-world.jpg) | ![A house marks the shared spawn](src/client/assets/guide/map-spawn.jpg) | ![Teleport beside the selected location](src/client/assets/guide/map-teleport.jpg) |
+| ![World controls for time, weather and seed](https://www.zipfx.net/images/skybox/guide/admin-world.jpg) | ![A house marks the shared spawn](https://www.zipfx.net/images/skybox/guide/map-spawn.jpg) | ![Teleport beside the selected location](https://www.zipfx.net/images/skybox/guide/map-teleport.jpg) |
 
 ### World settings
 
@@ -408,12 +408,12 @@ The integration test exercises player movement, inventory, building, multiplayer
 - `src/client/` contains the Win32 window, raw mouse input, inventory, equipment, map, editing controls, XAudio2 playback, OpenGL loader, background terrain meshing and GLSL shaders. The renderer draws concentric terrain rings, shadow maps, a procedural sunset sky and contact shading.
 - `server/` contains default settings, the Python host, the three starter packs. `tests/` contains the unit and integration checks.
 
-The connection screen and this guide share the [Skybox wordmark](src/client/assets/skybox.png). The Windows build includes it in `engine/assets`.
+The connection screen and this guide share the [Skybox wordmark](https://www.zipfx.net/images/skybox/wordmark.webp). The Windows build includes it in `engine/assets`.
 
 The furniture exporter in `tools/furniture.py` runs offline in Blender. `tools/icons.ps1` rebuilds the Windows icon resources. Neither is required to run the game.
 
 Waves, weather and lighting are visual effects. Swimming uses mean sea level. The clock restarts when the server restarts. A Linux port remains future work.
 
 <p align="center">
-  <a href="https://github.com/ChrisToumanian/Skybox"><img src="src/client/assets/skybox.png" alt="Skybox on GitHub" width="110"></a>
+  <a href="https://github.com/ChrisToumanian/Skybox"><img src="https://www.zipfx.net/images/skybox/wordmark.webp" alt="Skybox on GitHub" width="110"></a>
 </p>

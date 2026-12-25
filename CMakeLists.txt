@@ -49,6 +49,9 @@ install(DIRECTORY DESTINATION worlds)
 # The same artwork is available to the in-game menu and the offline README.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS README.md)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/README.md" guide)
+# Keep the portable guide offline even though GitHub uses the ZipFX image URLs.
+string(REPLACE "https://www.zipfx.net/images/skybox/guide/" "src/client/assets/guide/" guide "${guide}")
+string(REPLACE "https://www.zipfx.net/images/skybox/wordmark.webp" "src/client/assets/skybox.png" guide "${guide}")
 # Only ship the screenshots actually referenced by this version of the guide.
 string(REGEX MATCHALL "src/client/assets/guide/[a-zA-Z0-9_-]+[.]jpg" guide_images "${guide}")
 list(REMOVE_DUPLICATES guide_images)
