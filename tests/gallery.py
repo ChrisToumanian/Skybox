@@ -20,6 +20,8 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
     subprocess.run([stage / "Skybox.exe", "--gallery", folder], check=True, timeout=90)
     assert (folder / "screen-warm.png").read_bytes() != (folder / "screen-blue.png").read_bytes()
     assert (folder / "studio-blue.png").read_bytes() != (folder / "studio-off.png").read_bytes()
+    for view in ("joshua", "spires", "mesas", "explorer", "icefields", "moraine", "inlet"):
+        assert (folder / f"{view}.png").stat().st_size > 50000, f"Missing or blank view: {view}"
     print((folder / "landscapes.txt").read_text())
     for screenshot in folder.glob("*.png"):
         screenshot.replace(dest / screenshot.name)

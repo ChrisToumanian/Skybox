@@ -177,7 +177,7 @@ class Game {
     double elapsed = 0, packetTime = 0, pingTime = 0, notice = 0;
     double epoch = now(), lastLook = 0;
     bool showPlayers = true, checkFloor = true;
-    int jumpBuffer = 0;
+    bool jumpPressed = false;
     struct Remote {
         Visitor shown, target;
         double received = 0;
@@ -212,20 +212,23 @@ class Game {
         view.hit = {};
         view.fade = 0;
     }
+    void releaseControls() {
+        std::fill_n(keys, 256, false);
+        win.capture(false);
+        wheel = 0;
+        jumpPressed = false;
+        drop();
+        clearPreview();
+        ui.hover = 0;
+    }
     void clearInput() {
+        releaseControls();
         ui.chatting = false;
         ui.chatScroll = 0;
         ui.chatInput.clear();
         ++ui.chatRevision;
-        std::fill_n(keys, 256, false);
-        win.capture(false);
-        wheel = 0;
         continueId = 0;
-        jumpBuffer = 0;
-        drop();
-        clearPreview();
-        ui.hover = 0;
-        ui.world.sliding = ui.targetMap = false;
+        ui.targetMap = false;
     }
     void syncCursor() {
         ui.firstPerson = zoomSteps == 0;
@@ -234,7 +237,7 @@ class Game {
                     GetForegroundWindow() == win.hwnd;
         if (win.captured == lock) return;
         win.capture(lock);
-        if (!lock) {
+        if (!lock && GetForegroundWindow() == win.hwnd) {
             POINT p{win.w / 2, win.h / 2};
             ClientToScreen(win.hwnd, &p);
             SetCursorPos(p.x, p.y);
@@ -244,8 +247,6 @@ class Game {
     void play() {
         clearInput();
         ui.page = ui.toolsOpen ? Page::Build : Page::Play;
-        if (!testing && GetForegroundWindow() != win.hwnd)
-            ui.page = Page::Paused;
         syncCursor();
     }
     ProfileSlot profileSlot;
@@ -625,8 +626,8 @@ class Game {
                 return false;
             if (ui.flying != enabled) {
                 view.body.velocity = {};
-                view.body.jumpGrace = 0;
-                jumpBuffer = 0;
+                view.body.jumpGrace = view.body.jumpBuffer = 0;
+                jumpPressed = false;
                 checkFloor = true;
                 message(enabled ? "Flying" : "Flight off", 1.35);
             }
@@ -675,6 +676,7 @@ class Game {
             view.body = {orient(unit(foot), east), foot};
             previousFoot = foot;
             elapsed = 0;
+            jumpPressed = false;
             pending.clear();
             nearby.clear();
             view.visitors.clear();
@@ -753,7 +755,7 @@ class Game {
             updateCamera(1.);
             play();
             if (saveProfile())
-                message(keyName(ui.physical('E')) + "   Inventory      " + keyName(ui.physical(VK_TAB)) +
+                message(keyName(ui.physical('E')) + "   Backpack      " + keyName(ui.physical(VK_TAB)) +
                             "   Build      " + keyName(ui.physical('M')) + "   Map      F1   Controls",
                         5);
             else
@@ -770,10 +772,12 @@ class Game {
                 return false;
             while (!pending.empty() && pending.front().seq <= ack)
                 pending.pop_front();
-            int grace = 0;
+            int grace = 0, buffered = 0;
             data >> std::ws;
             if (!data.eof() && (!(data >> grace) || grace<0 || grace>Body::graceTicks)) return false;
-            view.body = {orient(unit(foot), east), foot, velocity, grace};
+            data >> std::ws;
+            if (!data.eof() && (!(data >> buffered) || buffered<0 || buffered>Body::bufferTicks)) return false;
+            view.body = {orient(unit(foot), east), foot, velocity, grace, buffered};
             for (auto& input : pending)
                 predict(input);
         } else if (key == "ERROR") {
@@ -945,15 +949,26 @@ class Game {
             m.strafe = keys[ui.physical('D')] - keys[ui.physical('A')];
             m.sprint = keys[ui.physical(VK_SHIFT)];
             m.flying = ui.flying;
+            // Turn on the fixed movement tick so prediction and the server
+            // both follow the same arc at any render rate. A held left drag
+            // orbits independently, so let the player turn beneath it.
+            if (m.forward > 0 && m.strafe && !ui.firstPerson && !m.flying && !view.body.swimming(planet)) {
+                constexpr double turnRate = 6.28318530718 / 3.;  // 120 degrees per second
+                const double angle = m.strafe * turnRate * tick;
+                if (cameraButton == WM_LBUTTONDOWN)
+                    orbit = remainder(orbit - angle, 6.28318530718);
+                else
+                    view.yaw = remainder(view.yaw + angle, 6.28318530718);
+                m.strafe = 0;
+            }
             m.vertical = ui.flying ? keys[ui.physical(VK_SPACE)] - keys[ui.physical(VK_SHIFT)]
                          : view.body.swimming(planet)
                              ? keys[ui.physical(VK_SPACE)] - keys[ui.physical(VK_CONTROL)]
-                             : int(jumpBuffer && (view.body.jumpGrace || view.body.velocity.length2()<1.e-10));
-            if (m.vertical || ui.flying || view.body.swimming(planet)) jumpBuffer=0;
-            else if (jumpBuffer) --jumpBuffer;
+                             : int(jumpPressed);
+            jumpPressed = false;
             m.pitch = view.pitch;
             if (!m.forward && !m.strafe && !m.vertical && !view.body.swimming(planet) && !checkFloor &&
-                view.body.velocity.length2() == 0)
+                !view.body.jumpBuffer && view.body.velocity.length2() == 0)
                 continue;
             checkFloor = false;
             m.seq = ++sequence;
@@ -1025,7 +1040,8 @@ class Game {
             if (renderer->editing.id != e.preview.id || renderer->editing.paint != e.preview.paint ||
                 renderer->editing.finish != e.preview.finish ||
                 (renderer->editing.center - e.preview.center).length2() > 1.e-14 ||
-                (renderer->editing.axes.x - e.preview.axes.x).length2() > 1.e-14) {
+                (renderer->editing.axes.x - e.preview.axes.x).length2() > 1.e-14 ||
+                (renderer->editing.axes.y - e.preview.axes.y).length2() > 1.e-14) {
                 renderer->editing = e.preview;
                 renderer->changed(blocks);
             }
@@ -1042,6 +1058,7 @@ class Game {
     // A single gate for picking, previews and every world action.
     bool canPoint() const {
         return ui.page == Page::Build && zoomSteps && ui.drag < 0 && ui.canBuild() && net &&
+               (testing || GetForegroundWindow() == win.hwnd) &&
                !ui.worldInput() && !cameraButton && !scrolling && !ui.world.sliding &&
                ui.mx >= 0 && ui.my >= 0 && ui.mx < win.w && ui.my < win.h &&
                hitButton(win.w, win.h, ui.mx, ui.my, ui) == None;
@@ -1124,7 +1141,7 @@ class Game {
         pickYaw = yaw;
         pickPitch = pitch;
         clearPreview();
-        jumpBuffer = 0;
+        jumpPressed = false;
         ui.page = Page::Edit;
         ui.edit = {};
         ui.edit.preview = ui.edit.source = b;
@@ -1138,6 +1155,7 @@ class Game {
         if (e.valid) {
             e.savedOffset = e.offset;
             e.savedRotation = e.rotation;
+            e.savedTilt = e.tilt;
         }
     }
     void endPreview() {
@@ -1155,6 +1173,7 @@ class Game {
         const auto& e = ui.edit;
         // Keep the last valid pose if the drag ended inside an obstruction.
         bool changed = e.savedOffset.length2() > 1.e-12 || fabs(e.savedRotation) > 1.e-7 ||
+                       fabs(e.savedTilt) > 1.e-7 ||
                        e.preview.paint != e.source.paint || e.preview.finish != e.source.finish;
         if (!changed && keepSelection && e.valid) {
             drop();
@@ -1164,12 +1183,12 @@ class Game {
             if (keepSelection)
                 continueId = e.source.id;
             if (e.preview.finish != e.source.finish)
-                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.savedOffset,
-                              e.savedRotation, pickYaw, pickPitch, e.preview.paint,
+                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
+                              e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
                               1 - e.preview.finish % 2);
             else
-                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.savedOffset,
-                              e.savedRotation, pickYaw, pickPitch, e.preview.paint);
+                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
+                              e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint);
         }
         endPreview();
     }
@@ -1311,7 +1330,7 @@ class Game {
                 } else
                     setEquipped(id, item);
             } else if (ui.origin >= 0 && ui.catalog() &&
-                       (id == PanelBody || isItem(id) || (id >= BuildingTab && id <= ClothingTab))) {
+                       (id == PanelBody || isItem(id) || (id >= InventoryTab && id <= ClothingTab))) {
                 if (isAction(ui.origin)) {
                     ui.shortcuts[ui.origin-ActionSlot] = 0;
                     saveProfile();
@@ -1529,9 +1548,9 @@ class Game {
                 ui.tool = false;
 
                 clearPreview();
-            } else if (id >= BuildingTab && id <= ClothingTab) {
-                if (ui.category != id - BuildingTab) ui.scroll = 0;
-                ui.category = id - BuildingTab;
+            } else if (id >= InventoryTab && id <= ClothingTab) {
+                if (ui.category != id) ui.scroll = 0;
+                ui.category = static_cast<Button>(id);
                 clearPreview();
             } else if (isItem(id) && id - Item >= flashlightItem) {
                 int item = id - Item;
@@ -1544,7 +1563,7 @@ class Game {
                 ui.attached = ui.tool = ui.available(ui.material);
                 clearPreview();
             } else if (ui.page == Page::Edit) {
-                if (id >= Axis && id < Axis + 5) {
+                if (id >= Axis && id < Axis + EditTool::handleCount) {
                     ui.edit.start(id - Axis, ui.mx, ui.my);
                     if (!testing)
                         SetCapture(win.hwnd);
@@ -1764,7 +1783,7 @@ class Game {
             return;
         }
         if (key == VK_SPACE && (ui.page == Page::Play || ui.page == Page::Build)) {
-            if (!ui.flying && !view.body.swimming(planet)) jumpBuffer = 7;
+            if (!ui.flying && !view.body.swimming(planet)) jumpPressed = true;
             return;
         }
         if (ui.buildMode()) {
@@ -1959,9 +1978,14 @@ class Game {
                 projectEdit();
             break;
         case WM_KILLFOCUS:
-            clearInput();
-            if (ui.page == Page::Play)
-                ui.page = Page::Paused;
+            releaseControls();
+            break;
+        case WM_SETFOCUS:
+            syncCursor();
+            break;
+        case WM_MOUSEACTIVATE:
+            // Returning to a build with a click must not place or erase an item.
+            if (ui.buildMode() && LOWORD(lp) == HTCLIENT) return MA_ACTIVATEANDEAT;
             break;
         case WM_KEYUP:
             if (wp < 256)
@@ -2002,6 +2026,7 @@ class Game {
             ui.drag = ui.origin = -1;
             return 0;
         case WM_MOUSEWHEEL:
+            if (!testing && GetForegroundWindow() != win.hwnd) return 0;
             if (ui.chatting) {
                 POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
                 ScreenToClient(win.hwnd,&p);
@@ -2100,7 +2125,7 @@ class Game {
                 } else if (msg == WM_RBUTTONDOWN && (isHand(ui.hover) || isGarment(ui.hover) || ui.hover == Accessory))
                     setEquipped(ui.hover, -1);
                 else if (!ui.firstPerson && !ui.worldInput() &&
-                         (ui.hover == None || (ui.hover >= Axis && ui.hover < Axis + 5)))
+                         (ui.hover == None || (ui.hover >= Axis && ui.hover < Axis + EditTool::handleCount)))
                     beginTurn(msg);
             }
             return 0;
@@ -2190,6 +2215,39 @@ class Game {
         capture("join");
         if (!zoomSteps || ui.firstPerson || !view.cameraOffset.length2())
             throw std::runtime_error("Expected a third-person spawn");
+        const double initialYaw = facing();
+        keys[ui.physical('W')] = keys[ui.physical('D')] = true;
+        simulate(tick);
+        if (pending.empty() || pending.back().strafe || pending.back().forward != 1 ||
+            remainder(pending.back().yaw - initialYaw, 6.28318530718) < .01)
+            throw std::runtime_error("Expected W+D to turn right while walking");
+        keys[ui.physical('D')] = false;
+        keys[ui.physical('A')] = true;
+        simulate(tick);
+        if (pending.back().strafe || fabs(remainder(facing()-initialYaw,6.28318530718)) > .001)
+            throw std::runtime_error("Expected W+A to turn left while walking");
+        keys[ui.physical('W')] = false;
+        simulate(tick);
+        if (pending.back().strafe != -1 || fabs(remainder(facing()-initialYaw,6.28318530718)) > .001)
+            throw std::runtime_error("Expected A alone to strafe");
+        beginTurn(WM_LBUTTONDOWN);
+        dispatch(WM_KILLFOCUS,0,0);
+        dispatch(WM_SETFOCUS,0,0);
+        if (ui.page != Page::Play || cameraButton || keys[ui.physical('A')])
+            throw std::runtime_error("Lost focus while steering");
+        dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,24*WHEEL_DELTA),0);
+        keys[ui.physical('W')] = keys[ui.physical('D')] = true;
+        simulate(tick);
+        if (!ui.firstPerson || pending.back().strafe != 1 ||
+            fabs(remainder(facing()-initialYaw,6.28318530718)) > .001)
+            throw std::runtime_error("Expected first-person W+D to strafe");
+        dispatch(WM_KILLFOCUS,0,0);
+        dispatch(WM_SETFOCUS,0,0);
+        if (ui.page != Page::Play || !ui.firstPerson || keys[ui.physical('W')])
+            throw std::runtime_error("Lost focus in first person");
+        dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,-followSteps*WHEEL_DELTA),0);
+        waitFor([&] { return pending.empty(); });
+        report << "PASS: third-person turning, strafing and focus changes" << std::endl;
         net->sendLine("GO", "Meadow");
         waitFor([&]() { return ui.message == "Meadow"; });
         waitFor([&]() { return nearby.size() == 2; });
@@ -2263,6 +2321,8 @@ class Game {
             throw std::runtime_error("Default mode should be Play");
         keyDown('E');
         capture("inventory");
+        if (!ui.catalog() || ui.category != InventoryTab || ui.items() || ui.overflow())
+            throw std::runtime_error("Backpack should start on an empty Inventory tab");
         if (!ui.admin || !ui.canWood || !ui.canFurnish)
             throw std::runtime_error("Server features");
         keyDown('P');
@@ -2339,6 +2399,9 @@ class Game {
         if (ui.outfit != 63)
             throw std::runtime_error("Failed to equip hat");
         capture("clothing");
+        mouseClick(InventoryTab);
+        if (ui.category != InventoryTab || ui.items() || ui.scroll)
+            throw std::runtime_error("Expected empty Inventory after changing tabs");
         mouseClick(BuildingTab);
         // The first six tools share a row. The TV starts the next row.
         auto firstItem = locate(Item+1), sixthItem = locate(Item+5), seventhItem = locate(Item+7);
@@ -2388,6 +2451,10 @@ class Game {
         if (!ui.catalog() || canPoint()) throw std::runtime_error("Inventory input leaked");
         mouseClick(Item + 1);
         capture("workshop");
+        dispatch(WM_KILLFOCUS,0,0);
+        dispatch(WM_SETFOCUS,0,0);
+        if (!ui.buildMode() || !ui.catalog() || ui.category != BuildingTab || !ui.tool)
+            throw std::runtime_error("Lost backpack or build selection on focus change");
         keyDown('P');
         if (!ui.gear() || !ui.buildMode())
             throw std::runtime_error("Player window hid build tools");
@@ -2425,7 +2492,7 @@ class Game {
         if (ui.aa != 2 || ui.hands[0] != 1 || ui.buildMode() || ui.tool)
             throw std::runtime_error("Profile or exit failed");
         keyDown(VK_TAB);
-        if (!ui.buildMode() || ui.category != 0)
+        if (!ui.buildMode() || ui.category != BuildingTab)
             throw std::runtime_error("Build shortcut");
         keyDown('M');
         keyDown('M');
@@ -2648,9 +2715,27 @@ class Game {
             dispatch(WM_LBUTTONUP, 0, MAKELPARAM(int(end.x),int(end.y)));
         };
         capture("editor");
-        handleDrag({80, 0, 0}, {65, 47, 0}, 3);
+        keyDown('4');
+        if (ui.page != Page::Edit || ui.mode != 2 ||
+            ui.edit.hit(ui.edit.center.x, ui.edit.center.y, ui.mode) >= 0)
+            throw std::runtime_error("Rotate tool did not isolate rotation rings");
+        capture("rotation");
+        keyDown('2');
+        auto turnRing = [&](int i, double radians) {
+            auto ring = ui.edit.rings[i];
+            for (int k = 0; k < 36; ++k) {
+                double angle = k * .174532925;
+                auto start = ring.at(angle);
+                if (ui.edit.rings[1-i].distance(start) < 12.) continue;
+                handleDrag(start, ring.at(angle + ring.sign * radians), i ? 5 : 3);
+                return;
+            }
+            throw std::runtime_error("Rotation rings overlap");
+        };
+        turnRing(0, .64);
+        turnRing(1, .39);
         handleDrag(ui.edit.directions[0] * 113, ui.edit.directions[0] * 159, 0);
-        if (!ui.edit.valid || ui.edit.rotation < .5 || ui.edit.offset.x < .06)
+        if (!ui.edit.valid || ui.edit.rotation < .5 || ui.edit.tilt < .3 || ui.edit.offset.x < .06)
             throw std::runtime_error("Invalid editing preview");
         capture("editor-drag");
         auto changed = ui.edit.preview;
@@ -2659,7 +2744,8 @@ class Game {
         pointer(GET_X_LPARAM(bar),GET_Y_LPARAM(bar));
         dispatch(WM_MOUSEWHEEL, MAKEWPARAM(0, 120), 0);
         waitFor([&]() {
-            return ui.page == Page::Edit && (blocks.back().axes.x - changed.axes.x).length() < .00001;
+            return ui.page == Page::Edit && (blocks.back().axes.x - changed.axes.x).length() < .00001 &&
+                   (blocks.back().axes.y - changed.axes.y).length() < .00001;
         });
         if (ui.mode != 3 || ui.firstPerson)
             throw std::runtime_error("Wheel save");
@@ -2670,7 +2756,7 @@ class Game {
         waitFor([&]() { return blocks.back().paint == 6; });
         if (ui.page != Page::Build || (blocks.back().center - changed.center).length() > .00001)
             throw std::runtime_error("Server disagreed with edit");
-        report << "PASS: mouse-look, rotation ring, axis drag, paint, E, wheel and Escape autosave"
+        report << "PASS: mouse-look, two rotation rings, axis drag, paint, E, wheel and Escape autosave"
                << std::endl;
         pointAt(blocks.back().center);
         button(Item + 1);
@@ -3272,9 +3358,14 @@ class Game {
         vista("glacial", {-.2147315502311,-.9419525128906,.2581004161068},1.36,-.09,7.65);
         vista("icefall", {-.2147315502311,-.9419525128906,.2581004161068},2.1,.025,16.);
         vista("icefields", {-.2147315502311,-.9419525128906,.2581004161068},2.49,-.094,10.2);
+        vista("moraine", {-.2155509015796,-.9419522622124,.2574174518971},1.67,-.123,11.25);
+        vista("inlet", {-.2143381063433,-.9425218834462,.2563428863731},1.83,-.106,13.15);
         vista("lake",{-.43238508084,-.83640810421,.33684510546},-.72,-.087,8.35);
         vista("mesas",{.6740821018803,-.3124075088254,.6693391280615},.84,-.18,7.08);
         vista("overlook",{.65404329659,-.33190102731,.6797566287},0,-.18,6.83);
+        view.yaw=-2.47;
+        updateCamera(1);
+        capture("joshua");
         view.yaw=-1.04;
         updateCamera(1);
         capture("bluffs");

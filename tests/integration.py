@@ -15,7 +15,7 @@ class Client:
     def __init__(self, port, player=''):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
-        self.send("HELLO 6 " + player)
+        self.send("HELLO 7 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
@@ -146,12 +146,12 @@ def check(source, path):
         assert a.foot != b.foot
         # Older prediction clients would use different walking heights.
         with socket.create_connection(("127.0.0.1", port), timeout=4) as previous:
-            previous.sendall(b"HELLO 5 OlderTerrain\n")
+            previous.sendall(b"HELLO 6 OlderTerrain\n")
             assert previous.recv(1) == b""
 
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 6 {name}\n".encode())
+                duplicate.sendall(f"HELLO 7 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""
@@ -206,7 +206,7 @@ def check(source, path):
                 dark = a.read("BLOCK")
                 assert b.read("BLOCK") == dark and int(dark[12]) == 2*material + 1, dark
                 time.sleep(.08)
-                a.send(f"EDIT {prop[1]} {' '.join(prop[2:8])} 0 0 0 .2 {a.aim_at(prop)} 0 1")
+                a.send(f"EDIT {prop[1]} {' '.join(prop[2:11])} 0 0 0 .2 .17 {a.aim_at(prop)} 0 1")
                 lit = a.read("BLOCK")
                 assert b.read("BLOCK") == lit and int(lit[12]) == 2*material, lit
             time.sleep(.08)
@@ -220,17 +220,22 @@ def check(source, path):
         # second client sees the new pose and the journal retains the object ID.
         assert "EDIT" in a.world and "WEAR" in a.world
         previous = persistent
-        edit = f"EDIT {previous[1]} {' '.join(previous[2:8])} 0 .12 0 .55 {a.aim_at(previous)} 6"
+        edit = f"EDIT {previous[1]} {' '.join(previous[2:11])} 0 .12 0 .55 .31 {a.aim_at(previous)} 6"
         time.sleep(.09)
         a.send(edit)
         persistent = a.read("BLOCK")
         assert persistent == b.read("BLOCK") and persistent[1] == previous[1]
         assert abs(math.dist(list(map(float, previous[2:5])),list(map(float,persistent[2:5])))-.12)<1e-5
         assert persistent[5:8] != previous[5:8]
+        assert persistent[8:11] != previous[8:11]
         assert persistent[-1]=="6"
         time.sleep(.09)
         a.send(edit)
         a.read("NOTE") # stale original pose refused
+        time.sleep(.09)
+        a.send(f"EDIT {persistent[1]} {' '.join(persistent[2:8])} {' '.join(previous[8:11])} "
+               f"0 0 0 0 .18 {a.aim_at(persistent)} 6")
+        a.read("NOTE") # stale tilt alone refused
         assert a.world[1]=="1" and a.triangles==1008
         # Weather, build and glow changes must remain independent of player files.
         saved = [persistent]
@@ -288,6 +293,19 @@ def check(source, path):
     yaml.write_text(yaml.read_text().replace("4567", "5678").replace("ocean: true",""))
     with host(path, port) as (a, b):
         assert not a.blocks and not b.blocks and a.world[1] == "0" and not a.places
+        # Exhaust the server's 30-tick burst allowance, then tap Space.
+        # No early movement, and the next paid walking tick must launch.
+        burst = "".join(f"MOVE {i} 0 0 0 0 0 0\n" for i in range(1, 40))
+        a.send(burst + "MOVE 40 0 1 0 0 1 0")
+        pose = a.read("POSE")
+        while int(pose[1]) < 40:
+            pose = a.read("POSE")
+        assert int(pose[12]) > 0 and math.dist(a.foot, tuple(map(float, pose[2:5]))) < .001, pose
+        time.sleep(.04)
+        a.send("MOVE 41 0 1 0 0 0 0")
+        pose = a.read("POSE")
+        assert int(pose[12]) == 0 and math.hypot(*map(float, pose[2:5])) > math.hypot(*a.foot) + .08, pose
+        print("PASS: walking jump survives a burst of movement packets")
     if "--graphics" in sys.argv:
         yaml.write_text((source/"world.yaml").read_text().replace("bind: 0.0.0.0","bind: 127.0.0.1").replace("25565",str(port)).replace("weather: 0","weather: 1").replace("start_hour: 6.75", "start_hour: 8.35"))
         shutil.copyfile(source/"assets"/"Blocks.skypack", pack)

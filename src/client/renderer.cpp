@@ -308,10 +308,11 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     const bool thirdPerson = v.cameraOffset.length2() > 0;
     const bool drawPeople = thirdPerson || (planet.avatars && !v.visitors.empty());
     if (drawPeople) {
-        Mesh avatars;
+        avatars.vertices.clear();
+        avatars.indices.clear();
         if (thirdPerson) traveler(avatars, chart, v.self);
         GLsizei localCount = GLsizei(avatars.indices.size());
-        for (auto& peer : v.visitors) traveler(avatars, chart, peer);
+        for (auto& peer : v.visitors) traveler(avatars, chart, peer, (peer.foot-v.eye()).length2()>22.*22.);
         people.upload(avatars);
         // The walker changes pose every frame. Only her own triangles are
         // redrawn here, keeping the two static landscape cascades cached.

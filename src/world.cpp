@@ -128,39 +128,62 @@ Sample sample(const Planet& planet, Vec n) {
         river = geography(planet.seed).valley(n,q-p,planet.radius,height);
         humidity = std::max(humidity,.65*river);
     }
-    // Keep old coastal worlds, beaches, and valley floors on their original
-    // surface. Use the carved valley floor to protect low riverbanks. These fields drive
-    // the collision surface, streamed mesh, spawn search and map samples.
+    // Keep the old shore profiles, beaches and riverbanks. All upland
+    // detail below is sampled by the server, map, collision and viewport.
     if (planet.continents && height > 22. && inland > 0.) {
-        if (cold > 0. && mountain > 28. && inland > .20) {
-            // A broad glacial trough with interleaving, sharp arêtes. Side
-            // spurs feed into the main divide instead of tracing its contour.
-            double spine = f(r, 102, 81) + .23*f(q, 39, 82);
-            double ridge = 1. - std::min(1., fabs(spine));
-            double spur = f(r, 51, 83) + .24*f(q, 18, 84);
-            double cirque = smooth(.08,.73,ridged);
-            double split = fabs(f(q, 24, 85) + .24*f(p, 11, 86));
-            double relief = 51.*(ridge*ridge-.39) + 28.*(.37-fabs(spur)) +
-                            13.*(.31-split) + 3.2*f(p, 8, 87);
-            mountain += smooth(.20,.83,inland)*smooth(28., 94., mountain) *
-                        (cirque*(relief+23.*ridged*ridge) - 12.*(1.-cirque));
+        // Rotate each octave in 3D. A fixed world direction would cut
+        // longitude seams and make one hemisphere noticeably smoother.
+        auto turn=[](Vec v) {
+            return Vec{.8*v.y+.6*v.z,-.8*v.x+.36*v.y-.48*v.z,-.6*v.x-.48*v.y+.64*v.z};
+        };
+        double alpine=1.-smooth(.27,.397,heat);
+        double basin=desert+strata;
+        if (alpine>0.) {
+            // Subordinate ridges inherit their parent's amplitude, leaving
+            // wide floors between craggy divides. Rounded lower slopes
+            // give way to narrower rock ribs above the moraines.
+            Vec ridgePoint=turn(r);
+            double flank=1.-fabs(f(ridgePoint,316,97));
+            double divide=std::clamp(.71*ridged+.48*flank-.16,0.,1.);
+            double shoulders=divide*divide;
+            double range=11.+24.*f(q,483,50)+122.*shoulders;
+            double weight=.26+.68*shoulders;
+            double wavelength=132., amplitude=52.;
+            for(int k=0;k<5;++k) {
+                double fold=1.-fabs(f(ridgePoint,wavelength,98+k));
+                double crest=fold*fold;
+                range+=amplitude*weight*(crest-.30);
+                weight=std::min(1.,.22*shoulders+.15+weight*(.37+.88*crest));
+                ridgePoint=turn(ridgePoint);
+                wavelength*=.468;
+                amplitude*=.467;
+            }
+            mountain=range+drift*.58;
         }
-        if (grass < 1. && cold < 1. && rock > .10 && mesa > 6.) {
-            // Resistant cap rock survives in broad remnants bounded by
-            // vertical joints. Softer beds retreat as two stepped aprons.
-            double joint = fabs(f(r, 40, 88) + .16*f(q, 13, 89));
-            double incision = 1. - smooth(.01, .23, joint);
-            double edge = mesa + 6.*f(q, 80, 90) + 2.3*f(r, 22, 91) - 3.6*incision;
-            double capField = smooth(24., 33., edge);
-            double tower = smooth(37., 45., edge);
-            double apron = 3.*smooth(9.,13.,edge) + 5.*smooth(16.,19.,edge);
-            double plateau = cap + 10. + 13.*tower + 1.4*f(r, 21, 92) -
-                             (2.5+2.*tower)*incision + .17*std::max(0.,h-cap);
-            double base = mesa + .56*(strata+h-mesa) + apron - 3.1*incision;
-            strata = mix(strata,mix(base,plateau,capField)-h,smooth(.10,.92,rock)*smooth(6.,18.,mesa));
+        if (grass<1. && alpine<1. && rock>.035) {
+            // A weathering front cuts back from the dry river network.
+            // Its broad talus skirts rise gently, then successive resistant
+            // layers form ledges, vertical walls and nearly level summits.
+            double width=f(turn(q),125,104);
+            double front=.552*shelf+.078*fin+.249*mass+.093*width-.298*(1.-high);
+            double crack=f(turn(r),42,105)+.29*f(p,16,106);
+            double cutbank=.026*f(r,29,107)+.008*f(p,11,109)-.032*(1.-smooth(.0,.21,fabs(crack)));
+            double t=front+cutbank;
+            double rill=1.-smooth(.01,.37,fabs(crack));
+            double rubble=f(r,57,112)+.51*f(r,23,113)+.27*f(p,11,114);
+            double skirt=9.*smooth(.018,.33,front)+16.*smooth(.177,.52,front);
+            double benches=4.8*smooth(.284,.34,t)+7.2*smooth(.391,.441,t);
+            double face=21.*smooth(.472,.509,t)+18.*smooth(.557,.587,t);
+            double top=10.*smooth(.61,.654,t)+3.*smooth(.702,.742,t);
+            double scraps=(2.4*f(r,18,110)+.65*f(p,6,111))*smooth(.03,.42,t);
+            double fan=smooth(.07,.36,t)*(1.-smooth(.45,.64,t));
+            double stack=skirt+benches+face+top+scraps+fan*(rubble*5.6-4.1*rill);
+            double floor=desert-h;
+            basin=mix(basin,floor+stack,smooth(.035,.476,rock));
         }
-        double upland = mix(mix(desert + strata, rolling, grass), mountain, cold);
-        height += smooth(22.,81.,height) * inland * (upland-land);
+        double range=mix(mix(basin,rolling,grass),mountain,alpine);
+        double scale=smooth(22.,45.,height)*inland;
+        height+=scale*(range-land);
     }
     return {height, wash * inland, rock * inland * (1 - grass), heat, humidity, river};
 }
@@ -204,6 +227,54 @@ Vec separation(Vec local, Vec extent) {
     return {local.x - std::clamp(local.x, -extent.x, extent.x), 0,
             local.z - std::clamp(local.z, -extent.z, extent.z)};
 }
+// Intersect the vertical line through a player's feet with the tilted box
+// expanded by the player's horizontal disk. The interval gives both the
+// floor and ceiling. The shortest horizontal escape gives the wall slide.
+struct Contact {
+    double low = -1.e9, high = 1.e9, depth = 1.e9;
+    Vec push;
+};
+bool tiltedContact(const Block& o, Vec delta, Vec up, double width, double step, Contact& hit) {
+    auto test = [&](Vec axis) {
+        double side = dot(delta, axis), vertical = dot(axis, up);
+        Vec flat = axis - up * vertical;
+        double length = flat.length();
+        double reach = o.support(axis) + width * length;
+        if (fabs(vertical) < 1.e-8) {
+            if (fabs(side) >= reach) return false;
+        } else {
+            double a = (-reach - side) / vertical, b = (reach - side) / vertical;
+            hit.low = std::max(hit.low, std::min(a, b));
+            hit.high = std::min(hit.high, std::max(a, b));
+            if (hit.low >= hit.high) return false;
+        }
+        if (length > 1.e-8) {
+            double middle = side + vertical * ((step + bodyHeight) * .5);
+            double depth = (reach + fabs(vertical) * ((bodyHeight - step) * .5) - fabs(middle)) / length;
+            if (depth < hit.depth) {
+                hit.depth = depth;
+                hit.push = flat * (std::copysign(depth + .00001, middle) / length);
+            }
+        }
+        return true;
+    };
+    if (!test(up)) return false;
+    for (Vec axis : {o.axes.x, o.axes.y, o.axes.z}) {
+        if (!test(axis)) return false;
+        Vec edge = cross(up, axis);
+        if (edge.length2() > 1.e-12 && !test(unit(edge))) return false;
+    }
+    // Round off the corners of the horizontal footprint.
+    Vec r = o.halfExtents();
+    for (double x : {-r.x, r.x})
+        for (double y : {-r.y, r.y})
+            for (double z : {-r.z, r.z}) {
+                Vec corner = delta - o.axes.world({x, y, z});
+                Vec normal = corner - up * dot(up, corner);
+                if (normal.length2() > 1.e-12 && !test(unit(normal))) return false;
+            }
+    return true;
+}
 struct Floor {
     double terrain, bottom, ceiling;
 };
@@ -215,9 +286,18 @@ Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, dou
         Vec delta = up * height - o.center;
         if (delta.length2() > 100.)
             continue;
-        Vec local = o.axes.local(delta);
         double align = dot(o.axes.y, up);
-        if (align < .5 || separation(local, o.halfExtents()).length2() >= bodyWidth * bodyWidth)
+        if (align < .99995) {
+            Contact c;
+            if (!tiltedContact(o, delta, up, bodyWidth, step, c)) continue;
+            if (c.high <= step + .00001)
+                result.bottom = std::max(result.bottom, height + c.high);
+            else if (c.low >= bodyHeight - .00001)
+                result.ceiling = std::min(result.ceiling, height + c.low - bodyHeight - .0001);
+            continue;
+        }
+        Vec local = o.axes.local(delta);
+        if (separation(local, o.halfExtents()).length2() >= bodyWidth * bodyWidth)
             continue;
         double top = height + (o.halfExtents().y - local.y) / align;
         double underside = height + (-o.halfExtents().y - local.y) / align;
@@ -234,12 +314,22 @@ Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, dou
 // adjoining cubes don't deflect the player on a continuous flat face.
 bool slide(Vec& target, const Blocks& blocks, double step) {
     for (int pass = 0; pass < 5; ++pass) {
+        Vec up = unit(target);
         Vec correction;
         double deepest = 0;
         for (const auto& o : blocks) {
             Vec delta = target - o.center;
             if (delta.length2() > 100.)
                 continue;
+            if (dot(o.axes.y, up) < .99995) {
+                Contact c;
+                if (tiltedContact(o, delta, up, bodyWidth, step, c) && c.high > step + .00001 &&
+                    c.low < bodyHeight && c.depth > deepest) {
+                    deepest = c.depth;
+                    correction = c.push;
+                }
+                continue;
+            }
             Vec a = o.axes.local(delta);
             double half = o.halfExtents().y;
             if (a.y >= half - step - .00001 || a.y + bodyHeight <= -half)
@@ -264,7 +354,14 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
 }
 } // namespace
 bool Block::overlaps(Vec feet, double width) const {
-    Vec a = axes.local(feet - center);
+    Vec delta = feet - center;
+    if (delta.length2() > 100.) return false;
+    Vec up = unit(feet);
+    if (dot(axes.y, up) < .99995) {
+        Contact c;
+        return tiltedContact(*this, delta, up, width, .035, c) && c.high > .035 && c.low < bodyHeight;
+    }
+    Vec a = axes.local(delta);
     return a.y < halfExtents().y - .035 && a.y + bodyHeight > -halfExtents().y &&
            separation(a, halfExtents()).length2() < width * width;
 }
@@ -341,7 +438,10 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
     const double bare = p.radius + sample(p, up).height;
     const Floor here = clearance(up, start, walkRadius(p, up, bare), blocks, .035);
     const bool grounded = start <= here.bottom + .0001 && b.velocity.length2() < 1.e-10;
-    const bool jumping = (grounded || b.jumpGrace > 0) && m.vertical > 0;
+    // Consume a press only after the physics sweep finds a valid takeoff.
+    // Prediction, replay and the server all buffer the same single edge.
+    const int request = m.vertical > 0 ? Body::bufferTicks : b.jumpBuffer;
+    const bool jumping = (grounded || b.jumpGrace > 0) && request > 0;
     const bool walking = grounded && !jumping;
     if (walking && !m.forward && !m.strafe && fabs(start - here.bottom) < .00001)
         return;
@@ -354,7 +454,8 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         height = here.ceiling;
         nextSpeed = -gravity * tick * .5;
     }
-    if (height <= here.bottom) {
+    const bool landed = height <= here.bottom;
+    if (landed) {
         height = here.bottom;
         nextSpeed = 0.;
     }
@@ -398,7 +499,9 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
             Floor there = clearance(direction, height, terrain, blocks, step);
             // A low ceiling can prevent a step up. Do not embed the head
             // in an overhang, even when approaching on a steep slope.
-            if (there.bottom <= there.ceiling &&
+            // A rising foot meeting the side of a boulder or an uphill
+            // step should keep ascending, not land on the first jump tick.
+            if ((nextSpeed <= 0. || there.bottom < height) && there.bottom <= there.ceiling &&
                 finalLand <= std::max(height, bare) + (target - up * height).length() * maxGrade + .001 &&
                 (walking || terrain <= height + .18)) {
                 nextUp = direction;
@@ -406,10 +509,13 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
             }
         }
     }
-    if (height <= floor || (walking && height - floor <= .16)) {
+    // A landing at the old position must follow the new support too.
+    // Otherwise a descending walker can hover millimetres above the
+    // ground with zero velocity on every tick, unable to jump.
+    if (height <= floor || (landed && height - floor <= .16)) {
         height = floor;
         nextSpeed = 0.;
-    } else if (walking) {
+    } else if (landed) {
         height = std::max(floor, height - .5 * gravity * tick * tick);
         nextSpeed = -gravity * tick;
     }
@@ -421,8 +527,9 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
     // if the player immediately hits a ceiling. Never refresh it in free fall.
     int grace = 0;
     if (!jumping && nextSpeed < 0.)
-        grace = walking ? Body::graceTicks : std::max(0,b.jumpGrace-1);
-    b = {orient(nextUp, b.axes.x), nextUp * height, nextUp * nextSpeed, grace};
+        grace = landed ? Body::graceTicks : std::max(0,b.jumpGrace-1);
+    const int buffered = jumping ? 0 : std::max(0,request-1);
+    b = {orient(nextUp, b.axes.x), nextUp * height, nextUp * nextSpeed, grace, buffered};
 }
 
 void move(Body& b, const Motion& m, const Planet& p, const Blocks& blocks) {
@@ -617,30 +724,38 @@ Body destination(const Planet& p, Region region, uint32_t variant) {
     return best;
 }
 
-Block transformed(Block source, Vec offset, double angle) {
+Block transformed(Block source, Vec offset, double angle, double tilt) {
+    // Turn around the planet's vertical, then tilt around the turned local
+    // right axis. Reselecting an already tilted prop preserves these controls.
+    Vec up = unit(source.center);
+    auto turn = [&](Vec v) {
+        return v*cos(angle) + cross(v,up)*sin(angle) + up*(dot(v,up)*(1.-cos(angle)));
+    };
     source.center = source.center + source.axes.world(offset);
-    source.axes = orient(source.axes.y, source.axes.x * cos(angle) + source.axes.z * sin(angle));
+    if (angle || tilt)
+        source.axes = orient(unit(turn(source.axes.y*cos(tilt)+source.axes.z*sin(tilt))), turn(source.axes.x));
     return source;
 }
 bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
     if (next.center.length() < walkRadius(p, unit(next.center)) - .44 * next.size)
         return false;
-    // Test both sets of face normals so rotated objects can sit flush.
-    auto extent = [](const Block& b, Vec n) {
-        Vec r = b.halfExtents();
-        return r.x * fabs(dot(n, b.axes.x)) + r.y * fabs(dot(n, b.axes.y)) + r.z * fabs(dot(n, b.axes.z));
-    };
+    // Tilted boxes also separate along edge cross-products. Keep the same
+    // two millimetre tolerance for contacts along every unit axis.
     for (const auto& o : blocks) {
         Vec d = next.center - o.center;
         if (o.id == next.id || d.length2() > (o.size + next.size) * (o.size + next.size))
             continue;
-        bool separate = false;
-        for (Vec n : {next.axes.x, next.axes.y, next.axes.z, o.axes.x, o.axes.y, o.axes.z}) {
-            if (fabs(dot(d, n)) + .002 >= extent(o, n) + extent(next, n)) {
-                separate = true;
-                break;
-            }
-        }
+        auto separates = [&](Vec n) {
+            return fabs(dot(d,n))+.002 >= o.support(n)+next.support(n);
+        };
+        bool separate = separates(next.axes.x) || separates(next.axes.y) || separates(next.axes.z) ||
+                        separates(o.axes.x) || separates(o.axes.y) || separates(o.axes.z);
+        if (!separate)
+            for (Vec a : {next.axes.x,next.axes.y,next.axes.z})
+                for (Vec b : {o.axes.x,o.axes.y,o.axes.z}) {
+                    Vec n = cross(a,b);
+                    if (n.length2()>1.e-12 && separates(unit(n))) separate = true;
+                }
         if (!separate)
             return false;
     }
@@ -737,24 +852,40 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     auto& next = h.preview;
     next.size = size;
     next.finish = material * 2;
+    // +Z is the front of all prop models, including the television glass.
+    // At a vertical aim use the player's heading to resolve the singularity.
+    auto facePlayer = [&](Vec up, Vec at) {
+        Vec east = cross(up, o - at);
+        if (east.length2() < 1.e-8) east = cross(b.axes.forward(yaw), up);
+        return orient(up, east);
+    };
     if (next.freePlaced()) {
         // Props have an independent base at the actual ray intersection.
         // Flush on a deck, slightly buried on soil so the rim doesn't float.
-        if (terrain) {
-            h.normal = unit(h.point);
-            next.axes = northFrame(h.normal);
-        } else {
+        Vec up = unit(h.point);
+        if (terrain)
+            h.normal = up;
+        else {
             h.target = found->id;
-            next.axes = found->axes;
+            if (dot(h.normal, up) > .65) up = h.normal;
         }
-        // The glass faces the viewer, including on rotated table tops.
-        Vec east = cross(next.axes.y, o - h.point);
-        if (display(material) && east.length2() > .000001)
-            next.axes = orient(next.axes.y, east);
-        Vec r = next.halfExtents(), n = next.axes.local(h.normal);
-        double depth = r.x * fabs(n.x) + r.y * fabs(n.y) + r.z * fabs(n.z);
+        next.axes = facePlayer(up, h.point);
+        double depth = next.support(h.normal);
         if (terrain)
             depth -= size * (next.furniture() ? .022 : material == 3 ? .07 : .05);
+        else if (dot(h.normal, up) <= .65) {
+            // Side placement offsets the center horizontally. Turn toward
+            // the player from that center and solve for a flush contact.
+            double low = 0, high = next.halfExtents().length();
+            for (int i = 0; i < 20; ++i) {
+                next.axes = facePlayer(up, h.point + h.normal * depth);
+                double required = next.support(h.normal);
+                if (fabs(required - depth) < .000001 || i == 19) break;
+                if (required > depth) low = depth;
+                else high = depth;
+                depth = (low + high) * .5;
+            }
+        }
         next.center = h.point + h.normal * depth;
     } else if (!terrain) {
         if (found->freePlaced()) {
@@ -775,7 +906,9 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         Vec anchor = tile * p.radius;
         double nearest = 12 * size;
         for (auto& obj : blocks) {
-            if (obj.freePlaced())
+            // A manually tilted wall only extends by aiming at its face.
+            // Allow normal sector curvature even on a 4 km planet.
+            if (obj.freePlaced() || dot(obj.axes.y, n) < .999)
                 continue;
             double d = (obj.center - h.point).length();
             if (d < nearest && fabs(obj.size - size) < .0001) {

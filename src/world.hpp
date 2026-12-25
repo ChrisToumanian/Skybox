@@ -72,6 +72,8 @@ struct Body {
     Vec velocity{}; // Radial in air, full 3D while swimming. Zero when standing.
     static constexpr int graceTicks = 6; // 100 ms after walking off support.
     int jumpGrace = 0;
+    static constexpr int bufferTicks = 7; // One Space press just before landing.
+    int jumpBuffer = 0;
     bool swimming(const Planet& p) const { return p.ocean && foot.length() < p.radius - 1.12; }
     Vec eye() const { return foot + axes.y * 1.68; }
 };
@@ -138,6 +140,10 @@ struct Block {
             return Vec{.5, .5, .5} * size;
         }
     }
+    double support(Vec n) const {
+        Vec r = halfExtents();
+        return r.x * fabs(dot(n, axes.x)) + r.y * fabs(dot(n, axes.y)) + r.z * fabs(dot(n, axes.z));
+    }
     bool overlaps(Vec feet, double width = .31) const;
 };
 struct Visitor {
@@ -164,7 +170,7 @@ struct Hit {
     bool valid = false, canPlace = false;
 };
 using Blocks = std::vector<Block>;
-Block transformed(Block source, Vec localOffset, double angle);
+Block transformed(Block source, Vec localOffset, double angle, double tilt = 0.);
 bool canFit(const Block&, const Blocks&, const Planet&);
 double walkRadius(const Planet&, Vec up);
 void move(Body&, const Motion&, const Planet&, const Blocks&);

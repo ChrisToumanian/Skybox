@@ -124,13 +124,24 @@ struct WorldState {
     }
     Body arrival(const std::string& name, uint32_t entropy) const {
         Body body;
-        if (!journal.restore(name,body) || blocked(body.foot)) {
+        // An upland terrain revision may raise the ground beneath a save.
+        // Resolve it before sending the first pose, keeping the same location.
+        auto supported = [&](Body& site) {
+            Vec up = unit(site.foot);
+            double floor = walkRadius(planet,up);
+            if (site.foot.length() < floor)
+                site.foot = up*floor;
+            return !blocked(site.foot);
+        };
+        if (!journal.restore(name,body) || !supported(body)) {
             if (journal.spawnPoint && !blocked(journal.spawnPoint->foot))
                 body=*journal.spawnPoint;
             else body=spawn(planet,entropy,blocks);
+            if (!supported(body))
+                body=spawn(planet,entropy,blocks);
         }
         body.velocity = {};
-        body.jumpGrace = 0;
+        body.jumpGrace = body.jumpBuffer = 0;
         return body;
     }
     void starterPier(const AssetHost& cfg) {
@@ -208,7 +219,7 @@ class Server {
     }
     void arrive(Peer& p, Body site, const std::string& name) {
         site.velocity = {};
-        site.jumpGrace = 0;
+        site.jumpGrace = site.jumpBuffer = 0;
         p.body = site;
         p.checkFloor = true;
         p.yaw = p.pitch = p.stride = 0;
@@ -421,8 +432,8 @@ class Server {
                     other.sendBlock(change);
             }
     }
-    bool edit(Peer& p, uint32_t id, Vec origin, Vec east, Vec delta, double angle, double yaw,
-              double pitch, unsigned paint, int glow) {
+    bool edit(Peer& p, uint32_t id, Vec origin, Vec east, Vec up, Vec delta, double angle, double tilt,
+              double yaw, double pitch, unsigned paint, int glow) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return false;
         p.action = Clock::now();
@@ -431,9 +442,10 @@ class Server {
             return false;
         auto it = std::find_if(world.blocks.begin(), world.blocks.end(), [&](auto& o) { return o.id == id; });
         if (it == world.blocks.end() ||
-            !((origin - it->center).length2() < 1.e-8 && (east - it->axes.x).length2() < 1.e-8))
+            !((origin - it->center).length2() < 1.e-8 && (east - it->axes.x).length2() < 1.e-8 &&
+              (up - it->axes.y).length2() < 1.e-8))
             return false;
-        auto change = transformed(*it, delta, angle);
+        auto change = transformed(*it, delta, angle, tilt);
         if (paint >= basicPaints && it->finish / 2 != 2)
             return false;
         change.paint = paint;
@@ -750,7 +762,7 @@ class Server {
             if (canFly(p)) {
                 p.flying = !p.flying;
                 p.body.velocity = {};
-                p.body.jumpGrace = 0;
+                p.body.jumpGrace = p.body.jumpBuffer = 0;
                 p.checkFloor = true;
                 moved = true;
             }
@@ -797,15 +809,20 @@ class Server {
                     p.stride = fmod(p.stride + (p.body.foot - before).length() * 2.73, 6.2831853);
                 p.yaw = m.yaw;
                 p.pitch = m.pitch;
+            } else if (m.vertical > 0 && !m.flying && !p.body.swimming(world.planet)) {
+                // A packet burst can exhaust movement credit. Keep the
+                // one-shot press for the next paid tick without moving early.
+                p.body.jumpBuffer = Body::bufferTicks;
             }
             return true;
         }
         if (kind == "EDIT") {
-            Vec origin, east, delta;
+            Vec origin, east, up, delta;
             uint32_t id;
-            double angle, yaw, pitch;
-            if (!(s >> id >> origin >> east >> delta >> angle >> yaw >> pitch) ||
-                !(delta.length() < 32 && fabs(angle) < 7 && fabs(yaw) < 1000 && fabs(pitch) < 1.571))
+            double angle, tilt, yaw, pitch;
+            if (!(s >> id >> origin >> east >> up >> delta >> angle >> tilt >> yaw >> pitch) ||
+                !(delta.length() < 32 && fabs(angle) < 7 && fabs(tilt) < 7 &&
+                  fabs(yaw) < 1000 && fabs(pitch) < 1.571))
                 return false;
             unsigned paint = 0;
             if (!(s >> paint) || paint >= std::size(paints))
@@ -814,7 +831,7 @@ class Server {
             s >> std::ws;
             if (!s.eof() && (!(s >> glow) || glow < 0 || glow > 1))
                 return false;
-            if (!edit(p, id, origin, east, delta, angle, yaw, pitch, paint, glow))
+            if (!edit(p, id, origin, east, up, delta, angle, tilt, yaw, pitch, paint, glow))
                 p.net.sendLine("NOTE", "Could not update that object.");
             return true;
         }
@@ -929,7 +946,7 @@ public:
                 // including while a menu is open or another player removes a floor.
                 p.idle = moved ? 0. : std::min(12., p.idle + steps);
                 if (ok && p.ready && !p.sync && !moved && !p.flying && !p.body.swimming(world.planet) &&
-                    (p.checkFloor || p.body.velocity.length2() > 0)) {
+                    (p.checkFloor || p.body.jumpBuffer || p.body.velocity.length2() > 0)) {
                     while (p.idle >= 7. && p.credit >= 1.) {
                         Vec before = p.body.foot;
                         move(p.body, {}, world.planet, world.blocks);
@@ -944,7 +961,8 @@ public:
                     }
                 }
                 if (ok && (moved || p.pushed)) {
-                    p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity, p.body.jumpGrace);
+                    p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity,
+                                   p.body.jumpGrace, p.body.jumpBuffer);
                     p.pushed = false;
                 }
                 if (ok) {

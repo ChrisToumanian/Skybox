@@ -128,24 +128,24 @@ void fan(Mesh& m, Vec center, Vec axis, double size, uint32_t key, double distan
     Vec e = unit(cross(axis, {0, 0, 1})), f = cross(axis, e);
     int count = distance < 22 ? 104 : distance < 47 ? 52 : 22;
     int rows = distance < 22 ? 3 : 2;
-    Vec green = Vec{.34, .47, .222} * rng.range(.84, 1.17);
+    Vec green = Vec{.416, .49, .176} * rng.range(.84, 1.17);
     for (int i = 0; i < count; i++) {
         double t = (i + rng.roll() * .78) / count;
         double a = spiral * i;
         Vec out = e * cos(a) + f * sin(a), side = cross(out, axis);
-        double elevation = mix(-1.18, 1.42, t);
-        double length = rng.range(.66, 1.09) * size;
+        double elevation = mix(-1.41, 1.46, t);
+        double length = rng.range(.72, 1.11) * size;
         Vec leaf = out * cos(elevation) + axis * sin(elevation);
         Vec base = center + (out * .137 + axis * (.42 * t - .283)) * size;
-        double width = size * (distance < 22 ? .042 : distance < 47 ? .066 : .115);
+        double width = size * (distance < 22 ? .071 : distance < 47 ? .106 : .148);
         Vec tone =
             (t < .266 ? Vec{.548, .348, .175} : green + Vec{.218, .181, .023} * t) * rng.range(.77, 1.17);
         for (int j = 0; j <= rows; j++) {
             double u = double(j) / rows;
-            Vec point = base + leaf * (length * u) + axis * (.106 * size * 4. * u * (1. - u));
+            Vec point = base + leaf * (length * u) + axis * ((t < .31 ? .23 : .076) * size * 4. * u * (1. - u));
             Vec normal = unit(axis * cos(elevation) - out * sin(elevation) + axis * (.36 * u));
             for (int sign : {-1, 1}) {
-                Vec p = point + side * (width * sign * (1. - u * u));
+                Vec p = point + side * (width * sign * (1. - u * u * u));
                 m.vertices.push_back({p,
                                       unit(normal + side * (.52 * sign)),
                                       paint(Blade, tone * (.53 + .54 * u)),
@@ -201,14 +201,14 @@ void joshua(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
         Vec a = fork - up * (.026 * h), b = fork + d * (.098 * h) + up * (.071 * h),
             c = bud - axis * (.163 * length);
         limb(m, bark, a, b, c, bud, h * .029, h * .021, close ? 8 : 5, close ? 6 : 4, JoshuaBark);
-        fan(m, bud, axis, h * rng.range(.106, .164), seed + i * 431u, dist);
+        fan(m, bud, axis, h * rng.range(.121, .177), seed + i * 431u, dist);
         if (i % 2 == 1) {
             Vec joint = curve(a, b, c, bud, .5);
             Vec next = unit(up * .87 + cross(d, up) * .51);
             Vec tip = joint + next * (.201 * h);
             limb(m, bark * .9, joint, joint + cross(d, up) * (.064 * h), tip - up * (h * .14), tip,
                  .024 * h, .016 * h, close ? 7 : 4, 4, JoshuaBark);
-            fan(m, tip, next, .113 * h, seed + i * 133u, dist);
+            fan(m, tip, next, .125 * h, seed + i * 133u, dist);
         }
     }
 }

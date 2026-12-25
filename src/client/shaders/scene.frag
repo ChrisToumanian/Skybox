@@ -2,7 +2,7 @@
 #include "vegetation.glsl"
 uniform sampler2D leaves;
 in vec3 pos,norm,mat,uv;
-in vec2 erosion;
+in vec3 erosion;
 flat in vec4 coating;
 out vec4 color;
 uniform vec3 climate,weather,tileColor;
@@ -66,9 +66,9 @@ vec4 outcrop(inout vec3 n,vec3 p,float scale,float weight){
     axis*=axis;
     axis/=max(.001,dot(axis,vec3(1.)));
     p*=scale;
-    vec4 x=texture(rockMap,p.zy*vec2(1.,.46));
-    vec4 y=texture(rockMap,p.xz);
-    vec4 z=texture(rockMap,p.xy*vec2(1.,.46));
+    vec4 x=texture(rockMap,p.zy*vec2(1.,.77),-.63);
+    vec4 y=texture(rockMap,p.xz,-.47);
+    vec4 z=texture(rockMap,p.xy*vec2(1.,.77),-.63);
     vec3 bump=vec3(0.,x.g-.5,x.r-.5)*axis.x + vec3(y.r-.5,0.,y.g-.5)*axis.y +
               vec3(z.r-.5,z.g-.5,0.)*axis.z;
     n=normalize(n+weight*(bump-n*dot(n,bump)));
@@ -77,13 +77,13 @@ vec4 outcrop(inout vec3 n,vec3 p,float scale,float weight){
 vec3 sandstone(inout vec3 n,float dist){
     vec2 st=pos.xz+pos.y*vec2(.29,.51);
     float rough=layer(st*.24),wav=layer(st*.049);
-    float stone=smoothstep(.04,.434,1.-n.y+mat.z*.35+(rough-.55)*.25);
+    float stone=smoothstep(.04,.434,1.-n.y+mat.z*.32+(rough-.55)*.22);
     float steep=1.-clamp(n.y,0.,1.);
-    float cold=radius>0. ? 1.-smoothstep(.16,.40,uv.y) : 0.;
+    float cold=radius>0. ? 1.-smoothstep(.302,.414,uv.y) : 0.;
     float cliff=smoothstep(.033,.32,steep+mat.z*.12);
     // Intersect two fields of nearly vertical joints. Displace the strata
     // only slightly across a fracture, keeping entire beds legible.
-    vec2 wall=pos.xz+vec2(.073,-.12)*uv.x+vec2(wav,rough)*vec2(3.8,1.45);
+    vec2 wall=pos.xz+vec2(.041,-.07)*uv.x+vec2(wav,rough)*vec2(1.65,.65);
     float plates=noise(wall*.055);
     float flutes=noise(wall*.171+plates*1.38);
     float slots=noise(wall*.382+flutes*.42);
@@ -92,9 +92,20 @@ vec3 sandstone(inout vec3 n,float dist){
     float groove=(1.-smoothstep(.002,.016+splitWidth,joint))*(1.-smoothstep(.035,.24,splitWidth));
     groove*=smoothstep(.24,.7,flutes+.21*(slots-.5))*cliff;
     float flute=flutes-.5+.50*(slots-.5);
-    float ledge=cliff*(.58+.42*rough);
-    vec4 facets=outcrop(n,vec3(wall.x,uv.x,wall.y),.029,ledge*.96);
-    float crag=clamp(.66*flute+.79*(facets.b-.5)-.11*groove-.067*facets.a,-.63,.63);
+    float ledge=cliff*(.99+.51*rough);
+    // Broad fluting remains visible from the valley. A second, offset
+    // exposure breaks up the beds with finer weathering near the camera.
+    vec3 rockPos=vec3(pos.x+.023*uv.x,uv.x,pos.z-.059*uv.x);
+    // Use the undeformed position for mip filtering. Long steep faces
+    // otherwise average away fracture highlights at grazing angles.
+    vec4 facets=outcrop(n,rockPos,.0158,ledge*1.8);
+    vec4 grain=outcrop(n,rockPos+vec3(16.,7.,12.),.058,ledge*1.23);
+    float rib=clamp(1.48*(facets.b-.47)+.62*(grain.b-.47),-.6,.6);
+    // Jagged flutes cross individual beds. Keep the angular highlights
+    // on the sides of the channels even when the cliff is in shadow.
+    float tooth=abs(flutes+.18*slots-.57);
+    float reliefFace=smoothstep(.01,.26,tooth)-.48;
+    float crag=clamp(.24*flute+.29*reliefFace+rib-.14*groove-.164*(facets.a-.17),-.63,.63);
     vec3 fracture=vec3(flute,0.,plates-.5);
     n=normalize(n+(fracture-n*dot(n,fracture))*ledge*.9);
     // Depositional beds have unequal thicknesses. Thin iron seams cross the
@@ -133,15 +144,17 @@ vec3 sandstone(inout vec3 n,float dist){
     red*=.81+.34*fracturing+.15*(rough-.5)+definition*(.134*lip-.115*recess);
     red+=vec3(.193,.144,.081)*smoothstep(.72,.94,lamina)*(1.-smoothstep(25.,115.,dist));
     red=mix(red,vec3(.757,.407,.291),.7*smoothstep(.16,.86,width));
-    vec3 sand=mix(vec3(.69,.425,.314),vec3(1.,.803,.621),smoothstep(.16,.84,wav+.26*mat.y));
+    vec3 sand=mix(vec3(.739,.495,.378),vec3(1.,.802,.644),smoothstep(.16,.84,wav+.26*mat.y));
     // Fine, pale silt and dark deposits trace the dry channel and its banks.
     float channel=mat.y+.18*(rough-.5)+.05*(noise(st*1.26)-.5);
     sand*=1.-.13*smoothstep(.34,.56,channel)*(1.-smoothstep(.57,.83,channel));
     sand=mix(sand,vec3(.972,.825,.666),.84*smoothstep(.58,.89,channel));
     sand+=.098*(rough-.5)+.055*(noise(st*2.6)-.5);
     vec2 wind=mat2(.78,-.626,.626,.78)*st;
-    red*=1.+.28*crag-.13*groove;
-    red=mix(red,vec3(.679,.461,.387),.23*cliff);
+    red=mix(red,vec3(.667,.367,.278),.57);
+    red*=1.+(.19+.47*cliff)*crag-.16*groove;
+    red*=vec3(.96,.987,1.066)*(1.-.114*cliff);
+    red=mix(red,vec3(.594,.379,.313),.14*cliff);
     red=mix(red,sand,.22*erosion.y);
     vec3 albedo=mix(sand,red,stone);
     if(radius>0.){
@@ -155,18 +168,18 @@ vec3 sandstone(inout vec3 n,float dist){
         albedo=mix(albedo,meadow*(.82+.35*rough),green);
         // Wind-scoured dark ribs break through the snow. Snow lies on
         // benches and in sheltered gullies and thins on steep walls.
-        float elevation=uv.x+31.*(wav-.5)+18.*(rough-.5);
-        float sheltered=.24*erosion.x-.13*erosion.y-.29*crag;
-        float retention=n.y+.13*(rough-.5)+sheltered;
-        float meltLine=45.+uv.y*176.;
-        float snow=smoothstep(meltLine,meltLine+39.,elevation)*
-            smoothstep(.635,.81,retention+.00123*(elevation-86.));
-        snow=max(snow,.91*smoothstep(144.,226.,elevation)*smoothstep(.22,.59,retention));
-        vec3 slate=mix(vec3(.339,.345,.408),vec3(.592,.553,.51),wav);
-        slate*=.86+.29*rough+.35*crag-.12*groove;
-        slate=mix(slate,vec3(.238,.255,.304),.58*cliff);
-        vec3 powder=mix(vec3(.655,.788,.885),vec3(.989,.966,.948),smoothstep(.46,.9,n.y));
-        powder*=.95+.09*rough;
+        float elevation=uv.x+13.*(wav-.5)+8.*(rough-.5);
+        float sheltered=.19*erosion.x-.08*erosion.y-.52*crag;
+        float retention=n.y+.14*(rough-.5)+sheltered;
+        float meltLine=32.+uv.y*188.;
+        float snow=smoothstep(meltLine,meltLine+32.,elevation)*
+            smoothstep(.618,.816,retention+.00161*(elevation-67.));
+        snow=max(snow,.96*smoothstep(159.,223.,elevation)*smoothstep(.16,.55,retention));
+        vec3 slate=mix(vec3(.302,.325,.384),vec3(.532,.501,.475),wav);
+        slate=mix(slate,vec3(.248,.257,.299),.55*cliff);
+        slate*=.86+.29*rough+(.28+.72*cliff)*crag-.17*groove;
+        vec3 powder=mix(vec3(.598,.712,.82),vec3(.942,.933,.912),smoothstep(.33,.93,n.y));
+        powder*=(.96+.076*rough+.12*crag)*(1.-.146*climate.y);
         albedo=mix(albedo,mix(slate,powder,snow),cold);
         n=normalize(mix(n,vec3(0.,1.,0.),.21*cold*snow));
         vec3 beach=mix(vec3(.705,.55,.381),vec3(.996,.86,.646),.23+.52*wav+.28*rough);
@@ -208,8 +221,18 @@ vec3 sandstone(inout vec3 n,float dist){
     float grit=coarse.a+.59*fine.a+.32*fleck.a;
     albedo+=strength*(.244*mineral*vec3(1.,.903,.787)+grit*vec3(.061,.054,.045)
                       +sediment*mix(vec3(.079,.102,.053),vec3(.21,.146,.082),sandCover));
-    float veinLight=1.+cliff*(.33*crag-.05*groove-.057*facets.a);
-    float carved=1.-.24*erosion.x*(.36+.64*cliff);
+    // Narrow sunlit lips alongside the eroded channels. A short cross
+    // fracture can cut the lip, but it never crosses an exposed joint.
+    float jointMask=smoothstep(.16,.72,steep);
+    float trace=facets.b+.41*(grain.b-.5)+.062*(slots-.5);
+    float ramp=trace-.44+.024*relief;
+    float fineCracks=(1.-smoothstep(.008,.036+fwidth(trace)*.26,abs(ramp)))
+        *(1.-smoothstep(.057,.29,fwidth(trace)))*smoothstep(.31,.59,rough);
+    float cleft=clamp((facets.a-.15)*1.96+(grain.a-.14)+.32*groove,0.,1.);
+    float highlight=clamp(.87*(facets.r-.5)+.49*(facets.g-.5)+.24*(grain.r-.5),-.25,.25);
+    float veinLight=1.+cliff*(.32*crag-.11*groove)+jointMask*(highlight-.28*fineCracks-.42*cleft);
+    veinLight+=cliff*.051*(noise(st*1.32)-.5);
+    float carved=1.-.28*erosion.x*(.36+.64*cliff)-.263*erosion.z;
     albedo*=veinLight*carved*(1.+.16*erosion.y);
     albedo+=strength*(.19*mineral+.084*grit);
     return albedo*(.876+.168*rough+.087*noise(st*.96));
@@ -255,8 +278,8 @@ void shadeScene(){
                 float bark=noise(vec2(uv.x*46.,uv.y*6.)+fluting*1.8);
                 albedo*=.71+.31*fluting+.39*bark-.29*(1.-smoothstep(.02,.078,abs(bark-.5)));
                 float scale=smoothstep(.0,.36,seam)*(1.-smoothstep(.77,1.,seam));
-                vec4 plates=texture(rockMap,uv.xy*vec2(.96,1.63));
-                albedo*=.62+.36*fiber+.21*scale+.52*(plates.b-.5)-.35*plates.a;
+                vec4 plates=texture(rockMap,uv.xy*vec2(.69,.32));
+                albedo*=.73+.37*fiber+.126*scale+.62*(plates.b-.5)-.35*plates.a;
                 n=normalize(n+vec3(plates.r-.5,plates.g-.5,plates.r-.5)*.51);
             }
             if(kind==28.){
@@ -314,7 +337,7 @@ void shadeScene(){
             }else n=normalize(n+vec3(0.,.49,0.));
         }
     }else if(mat.x<.5){
-        n=normalize(mix(n,face,.025+.26*smoothstep(.03,.45,1.-n.y)));
+        n=normalize(mix(n,face,.032+.431*smoothstep(.03,.45,1.-n.y)));
         albedo=sandstone(n,d)*(1.+mat.x);
     }else if(mat.x<1.5){
         vec3 rock=mix(vec3(.467,.259,.198),vec3(.9,.665,.495),mat.z);
@@ -472,18 +495,29 @@ void shadeScene(){
     }
     float wrap=smoothstep(-.08,.48,nl);
     float shade=clamp(.55+.45*n.y,0.,1.);
-    vec3 ambient=mix(vec3(.234,.167,.245),vec3(.407,.392,.552),shade);
+    vec3 ambient=mix(vec3(.218,.164,.223),vec3(.409,.409,.514),shade);
     vec3 diffuse=vec3(.935,.677,.414)*(.354*wrap+.654*max(nl,0.));
     vec3 rgb=ambient*albedo+vec3(.048,.035,.086)*shade+diffuse*albedo*light;
     vec3 midday=vec3(.058,.075,.109)*shade+albedo*(vec3(.43,.51,.61)*shade+vec3(.7,.65,.525)*light*max(nl,0.));
+    // The blue sky stays bright on open, sun-facing plains at dusk.
+    // Modulate the fill with surface orientation and shadow.
+    float skyFill=max(0.,.62*n.y+.38*dot(n,sun));
+    rgb+=skyFill*(1.-.61*light)*vec3(.136,.152,.148)*albedo;
     rgb=mix(rgb,midday,climate.y);
     rgb=mix(albedo*vec3(.16,.234,.35)*(.54+.46*shade)+.012,rgb,climate.x);
     if(mat.x<.5 && radius>0. && uv.y<.39 && uv.x>27.){
-        float skylight=smoothstep(27.,115.,uv.x)*(1.-smoothstep(.16,.39,uv.y));
+        float skylight=smoothstep(27.,115.,uv.x)*(1.-smoothstep(.302,.414,uv.y));
         float rim=smoothstep(.38,.94,n.y)*smoothstep(.56,.85,albedo.b);
-        rgb+=climate.x*skylight*albedo*(vec3(.081,.11,.174)+vec3(.19,.143,.118)*rim)*(1.-.64*climate.y);
+        float bounce=.56+.44*dot(n,normalize(vec3(-.65,.66,.38)));
+        rgb+=climate.x*skylight*albedo*(vec3(.127,.215,.287)*bounce+vec3(.12,.12,.134)*rim)*(1.-.84*climate.y);
     }
-    // A thin reflective glaze, with soft sky highlights even in open shade.
+    // Soft reflected skylight and a sunlit fabric rim on the traveler.
+    if (mat.x>=5. && mat.x<6.) {
+        float nap=pow(1.-clamp(dot(n,-ray),0.,1.),2.7);
+        float edge=nap*smoothstep(-.44,.48,nl)*light;
+        rgb+=climate.x*(.147*albedo*(1.-.52*light)+vec3(.22,.154,.083)*edge
+            +vec3(.033,.047,.066)*nap*shade);
+    }
     if(vegetation&&!wood){
         // Thin leaves transmit warm light, particularly along a sunlit edge.
         float facingSun=pow(max(.0,dot(ray,sun)),4.);
@@ -572,10 +606,10 @@ void shadeScene(){
     }
     rgb+=emission;
     float facing=clamp(dot(ray,sun),0.,1.);
-    vec3 air=mix(vec3(.734,.476,.56),vec3(1.,.657,.394),pow(facing,4.));
+    vec3 air=mix(vec3(.687,.515,.625),vec3(1.,.657,.394),pow(facing,4.));
     air=mix(air,vec3(.77,.856,.94),climate.y);
     air=mix(vec3(.097,.139,.225),air,climate.x);
-    float fog=1.-exp(-d*(.00101-.00021*smoothstep(12.,176.,pos.y)));
+    float fog=1.-exp(-d*(.000875-.00023*smoothstep(12.,176.,pos.y)));
     rgb=mix(rgb,air,fog);
     rgb+=climate.x*vec3(.24,.142,.067)*pow(facing,10.)*(.05+.95*smoothstep(9.,400.,d));
     rgb+=climate.x*vec3(.21,.136,.073)*pow(facing,115.)*smoothstep(7.,190.,d);

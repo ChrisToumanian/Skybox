@@ -48,7 +48,7 @@ void erode(const Point* grid, int stride, int size, float step, Inside inside, R
         cell.debris=std::clamp(cell.grade-.71f,0.f,1.6f);
     }
     // Downhill transport through the drainage graph is bounded. Separate
-    // passes prevents the result depending on row direction or worker order.
+    // passes prevent the result depending on row direction or worker order.
     for (int pass=0;pass<7;++pass) {
         for (int i=0;i<area;i++) {
             auto& from=flows[i];
@@ -108,10 +108,21 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             Vec pt = n * p.radius;
             auto s = sample(p, n);
             Vec at = chart.toLocal(n * (p.radius + s.height));
+            // Objects on a steep slope can float above the coarser rings
+            // even when the precise contact point is on the ground. Limit
+            // distant scatter to surfaces which support its footprint.
+            if (d > 15. && (s.height > 42. || s.rock > .27)) {
+                double span = std::min(3.,d*.041);
+                auto steep = [&](Vec axis) {
+                    return fabs(sample(p,unit(pt+axis*span)).height-s.height) > .7*span;
+                };
+                if (steep(chart.axes.x) || steep(chart.axes.z)) return;
+            }
             // Feather the edge of the high-resolution detail band.
             double fade = 1. - smooth(range * .64, range, d);
             if (type == 3) {
-                if (s.height < .66 || s.height > 110 || fade < .08 || s.heat < .16)
+                if (s.height < .66 || s.height > 110 || fade < .08 || s.heat < .16 ||
+                    (s.heat < .33 && s.height > 62.))
                     return;
                 double h = (6.1 + 7 * r) * smooth(.0, .37, fade);
                 auto before = m.vertices.size();
@@ -119,7 +130,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 double season = noise(pt / 72, p.seed + 586);
                 using plants::TreeForm;
                 if (s.moisture <= .28 && s.heat > .43 && s.height > 3.1 && s.height < 85. &&
-                    s.rock < .46 && patch + .49 * grove > .07 && r > .54 && d < 107.) {
+                    s.rock < .36 && patch + .49 * grove > .07 && r > .54 && d < 107.) {
                     if (d < 38.) {
                         auto straw = rng;
                         for (int k=0;k<5;k++) {
@@ -153,8 +164,8 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 if (s.height < -.75 && s.height > -20 && field > -.032 && rng.get() < .42)
                     plants::grass(m, at, (.21 + .58 * r) * fade, rng.n, d, field, s.moisture, true);
                 if (s.heat > .4 && s.moisture < .28 && s.height > 2 && s.height < 95 &&
-                    d < 40 && field > .10 && s.rock < .36 && r < .16) {
-                    double h = (.215+.18*rng.get())*(1.-smooth(28.,40.,d));
+                    d < 40 && field > .05 && s.rock < .36 && r < .236) {
+                    double h = (.242+.205*rng.get())*(1.-smooth(28.,40.,d));
                     plants::grass(m, at, h, rng.n, d, field, s.moisture, false);
                 }
                 if (s.height > 1.5 && s.height < 108 && s.heat > .18 && s.moisture > .37) {
@@ -187,16 +198,19 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 if (p.ocean && (s.height < .55 || s.height > 94))
                     return;
                 bool island = s.heat > .71 && s.moisture > .32 && s.height > 1.7 && s.height < 22;
-                if (patch + .3 * s.wash < (island             ? -.19
+                // Low alpine scrub follows the moraine below the snowline.
+                bool alpine = s.heat < .33 && s.height < 42.;
+                if (patch + .3 * s.wash < (alpine             ? -.17
+                                           : island             ? -.19
                                            : s.moisture > .62 ? -.09
                                                               : .096) ||
-                    s.rock > .48 || fade < .04)
+                    (!alpine && s.rock > .48) || fade < .04)
                     return;
                 double size = (.32 + .76 * r * r) * fade;
                 if (d < 31.)
                     contact(m, center, at, .32 + .61 * size, .243);
-                if (s.heat<.27)
-                    plants::shrub(m,at,size*.83,rng.n,d,.72);
+                if (s.heat<.33)
+                    plants::shrub(m,at,size*(alpine ? 1.13 : .82),rng.n,d,.72);
                 else if (island && r < .82)
                     plants::shrub(m, at, size * 1.68, rng.n, d, .78);
                 else
@@ -228,65 +242,19 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             }
         });
 }
-// Break up sheer, distant walls with projecting buttresses. Their roots
-// are actual mesh vertices and their bed heights follow the same strata as
-// the wall. The close, traversable surface always uses the shared heightfield.
-struct Spur {
-    Point root;
-    Vec normal;
-    double width;
-    uint32_t seed;
-};
-void buttress(Mesh& mesh,const Spur& spur) {
-    auto& p=spur.root;
-    scenery::Random rng{spur.seed};
-    Vec up{0,1,0}, across=unit(cross(up,spur.normal)), out=cross(across,up);
-    const double w=spur.width, h=w*(2.1+1.65*rng.get());
-    // A wide foot narrows into a split shoulder with a tilted cap.
-    double skew=(rng.get()-.5)*.51;
-    auto vertex=[&](Vec v,Vec n) {
-        mesh.vertices.push_back({p.pos+v,n,{-.07,p.wash,p.rock},{p.height+v.y,p.heat,p.moisture}});
-    };
-    auto facet=[&](Vec a,Vec b,Vec c) {
-        auto index=uint32_t(mesh.vertices.size());
-        auto normal=unit(cross(b-a,c-a));
-        if(dot(normal,a)<0.)normal=normal * -1.;
-        normal=unit(normal+spur.normal*.32);
-        vertex(a,normal); vertex(b,normal); vertex(c,normal);
-        mesh.indices.insert(mesh.indices.end(),{index,index+1,index+2});
-    };
-    Vec a{},b{},c{};
-    Vec cap=up*(.34*h)+across*(skew*w)-out*(.84*w);
-    Vec toe=out*(-.48*w)-up*h;
-    uint32_t state=rng.n;
-    for(int i=0;i<=6;++i) {
-        if(i==6) rng.n=state;
-        double phi=(i%6+.17)*1.04719755;
-        Vec edge=(across*cos(phi)+out*(sin(phi)*.78))*(w*(.74+.32*rng.get()));
-        Vec foot=edge*1.19-up*(h*(.56+.23*rng.get()))-out*(w*.46);
-        Vec ledge=edge+up*(h*(.01+.09*rng.get()))-out*(w*.11);
-        Vec lip=cap+edge*.85-up*(w*rng.get()*.18);
-        if(i) {
-            facet(a,foot,toe); facet(a,b,foot); facet(foot,b,ledge);
-            facet(b,c,ledge); facet(ledge,c,lip); facet(lip,c,cap);
-        }
-        a=foot;b=ledge;c=lip;
-    }
-}
 void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double first,double last) {
-    std::vector<Spur> spurs;
     // Each ring is twice as coarse as its predecessor. The fine outer edge
     // shares the coarse edge's linear interpolation, eliminating T-junction gaps.
     // Spend the extra samples on middle-distance ridges. The three
     // contact-shadow rings stay at their original resolution.
-    constexpr int ridgeN = 80, side = ridgeN * 2 + 3;
+    constexpr int ridgeN = 108, side = ridgeN * 2 + 3;
     auto runoff = std::make_unique<Runoff[]>(side * side);
-    int previousN = N;
+    int previousN = first == 8. ? ridgeN : N;
     auto tile = std::make_unique<Point[]>(side * side);
     auto point = [&](int i, int j) -> Point& { return tile[(j + ridgeN + 1) * side + i + ridgeN + 1]; };
     double prevX = round(center.x/first)*first, prevZ = round(center.z/first)*first;
     for (double step = first; step <= last; step *= 2) {
-        const int extent = step >= 4 && step <= 16 ? ridgeN : N;
+        const int extent = step >= 2 && step <= 16 ? ridgeN : N;
         const int size = 2 * extent + 1;
         double cx = round(center.x / (2 * step)) * (2 * step),
                cz = round(center.z / (2 * step)) * (2 * step);
@@ -330,17 +298,6 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                 Vec across = point(i + 1, j - 1).pos - point(i - 1, j + 1).pos;
                 Vec n = unit(cross(z * 2 + along - across, x * 2 + along + across));
                 mesh.vertices.push_back({v.pos, n, {0, v.wash, v.rock}, {v.height, v.heat, v.moisture}});
-                if (weathered && step>=1. && step<=8. && n.y<.58 && n.y>.04 &&
-                    v.height>17. && (v.heat<.35 || (v.rock>.24 && v.moisture<.47))) {
-                    double d=(v.pos-center).length();
-                    double weight=smooth(18.,49.,d)*(1.-smooth(310.,510.,d));
-                    uint32_t id=hash32(uint32_t(int(round(v.pos.x)))*0x9e3779b1u+
-                                       uint32_t(int(round(v.pos.z)))*0x7f4a7c15u+p.seed);
-                    if (weight>.04 && id%100<41 && !hole(i,j,0)) {
-                        double width=std::min(4.8,step*(.67+.84*((id>>9)%1024)/1024.));
-                        spurs.push_back({v,n,width*weight,id});
-                    }
-                }
                 if (weathered) {
                     auto& c = runoff[(j+extent)*size+i+extent];
                     double border = std::min(extent-std::max(abs(i),abs(j)),
@@ -348,7 +305,13 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                     double fade = smooth(0.,5.,border);
                     double cut = smooth(3.7,15.,c.water)*smooth(.025,.26,c.grade);
                     double scree = smooth(.08,1.4,c.debris)*(1.-smooth(.42,1.14,c.grade));
-                    mesh.vertices.back().paint = uint32_t(255*cut*fade) | (uint32_t(255*scree*fade)<<8);
+                    // Sky occlusion in ravines and at the foot of cliffs.
+                    // Summing opposite slopes cancels a planar incline.
+                    double hollow = (point(i+1,j).height+point(i-1,j).height+
+                                     point(i,j+1).height+point(i,j-1).height-4.*v.height) / step;
+                    double cavity = smooth(.11,1.66,hollow);
+                    mesh.vertices.back().paint = uint32_t(255*cut*fade) | (uint32_t(255*scree*fade)<<8)
+                        | (uint32_t(255*cavity*fade)<<16);
                 }
                 if (i < extent && j < extent && !hole(i, j, 0)) {
                     uint32_t k = base + (j + extent) * (2 * extent + 1) + i + extent, l = k + 2 * extent + 1;
@@ -365,7 +328,6 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
         prevX = cx;
         prevZ = cz;
     }
-    for (const auto& spur:spurs) buttress(mesh,spur);
 }
 } // namespace
 
@@ -373,17 +335,18 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center) {
     Landscape result{chart, center, {}};
     Mesh& mesh = result.terrain;
     auto climate = sample(p, unit(chart.toWorld(center)));
-    mesh.vertices.reserve(p.ocean && climate.moisture > .37 ? 1260000 : 390000);
-    mesh.indices.reserve(p.ocean && climate.moisture > .37 ? 2730000 : 1050000);
-    // Split the long-range rings from the near terrain and vegetation.
-    // Both jobs use immutable planet data. Only the renderer uploads them.
-    auto distantRings=std::async(std::launch::async,[p,chart,center] {
-        Mesh distant;
-        distant.vertices.reserve(140000);
-        distant.indices.reserve(650000);
-        groundRings(distant,p,chart,center,2.,64.);
-        return distant;
-    });
+    mesh.vertices.reserve(p.ocean && climate.moisture > .37 ? 1340000 : 480000);
+    mesh.indices.reserve(p.ocean && climate.moisture > .37 ? 3130000 : 1570000);
+    // Each task owns its rings, including its drainage and boundary halo.
+    auto rings=[p,chart,center](double first,double last,unsigned count) {
+        Mesh part;
+        part.vertices.reserve(count);
+        part.indices.reserve(count*5);
+        groundRings(part,p,chart,center,first,last);
+        return part;
+    };
+    auto distantRings=std::async(std::launch::async,rings,8.,64.,129000);
+    auto middleRings=std::async(std::launch::async,rings,2.,4.,95000);
     groundRings(mesh,p,chart,center,fineStep,1.);
     scatter(mesh, p, chart, center, 1.05, 35, 0);
     scatter(mesh, p, chart, center, scenery::boulderGrid, 171, scenery::boulderLayer);
@@ -392,10 +355,12 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center) {
         scatter(mesh, p, chart, center, 8.5, 166, 3);
         scatter(mesh, p, chart, center, .66, 56, 4);
     }
-    auto distant=distantRings.get();
-    uint32_t offset=uint32_t(mesh.vertices.size());
-    mesh.vertices.insert(mesh.vertices.end(),distant.vertices.begin(),distant.vertices.end());
-    for(auto i:distant.indices) mesh.indices.push_back(offset+i);
+    for (auto* task : {&middleRings, &distantRings}) {
+        auto part=task->get();
+        uint32_t offset=uint32_t(mesh.vertices.size());
+        mesh.vertices.insert(mesh.vertices.end(),part.vertices.begin(),part.vertices.end());
+        for(auto i:part.indices) mesh.indices.push_back(offset+i);
+    }
     return result;
 }
 

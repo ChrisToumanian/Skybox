@@ -87,7 +87,8 @@ def test(source, folder):
         primary = one.read_bytes()
         with window(folder, port, two) as second:
             assert two.read_text().startswith("Walker")
-            # F3 opens Settings from pause. Only send input to the second test process.
+            # Background clients stay in Play. Pause the second one before opening Settings.
+            user.PostMessageW(second, 0x100, 0x1B, 0)
             user.PostMessageW(second, 0x100, 0x72, 0)
             for letter in "MesaTwo":
                 user.PostMessageW(second, 0x102, ord(letter), 0)
@@ -97,7 +98,7 @@ def test(source, folder):
             assert title(first) == "Skybox" and one.read_bytes() == primary
             for name in ("Harbor", "MesaTwo"):
                 with socket.create_connection(("127.0.0.1", port), timeout=4) as check:
-                    check.sendall(f"HELLO 6 {name}\n".encode())
+                    check.sendall(f"HELLO 7 {name}\n".encode())
                     assert check.recv(256).strip() == b"BUSY"
         with window(folder, port, two) as again:
             assert title(again) == "Skybox" and two.read_text().startswith("MesaTwo\n")

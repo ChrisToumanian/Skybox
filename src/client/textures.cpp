@@ -134,54 +134,64 @@ std::vector<uint8_t> ground() {
         }
     return result;
 }
-// A repeating fracture network. Each seed owns a slightly tilted slab.
-// Wide bevels catch the sun at joints. Fine planes break up the large
-// ones. Store both slope and mineral tint so the same tile works on
-// sandstone, granite and the smaller stones scattered at their feet.
+// Tileable rock relief in a cliff's tangent plane. Preserve sharp ridges
+// but run channels down the face, so the relief doesn't trace a cell grid.
 std::vector<uint8_t> strata() {
     Random rng{0x45a79u};
-    Field lift(pixels), tint(pixels,.5f), shear(pixels), rim(pixels);
-    octave(shear, 13, .63f, rng);
-    octave(shear, 34, .19f, rng);
-    octave(shear, 88, .084f, rng);
-    octave(lift, 92, .087f, rng);
-    octave(tint, 56, .159f, rng);
-    for (int count : {10,33}) {
-        struct Cell { float x,y,slope,offset; };
-        std::vector<Cell> sites(count*count);
-        for (auto& c:sites)
-            c={.14f+.72f*rng.next(), .12f+.76f*rng.next(), rng.next()-.5f, rng.next()-.5f};
-        float factor=count==10 ? 1.f : .37f;
+    Field lift(pixels), bedding(pixels), warp(pixels), crust(pixels);
+    octave(warp, 6, 1.f, rng);
+    octave(warp, 12, .42f, rng);
+    octave(warp, 35, .16f, rng);
+    octave(crust, 64, .40f, rng);
+    octave(crust, 173, .24f, rng);
+    // Offset each horizontal slice by the local dip of the beds and
+    // fracture them along two sets of diagonal bedding planes.
+    for (int frequency=4;frequency<=128;frequency*=2) {
+        Field layer(pixels);
+        octave(layer, frequency, 1.f, rng);
+        float scale=5.3f/frequency;
         for (int y=0;y<size;y++) for (int x=0;x<size;x++) {
             int k=at(x,y);
-            float u=x*float(count)/size+.62f*shear[k];
-            float v=y*float(count)/size+.41f*shear[at(y,x)];
-            int a=int(floor(u)), b=int(floor(v));
-            float first=10,second=10,plane=0,pigment=0;
-            for (int j=b-1;j<=b+1;j++) for (int i=a-1;i<=a+1;i++) {
-                auto& c=sites[((j+count)%count)*count+(i+count)%count];
-                float dx=u-i-c.x,dy=v-j-c.y;
-                float dist=dx*dx+dy*dy;
-                if (dist<first) {
-                    second=first;
-                    first=dist;
-                    plane=(dx+.22f*dy)*c.slope;
-                    pigment=c.offset;
-                } else second=std::min(second,dist);
-            }
-            float ledge=fade(std::min(1.f,(second-first)*4.7f));
-            lift[k]+=factor*((.235f+.20f*pigment)*ledge+.87f*plane);
-            tint[k]+=factor*(.24f*pigment+.22f*plane+.25f*(ledge-.75f));
-            rim[k]+=factor*(1.f-ledge)*.84f;
+            int u=2*x+y+int(24.f*warp[k]);
+            int v=y+int(20.f*warp[at(y,x)]);
+            // Integer shears wrap across both boundaries.
+            float a=layer[at(u,v)], b=layer[at(y+x,2*y-x)];
+            float ridge=.25f-std::abs(a+.20f*b);
+            lift[k]+=scale*(ridge+.29f*b);
+            bedding[k]+=std::sqrt(scale)*(.36f*ridge+.19f*b);
+        }
+    }
+    // On each pass route water to the three cells below,
+    // removing more of the soft stone where several flows converge.
+    Field rain(pixels,1), next(pixels), channel(pixels);
+    for(int pass=0;pass<18;pass++) {
+        std::fill(next.begin(),next.end(),.18f);
+        for(int y=0;y<size;y++) for(int x=0;x<size;x++) {
+            int k=at(x,y);
+            int l=at(x-1,y-1), c=at(x,y-1), r=at(x+1,y-1);
+            float a=std::max(.001f,.027f+lift[k]-lift[l]);
+            float b=std::max(.002f,.052f+lift[k]-lift[c]);
+            float d=std::max(.001f,.027f+lift[k]-lift[r]);
+            float water=.82f*rain[k]/(a+b+d);
+            next[l]+=water*a;
+            next[c]+=water*b;
+            next[r]+=water*d;
+        }
+        rain.swap(next);
+        for(int k=0;k<pixels;k++){
+            float worn=std::min(1.f,rain[k]*.21f);
+            channel[k]+=worn/18.f;
+            lift[k]-=worn*.0049f;
         }
     }
     std::vector<uint8_t> result(pixels*4);
-    for (int y=0;y<size;y++) for (int x=0;x<size;x++) {
+    for(int y=0;y<size;y++) for(int x=0;x<size;x++) {
         int k=at(x,y);
-        result[4*k]=byte(.5f+1.27f*(lift[at(x-1,y)]-lift[at(x+1,y)]));
-        result[4*k+1]=byte(.5f+1.27f*(lift[at(x,y-1)]-lift[at(x,y+1)]));
-        result[4*k+2]=byte(tint[k]);
-        result[4*k+3]=byte(rim[k]);
+        float dx=lift[at(x-1,y)]-lift[at(x+1,y)],dy=lift[at(x,y-1)]-lift[at(x,y+1)];
+        result[4*k]=byte(.5f+dx*1.13f);
+        result[4*k+1]=byte(.5f+dy*1.18f);
+        result[4*k+2]=byte(.47f+.59f*bedding[k]+.24f*crust[k]+.12f*lift[k]-.15f*channel[k]);
+        result[4*k+3]=byte(channel[k]);
     }
     return result;
 }

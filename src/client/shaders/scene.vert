@@ -11,10 +11,10 @@ flat out vec4 coating;
 uniform vec3 eye,rightDir,upDir,front;
 uniform float aspect,scale;
 out vec3 pos,norm,mat,uv;
-out vec2 erosion;
+out vec3 erosion;
 void main(){
     coating=paint.bgra;
-    erosion=paint.rg;
+    erosion=paint.rgb;
     pos=plantPosition(position,material.x,coords.z,phase,weather);norm=normal;mat=material;uv=coords;
     vec3 delta=pos-eye;
     float depth=dot(delta,front);

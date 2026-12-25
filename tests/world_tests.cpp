@@ -27,6 +27,14 @@ static void checkFaceSnapping(const Planet& p, const Body& site) {
             check((hit.preview.axes.x - base.axes.x).length() < 1e-8 &&
                       (hit.preview.axes.y - base.axes.y).length() < 1e-8,
                   "snapped grid must retain its orientation");
+            if (fabs(dot(normal, frame.y)) < .5) {
+                auto prop = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, {base}, 1, 7, tv);
+                auto toEye = prop.preview.axes.local(eye - prop.preview.center);
+                double depth = dot(normal, prop.preview.center - prop.point);
+                check(prop.target == base.id && prop.canPlace && toEye.z > 0 && fabs(toEye.x) < 1.e-6 &&
+                          fabs(depth - prop.preview.support(normal)) < 1.e-5,
+                      "side-mounted TV must face player and sit flush");
+            }
         }
     }
 }
@@ -68,6 +76,32 @@ static void checkMovement(const Planet& p) {
     }
     check(apex > 1.1 && apex < 1.22 && (origin - b.foot).length() < .0001, "one-block jump and landing");
     for (int sprint : {0,1}) {
+        Motion walking;
+        walking.forward = 1;
+        walking.sprint = sprint;
+        Motion press = walking;
+        press.vertical = 1;
+        // Land mid-stride on a 1.5% descent. The next step drops just
+        // 1-2 mm, enough to expose a body hovering over the previous floor.
+        Blocks ramp{transformed({1, origin - f.y*.5, f}, {}, 0., -.015)};
+        Body landing{f, origin + f.y*.01, f.y*-1.};
+        move(landing, walking, p, ramp);
+        check(landing.velocity.length2() == 0., "missed shallow ramp landing");
+        move(landing, press, p, ramp);
+        check(dot(landing.velocity,f.y) > 6., "walking jump after a shallow landing");
+
+        // A press arriving a couple ticks before the foot touches down
+        // must launch once, with no second impulse when the player lands.
+        Body buffered{f, origin + f.y*.03, f.y*-1.};
+        move(buffered, press, p, floor);
+        check(buffered.jumpBuffer > 0 && dot(buffered.velocity,f.y)<0., "jumped before touchdown");
+        move(buffered, walking, p, floor);
+        move(buffered, walking, p, floor);
+        check(dot(buffered.velocity,f.y)>6. && !buffered.jumpBuffer, "lost buffered walking jump");
+        for (int i=0; i<55; ++i) move(buffered, walking, p, floor);
+        check(buffered.velocity.length2()==0. && fabs(dot(buffered.foot-origin,f.y))<.001,
+              "repeated walking jump from one press");
+
         Body downhill{f,origin+f.y};
         auto stairs=floor;
         stairs.push_back({999,origin+f.y*.5,f});
@@ -139,6 +173,19 @@ static void checkMovement(const Planet& p) {
           "lamp did not follow ground click");
     check((pot.preview.center - pot.point - pot.normal * .45).length() < .0001,
           "ceramic did not follow click");
+    for (int material : {3, 4, tv, litTable, 8}) {
+        auto placed = aim(site, .25, -.65, p, {}, 1, 7, material);
+        Vec toEye = placed.preview.axes.local(site.eye() - placed.preview.center);
+        check(placed.valid && toEye.z > 0 && fabs(toEye.x) < 1.e-6, "front must face player");
+    }
+    for (int material : {0, 1, 2, 5}) {
+        auto grid = aim(site, .25, -.65, p, {}, 1, 7, material);
+        Vec sector = grid.normal * (p.radius / 96.);
+        auto fixed = northFrame(unit({round(sector.x), round(sector.y), round(sector.z)}));
+        check(grid.valid && (grid.preview.axes.x - fixed.x).length() < 1.e-8 &&
+              (grid.preview.axes.y - fixed.y).length() < 1.e-8,
+              "first foundation must retain sector grid orientation");
+    }
     auto table = aim(site, .21, -.65, p, {}, 1, 7, litTable);
     check(table.canPlace && table.preview.freePlaced(), "place table off-grid");
     table.preview.id = 24;
@@ -156,11 +203,30 @@ static void checkMovement(const Planet& p) {
     auto withoutLamp = aim(site, 1.4, -.72, p, {}, 1, 7);
     check((withLamp.preview.center - withoutLamp.preview.center).length() < .00001,
           "prop disturbed grid");
+    Block inclined{903, withoutLamp.preview.center + f.z * 4, f};
+    auto withTilt = aim(site, 1.4, -.72, p, {transformed(inclined, {}, .5, .4)}, 1, 7);
+    check((withTilt.preview.center - withoutLamp.preview.center).length() < .00001 &&
+              (withTilt.preview.axes.x - withoutLamp.preview.axes.x).length() < .00001,
+          "tilted wall disturbed ground grid");
     Block edited = transformed(step, {2, 0, 0}, .76);
     check(canFit(edited, {step}, p) &&
               !canFit(transformed(edited, {-1.5, 0, -1.3}, -.76),
                       {{120, edited.center + edited.axes.world({-1.5, 0, -1.3}), f}}, p),
           "rotated collision");
+    Block panel{901, origin, f, 1, tv * 2};
+    auto turned = transformed(panel, {}, .64, .39);
+    auto twice = transformed(transformed(panel, {}, 0, .39), {}, .64);
+    check((turned.axes.x - twice.axes.x).length() < 1.e-8 &&
+          (turned.axes.y - twice.axes.y).length() < 1.e-8 &&
+          fabs(dot(turned.axes.y, f.y) - cos(.39)) < 1.e-8,
+          "turn after tilt must preserve local tilt");
+    auto tilted = transformed(panel, {}, .4, acos(-1.) * .5);
+    check(tilted.overlaps(origin) && !tilted.overlaps(origin + f.y * .4),
+          "player collision must use tilted object bounds");
+    Body drop{f, origin + f.y * 2};
+    for (int i = 0; i < 60; ++i) move(drop, {}, p, {tilted});
+    check(fabs(dot(drop.foot - origin, f.y) - tilted.halfExtents().z) < .0001,
+          "landing on a tilted panel");
     std::cout << "Movement, wall slide, props and editing passed. Jump apex " << apex << " m.\n";
 }
 static void checkSlopes(const Planet& p) {
@@ -208,6 +274,14 @@ static void checkSlopes(const Planet& p) {
             Motion m;
             m.forward = 1;
             for (int j = 0; j < 48; ++j) {
+                if (hiker.velocity.length2()==0. || hiker.jumpGrace) {
+                    Body takeoff = hiker;
+                    Motion press = m;
+                    press.vertical = 1;
+                    move(takeoff,press,p,{});
+                    for (int k=0; k<6; ++k) move(takeoff,m,p,{});
+                    check(dot(takeoff.velocity,takeoff.axes.y)>3., "boulder canceled a walking jump");
+                }
                 move(hiker, m, p, {});
                 double base = surface(p, hiker.axes.y).length();
                 if (hiker.foot.length() - base > .2 &&

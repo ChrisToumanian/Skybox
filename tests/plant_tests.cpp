@@ -19,7 +19,7 @@ static void landscapeCheck() {
     Chart chart{northFrame(n),surface(p,n)};
     auto landscape=buildLandscape(p,chart,{17.5,0,-23.125});
     auto& mesh=landscape.terrain;
-    int runoff=0, debris=0;
+    int runoff=0, debris=0, hollows=0;
     for (auto index:mesh.indices) {
         require(index<mesh.vertices.size(),"invalid terrain index");
         const auto& v=mesh.vertices[index];
@@ -27,8 +27,11 @@ static void landscapeCheck() {
         require(Vec(v.normal).length2()>.92 && Vec(v.pos).length()<12000,"invalid ground vertex");
         runoff+=bool(v.paint&255);
         debris+=bool(v.paint&65280);
+        hollows+=bool(v.paint&0xff0000);
+        require(!(v.paint&0xff000000),"terrain markings changed the paint opacity");
     }
     require(runoff>100 && debris>100,"missing drainage or talus");
+    require(hollows>100,"missing terrain occlusion");
 }
 
 static Mesh garden(double distance) {

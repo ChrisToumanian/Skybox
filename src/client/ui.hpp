@@ -44,6 +44,48 @@ struct WorldControls {
                std::stoull(input) <= UINT32_MAX && std::stoull(input) != seed;
     }
 };
+enum Button {
+    None,
+    Address,
+    Name,
+    Connect,
+    OpenSettings,
+    OpenWorld,
+    Disconnect,
+    Quit,
+    ToggleTags,
+    AntiAlias,
+    ApplySettings,
+    CancelSettings,
+    ClosePanel,
+    MapView,
+    Radar,
+    InventoryTab,
+    BuildingTab,
+    EquipmentTab,
+    ClothingTab,
+    DockBody,
+    Accessory,
+    ScrollTrack,
+    PlayerClose, MenuBody, MenuClose, MenuButton, BackpackButton, UtilityBody, AttachedItem,
+    Control = 40,
+    Axis = 50,
+    Garment = 60,
+    KeyPanel = 70,
+    Defaults,
+    KeyButton = 80,
+    Swatch = 100,
+    Hand = 110,
+    PanelBody = 120,
+    BarBody,
+    PaletteBody,
+    PlayerBody,
+    Item = 130,
+    Teleport = 210,
+    WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
+    TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
+    ActionSlot = 240
+};
 struct UiState {
     struct ChatLine {
         std::wstring sender, body;
@@ -140,13 +182,17 @@ struct UiState {
     }
     static constexpr int columns = 6, visibleRows = 3;
     int items() const {
-        return category == 0   ? buildRow(-1)
-               : category == 1 ? 1
-                               : 6;
+        switch (category) {
+        case BuildingTab: return buildRow(-1);
+        case EquipmentTab: return 1;
+        case ClothingTab: return 6;
+        default: return 0;
+        }
     }
     int rows() const { return (items() + columns - 1) / columns; }
     int overflow() const { return std::max(0, rows() - visibleRows); }
-    int category = 0, outfit = 63;
+    Button category = InventoryTab;
+    int outfit = 63;
     bool flash = false, hasFlashlight = true, canWear = false;
     bool attached = false;
     int drag = -1, dragX = 0, dragY = 0, origin = -1;
@@ -156,47 +202,6 @@ struct UiState {
     int mode = 0, mx = 0, my = 0;
     bool hasModel = true, panning = false;
     double mapX = .5, mapY = .5, mapZoom = 1., playerX = .5, playerY = .5;
-};
-enum Button {
-    None,
-    Address,
-    Name,
-    Connect,
-    OpenSettings,
-    OpenWorld,
-    Disconnect,
-    Quit,
-    ToggleTags,
-    AntiAlias,
-    ApplySettings,
-    CancelSettings,
-    ClosePanel,
-    MapView,
-    Radar,
-    BuildingTab,
-    EquipmentTab,
-    ClothingTab,
-    DockBody,
-    Accessory,
-    ScrollTrack,
-    PlayerClose, MenuBody, MenuClose, MenuButton, BackpackButton, UtilityBody, AttachedItem,
-    Control = 40,
-    Axis = 50,
-    Garment = 60,
-    KeyPanel = 70,
-    Defaults,
-    KeyButton = 80,
-    Swatch = 100,
-    Hand = 110,
-    PanelBody = 120,
-    BarBody,
-    PaletteBody,
-    PlayerBody,
-    Item = 130,
-    Teleport = 210,
-    WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
-    TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
-    ActionSlot = 240
 };
 inline bool isAction(int id) {
     return id >= ActionSlot && id < ActionSlot + UiState::actionCount;

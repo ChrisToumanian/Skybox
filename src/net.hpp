@@ -10,7 +10,7 @@
 
 namespace skybox {
 namespace fs = std::filesystem;
-constexpr int protocol = 6;
+constexpr int protocol = 7;
 inline bool validWorldName(const std::string& name) {
     if (name.empty() || name.size()>32 || name.front()==' ' || name.back()==' ' ||
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-")!=std::string::npos)

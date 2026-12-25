@@ -25,6 +25,7 @@ class Renderer {
     bool shadowBlend = false;
     Vec shadowDirs[2];
     gl::Geometry terrain, objects, preview, people, arcs;
+    Mesh avatars;
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
     double clock = 0, lastLight = -1;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
