@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="src/client/assets/skybox.jpg" alt="Skybox" width="100%">
+  <img src="src/client/assets/skybox.png" alt="Skybox" width="420">
 </h1>
 
 <p align="center">
@@ -408,12 +408,12 @@ The integration test exercises player movement, inventory, building, multiplayer
 - `src/client/` contains the Win32 window, raw mouse input, inventory, equipment, map, editing controls, XAudio2 playback, OpenGL loader, background terrain meshing and GLSL shaders. The renderer draws concentric terrain rings, shadow maps, a procedural sunset sky and contact shading.
 - `server/` contains default settings, the Python host, the three starter packs. `tests/` contains the unit and integration checks.
 
-The connection and pause menus use the wordmarks from the original [Skybox illustration](src/client/assets/skybox.jpg) and [compact logo](src/client/assets/skybox-thumbnail.jpg). The artwork ships in `engine/assets`.
+The [Skybox wordmark](src/client/assets/skybox.png) ships in `engine/assets` for the offline guide.
 
 The furniture exporter in `tools/furniture.py` runs offline in Blender. `tools/icons.ps1` rebuilds the Windows icon resources. Neither is required to run the game.
 
 Waves, weather and lighting are visual effects. Swimming uses mean sea level. The clock restarts when the server restarts. A Linux port remains future work.
 
 <p align="center">
-  <a href="https://github.com/ChrisToumanian/Skybox"><img src="src/client/assets/skybox-thumbnail.jpg" alt="Skybox on GitHub" width="110"></a>
+  <a href="https://github.com/ChrisToumanian/Skybox"><img src="src/client/assets/skybox.png" alt="Skybox on GitHub" width="110"></a>
 </p>
