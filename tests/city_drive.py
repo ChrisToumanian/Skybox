@@ -34,13 +34,14 @@ def run(stage, sample):
                 except OSError:
                     time.sleep(.05)
             result = subprocess.run([path/"Skybox.exe", "--probe", str(port), out],
-                                    cwd=path, timeout=100)
+                                    cwd=path, timeout=155)
             print((out / "probe.txt").read_text())
             if result.returncode:
                 for log in (path/"engine").glob("*.log"):
                     print(log.name, log.read_text(errors="replace")[-960:])
                 result.check_returncode()
-            assert "return to lookout" in (out/"probe.txt").read_text()
+            log = (out/"probe.txt").read_text()
+            assert "return to lookout" in log and "independent coast and walk on sand" in log
         finally:
             process.terminate()
             process.wait(timeout=8)

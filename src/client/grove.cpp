@@ -120,21 +120,24 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
         double twist = shape.range(-2.8, 2.8);
         Vec across = azimuth * cos(twist) + cross(n, azimuth) * sin(twist);
         Vec out = unit(n * shape.range(.33, .84) + cross(across, n) + up * .21);
-        Vec normal = unit(n + up * .54);
+        Vec normal = unit(n + up * .44);
         double size=r*shape.range(.658,1.049)*std::max(1.,.86+.19*h);
         Vec root = center + point * (.966 * r) - out * (size * .375) - n * (r * .071);
-        double shade = shape.range(.83, 1.12) * (.95 + .155 * sin(phi));
+        double exposure = std::clamp(sin(phi)*.54+.52,0.,1.);
+        double shade = shape.range(.82, 1.08) * (.74 + .35 * exposure);
         // Droop alternate sprays over the crown. Tip light is warmer
         // than the underside and reads as layered groups of leaves.
         int rows=dist<18. && j%2==0 ? 2:1;
         auto base = uint32_t(m.vertices.size());
         for (int row=0;row<=rows;row++) {
             double t=double(row)/rows, bow=4.*t*(1.-t);
-            Vec glow=Vec{.051,.023,.01}*t+Vec{.007,.012,.047}*(1.-t);
-            Vec pigment = paint(Spray, tint * (shade * (.708 + .358 * t))+glow);
+            Vec glow=Vec{.074,.045,.01}*(t*exposure)
+                    +Vec{.014,.023,.054}*(1.-t*exposure);
             for (int s : {-1, 1}) {
-                double bank=.136*s*t*cos(a*3.);
-                Vec p=root+(out*t+across*((.436+.093*t)*s)+normal*(.116*bow+bank))*size;
+                double bank=.168*s*t*cos(a*3.);
+                Vec p=root+(out*t+across*((.436+.093*t)*s)+normal*(.13*bow+bank)
+                            -up*(.136*t*t*(1.-exposure)))*size;
+                Vec pigment = paint(Spray, tint * (shade * (.684 + .443 * t + bank*.61))+glow);
                 m.vertices.push_back({p,
                                       unit(normal + across * (.36 * s)+out*(.56*t-.29)),
                                       pigment,

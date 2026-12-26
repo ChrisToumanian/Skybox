@@ -1,4 +1,6 @@
 #include "client/textures.hpp"
+#include "client/model_shade.hpp"
+#include "client/wheels.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -24,8 +26,40 @@ static void check(const std::vector<uint8_t>& map, int channels) {
             throw std::runtime_error("flat channel or seam in repeating texture");
     }
 }
+static void checkModelShade() {
+    using namespace skybox;
+    Mesh m;
+    auto tile=[&](float h,float part) {
+        const auto base=uint32_t(m.vertices.size());
+        for (int z:{-1,1}) for (int x:{-1,1})
+            m.vertices.push_back({{x*.48,h,z*.48},{0,1,0},{4.6,part,0},{}});
+        for (int index:{0,2,1,1,2,3}) m.indices.push_back(base+index);
+    };
+    tile(0,6);
+    tile(.07f,10);
+    shadeModel(m);
+    if (m.vertices[0].material.z<=0 || m.vertices[4].material.z>0)
+        throw std::runtime_error("model occlusion did not distinguish shelf and top");
+    for (auto& v:m.vertices) v.material.z=0;
+    for (int i=4;i<8;++i) m.vertices[i].material.y=0;
+    shadeModel(m);
+    if (m.vertices[0].material.z!=0) throw std::runtime_error("glass blocked ambient light");
+}
 int main() {
     try {
+        checkModelShade();
+        for (int input : {-1,1}) for (double travel : {-.1,.1}) {
+            using namespace skybox;
+            Frame before, after;
+            after.z=unit(Vec{-input*travel*.18,0,1});
+            for (double lock : {frontLock(input,0.),frontLock(input,travel*60.),
+                                rollingLock(before,after,travel,2.8)}) {
+                const Vec nose=tyreRotation({0,0,1},0.,lock);
+                if (nose.x*input>=0. || nose.z<=0.) throw std::runtime_error("reversed steering");
+            }
+            if (tyreRotation({0,-1,0},travel,0.).z*travel>=0.)
+                throw std::runtime_error("backwards tread rotation");
+        }
         auto cloud = clouds(), soil = ground(), cliffs = strata();
         check(cloud, 2);
         check(soil, 4);

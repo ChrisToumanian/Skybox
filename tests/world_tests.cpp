@@ -2,6 +2,7 @@
 #include "environment.hpp"
 #include "doors.hpp"
 #include "scenery.hpp"
+#include "seating.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace skybox;
@@ -153,6 +154,56 @@ static void checkStructuralSnapping(const Planet& p) {
               "mixed stock must share top and end");
     }
     assets = saved;
+}
+
+static void checkPackSeats(const Planet& p) {
+    // Half-extents of the baked models. Origins include headrests, legs
+    // and towels, so the top of the collision box isn't the seat surface.
+    struct Sample { const char* name; Vec half; double height; };
+    const Sample samples[]={
+        {"Bentwood Chair",{.232,.474,.255},.489},
+        {"Adirondack Chair",{.417,.569,.482},.486},
+        {"Linen Sofa",{1.538,.522,.463},.546},
+        {"Cane Bar Stool",{.307,.560,.307},.853},
+        {"Lagoon Chaise",{.456,.444,1.07},.449},
+        {"Oasis Divan",{1.101,.471,.489},.499},
+    };
+    constexpr int slot=materialCount-1;
+    auto original=assets[slot];
+    auto& decor=assets[slot];
+    decor.kind=21;
+    decor.name="Teak Side Table";
+    check(!seating(slot),"ordinary decor must not be a seat");
+    Frame f=orient(unit({1.,2.,-4.}),unit({2.,3.,2.}));
+    Vec ground=f.y*(p.radius+20.);
+    for (auto& sample:samples) {
+        decor.name=sample.name;
+        decor.half=sample.half;
+        check(seating(slot),"seat recognition independent of install order");
+        for (double size:{.82,1.,1.19}) {
+            Block item{387,ground+f.y*(decor.half.y*size),f,size,slot*2};
+            double x=decor.half.x>1. ? -.45 : 0.;
+            Vec foot=ground+f.x*x+f.z*(decor.half.z*size+.32);
+            auto seat=nearbySeat(foot,{item},item.id);
+            check(seat.id==item.id && dot(seat.front,f.z)>.999 && dot(seat.up,f.y)>.999,
+                  "seat follows furniture orientation");
+            Vec local=f.local(foot+seat.offset-ground);
+            check(fabs(local.x-x)<1.e-6 && fabs(local.y-sample.height*size)<1.e-6 &&
+                  local.z>0. && local.z<decor.half.z*size,"seat follows scaled cushion");
+            Vec extended=foot-f.x*1.9;
+            check(nearbySeat(extended,{item},item.id).id && !nearbySeat(extended,{item}).id,
+                  "deliberate clicks, not implicit sitting, have longer reach");
+            check(!nearbySeat(foot+f.z*3.,{item},item.id).id &&
+                  !nearbySeat(foot,{item},item.id+1).id,"reject stale or out of reach seat");
+        }
+    }
+    decor.kind=13;
+    decor.half={.95,.24,.215};
+    Block benchProp{388,ground+f.y*.24,f,1.,slot*2};
+    Vec end=ground+f.x*(.72+seatReach-.03);
+    check(nearbySeat(end,{benchProp},388).id && !nearbySeat(end,{benchProp}).id &&
+          !nearbySeat(end+f.x*.06,{benchProp},388).id,"bench reach measured from nearest cushion");
+    assets[slot]=original;
 }
 
 static void checkFurnitureClearance(const Planet& p) {
@@ -702,11 +753,37 @@ static void checkAutomobile(const Planet& p) {
         driver.velocity=forward*20.;
         driver.carMotion=carMotionFor(driver.axes,car.axes);
         road={deck,ramp};
-        int launches=0,longest=0,tipped=0;
+        int launches=0,longest=0,tipped=0,bounces=0;
+        double peak=0.;
         for (int i=0;i<226;++i) {
             Motion input=gas;
-            if (driver.carMotion.airTicks) input.strafe=bank;
+            if (bank && driver.carMotion.airTicks==28) {
+                // Simulate leaving a rock with a severe lateral lean.
+                driver.carMotion.roll=bank*1.24;
+                car.axes=chassis(driver);
+            }
+            Body coast=driver;
+            Block copy=car;
+            const Vec incoming=driver.velocity;
+            const bool airborne=driver.carMotion.airTicks!=0;
+            if (airborne) {
+                drive(coast,copy,{},p,road);
+                input.strafe=bank ? bank : 1;
+                input.sprint=1;
+                input.forward=-1;
+            }
             advance(1,input);
+            if (airborne) {
+                check((coast.velocity-driver.velocity).length()<1.e-7 && (copy.center-car.center).length()<1.e-7 &&
+                      (copy.axes.y-car.axes.y).length()<1.e-7 && (copy.axes.z-car.axes.z).length()<1.e-7,
+                      "airborne controls altered vehicle motion");
+                if (!bank && dot(incoming,f.y)<-3.5 && dot(driver.velocity,f.y)>.3) {
+                    ++bounces;
+                    check(fabs(dot(driver.velocity,f.z))>.92*fabs(dot(incoming,f.z)),
+                          "lost momentum on landing");
+                }
+                if (bounces) peak=std::max(peak,dot(car.center-pavement,f.y)-.93);
+            }
             const Frame pose=chassis(driver);
             check((pose.y-car.axes.y).length()<.0001 && (pose.z-car.axes.z).length()<.0001 &&
                   driver.velocity.length()<30.,"vehicle pose prediction");
@@ -722,7 +799,35 @@ static void checkAutomobile(const Planet& p) {
         }
         check(launches==1 && longest>50 && !driver.carMotion.tipTicks && !driver.carMotion.airTicks &&
               dot(car.axes.y,f.y)>.999 && boardable(p,car,road),"ramp jump and upright recovery");
-        check(bank ? tipped>45 : driver.velocity.length()>20.,"banked rollover or clean landing");
+        check(bank ? tipped>45 : driver.velocity.length()>20. && bounces==1 && peak>.025 && peak<.12,
+              "banked rollover or clean landing");
+    }
+
+    // A broadside impact rolls all the way over without injecting a
+    // bank angle. Righting twists back and briefly unloads the chassis.
+    for (int side : {-1,1}) {
+        car={2,pavement+f.y*5.,f,1.,2*slot};
+        road={deck,car};
+        driver=occupied(car);
+        check(!requestCarRighting(driver.carMotion),"launched a level car with the righting button");
+        driver.velocity=f.x*(side*14.)-f.y*12.;
+        driver.carMotion.airTicks=1;
+        check(!requestCarRighting(driver.carMotion),"righted a car in free fall");
+        advance(78,{});
+        check(driver.carMotion.tipTicks<0 && dot(car.axes.y,f.y)<-.995,"broadside landing did not roll onto roof");
+        check(requestCarRighting(driver.carMotion),"could not right an inverted car");
+        double clearance=0.;
+        for (int i=0;i<32;++i) {
+            check(!requestCarRighting(driver.carMotion),"re-triggered the recovery impulse");
+            Vec priorUp=car.axes.y;
+            advance(1,gas);
+            double height=dot(car.center-pavement,f.y)-car.support(f.y);
+            check(height>-.001 && dot(priorUp,car.axes.y)>.98 && fabs(driver.carMotion.roll)<3.142 &&
+                  (car.axes.y-chassis(driver).y).length()<.0001,"clipped or snapped during recovery");
+            clearance=std::max(clearance,height);
+        }
+        check(clearance>.2 && clearance<.35 && !driver.carMotion.tipTicks && boardable(p,car,road),
+              "righting should pop up briefly and land on the tyres");
     }
 
     car.axes=f;
@@ -796,12 +901,186 @@ static void checkAutomobile(const Planet& p) {
     driver=occupied(car);
     advance(200,gas);
     const double edge=dot(car.center-road[1].center,road[1].axes.z);
-    check(edge>5. && edge<5.7 && driver.velocity.length2()==0.,"car drove off pier");
-    pier.center=pier.center-sea*3.;
-    car.center=car.center-sea*3.;
-    check(!boardable(p,car,{pier,car}),"car on submerged road");
+    check(edge>9. && flooded(p,car) && immersion(p,car)<3. && driver.carMotion.airTicks>0,
+          "car should plunge from a low pier and start sinking");
+    const double depth=immersion(p,car);
+    advance(600,{});
+    check(immersion(p,car)>depth+9. && immersion(p,car)<depth+10. && driver.carMotion.airTicks<CarMotion::unsettled,
+          "abandoned car should keep sinking gently in deep water");
+    Block bottom=car;
+    check(parkVehicle(bottom,p,road) && !boardable(p,bottom,road),"submerged car parking");
+    for (int i=0;i<20000 && driver.carMotion.airTicks;++i) advance(1,{});
+    check((car.center-bottom.center).length()<.20 && !driver.carMotion.airTicks && flooded(p,car),
+          "sinking did not stop on the seabed");
+    advance(60,gas);
+    check(driver.velocity.length2()==0.,"flooded engine drove on seabed");
+    for (unsigned color : {0x79AA74,0x20232B,0xFFB01C,0x6381B5}) {
+        asset.color=color;
+        const double maxDepth=color==0x79AA74 || color==0x20232B ? 1. : .8;
+        double previous=25.;
+        for (double water : {.25,.50,.65,maxDepth+.01}) {
+            Block crossing=pier;
+            crossing.center=crossing.center-sea*water;
+            crossing.stretch.z=80.;
+            car=road[1];
+            car.center=car.center-sea*water;
+            driver=occupied(car);
+            road={crossing,road[1]};
+            check(boardable(p,car,road)==(water<maxDepth),"wading threshold by vehicle");
+            advance(100,gas);
+            double speedNow=driver.velocity.length();
+            check(speedNow<previous && (water<maxDepth ? speedNow>.7 : speedNow==0.),
+                  "water should gradually limit power until the engine floods");
+            previous=speedNow;
+        }
+    }
     assets[slot]=prior;
     std::cout << "Car steering, momentum, braking, terrain, vehicle contacts and exit passed.\n";
+}
+static void checkCoastalDriving() {
+    // A saved SUV pointing downhill. The wheel plane goes from 33.557°
+    // to 33.790° then flattens again within three metres. The old cutoff
+    // rejected even the first millimetre under throttle.
+    const Planet p{3081991,45000.};
+    constexpr int slot=materialCount-2;
+    auto prior=assets[slot];
+    assets[slot].kind=24;
+    assets[slot].half={1.1495,.9245,2.522};
+    const Vec c{7360.38835864,36040.75248764,-25945.80922180};
+    const Vec x{-.9172060556,.1318706269,.3759563664}, y{-.265059793,.5025322348,-.8229244553};
+    const Block start{1,c,{x,y,cross(x,y)},1.,2*slot};
+    const Vec up=unit(c);
+    const Frame f=orient(up,cross(start.axes.z,up));
+    const Blocks scene{start};
+    check(boardable(p,start,scene),"cannot board SUV on the coastal grade");
+    for (int steer : {-1,0,1}) {
+        Block car=start;
+        Body driver{f,c};
+        driver.carMotion=carMotionFor(f,car.axes);
+        Motion gas;
+        gas.forward=1;
+        gas.strafe=steer;
+        for (int i=0;i<150;++i) {
+            drive(driver,car,gas,p,scene);
+            check(driver.velocity.length2()>.001,"SUV stalled starting downhill");
+            if (i==28) check(boardable(p,car,scene) && car.center.length()<c.length()-.3,
+                             "cannot descend and reboard on a hillside");
+        }
+        check((car.center-c).length()>15.,"SUV did not clear the coastal slope");
+    }
+    // On a 39 degree bank, allow climbing, descending and traversing.
+    const Vec n=unit(c-f.forward(0.)*120.-f.x*82.);
+    Block bank=start;
+    bank.center=surface(p,n)+n*assets[slot].half.y;
+    bank.axes=orient(n,f.x);
+    check(parkVehicle(bank,p,scene) && dot(n,bank.axes.y)<.8,"coastal bank fixture");
+    const Vec descent=unit(bank.axes.y-n*dot(n,bank.axes.y));
+    for (const Vec heading : {descent,cross(n,descent),descent*(-1.)}) {
+        Block car=bank;
+        car.axes=orient(n,cross(n,heading));
+        check(parkVehicle(car,p,scene),"cannot park across a bank");
+        Body driver{orient(n,cross(heading,n)),car.center};
+        driver.carMotion=carMotionFor(driver.axes,car.axes);
+        Motion m;
+        m.forward=1;
+        for (int i=0;i<60;++i) drive(driver,car,m,p,scene);
+        check(dot(car.center-bank.center,heading)>2.,"cannot drive up, down or across a bank");
+    }
+    // At the edge of a 45 degree face a downhill car can still back
+    // away from a stop, or continue down across the old hard cutoff.
+    const Vec edge=unit(c-f.forward(0.)*86.-f.x*22.);
+    Block car=start;
+    car.center=surface(p,edge)+edge*assets[slot].half.y;
+    car.axes=orient(edge,f.x);
+    check(parkVehicle(car,p,scene) && dot(edge,car.axes.y)<.74,"cliff fixture");
+    const Vec down=unit(car.axes.y-edge*dot(edge,car.axes.y));
+    car.axes=orient(edge,cross(edge,down));
+    check(parkVehicle(car,p,scene),"cliff approach");
+    Body driver{orient(edge,cross(down,edge)),car.center};
+    driver.carMotion=carMotionFor(driver.axes,car.axes);
+    const Body atEdge=driver;
+    const Block parked=car;
+    Motion m;
+    m.forward=-1;
+    for (int i=0;i<60;++i) drive(driver,car,m,p,scene);
+    check(dot(parked.center-car.center,down)>.4,"cannot back away from a steep face");
+    driver=atEdge;
+    car=parked;
+    m.forward=1;
+    for (int i=0;i<75;++i) drive(driver,car,m,p,scene);
+    check(dot(car.center-parked.center,down)>4. && driver.velocity.length()>6.,
+          "stopped at the parking grade on a descent");
+
+    // Saved 4x4 on a 44.997 degree bank. Its front wheels point
+    // diagonally uphill, with the fall line to the driver's left.
+    assets[slot].half={1.10,.93,2.16};
+    assets[slot].color=0x79AA74;
+    const Vec cliff{-15060.42864413,6731.09141409,-41915.57798250};
+    const Vec east{.9413521641,-.1925871981,.2770672740}, normal{.1763821854,-.4191523672,-.8906181099};
+    const Frame frame{east,normal,cross(east,normal)};
+    const Vec radial=unit(cliff);
+    const Frame seat=orient(radial,cross(frame.z,radial));
+    for (double speed : {0.,8.,17.}) {
+        car={1,cliff,frame,1.,2*slot};
+        driver={seat,cliff,frame.z*speed};
+        driver.carMotion=carMotionFor(seat,frame);
+        for (int i=0;i<60;++i) {
+            drive(driver,car,m,p,scene);
+            check(driver.velocity.length()>.03 && driver.velocity.length()<30.,
+                  "lost all momentum on a cross slope");
+        }
+        const Vec delta=car.center-cliff;
+        check(dot(delta,seat.x)<-.4 && dot(delta,seat.forward(0.))>.7*speed,
+              "tyres failed to slide left while carrying momentum along the bank");
+    }
+    // Start from a boardable pose and hit the steeper cross slope at
+    // speed. No staged wheel tilt or airborne state is needed to flip.
+    const Vec runup=unit(cliff-seat.forward(0.)*4.);
+    const Vec approach=seat.forward(.2);
+    car={1,surface(p,runup)+runup*.93,orient(runup,cross(runup,approach)),1.,2*slot};
+    check(parkVehicle(car,p,scene) && boardable(p,car,scene),"sidehill rollover fixture");
+    driver={orient(runup,cross(approach,runup)),car.center,car.axes.z*22.};
+    driver.carMotion=carMotionFor(driver.axes,car.axes);
+    for (int i=0;i<70;++i) drive(driver,car,m,p,scene);
+    check(driver.carMotion.tipTicks<0 && dot(car.axes.y,unit(car.center))<-.35,
+          "steep high-speed traverse should be able to overturn the car");
+    // Turn directly into the cliff. Run-up buys some altitude, but even
+    // with the throttle pinned the car must fall back down the face.
+    const Vec uphill=unit(radial*dot(radial,normal)-normal);
+    car.center=surface(p,radial)+radial*.93;
+    car.axes=orient(radial,cross(radial,uphill));
+    check(parkVehicle(car,p,scene),"cliff run-up fixture");
+    const Vec toe=car.center;
+    driver={orient(radial,cross(uphill,radial)),toe,car.axes.z*8.};
+    driver.carMotion=carMotionFor(driver.axes,car.axes);
+    double high=0.;
+    for (int i=0;i<120;++i) {
+        drive(driver,car,m,p,scene);
+        high=std::max(high,dot(car.center-toe,radial));
+    }
+    check(high>1. && high<5. && dot(car.center-toe,radial)<high-2.,
+          "did not run out of grip and slide back off the cliff");
+    // The front wheels drop into a narrow wash. Its wheel plane goes
+    // from 29 to over 50 degrees before the rear axle clears the lip.
+    const Vec ridge=unit({-.33470670711,.15050806662,-.93022510292});
+    const Vec heading{.80966490692,.55096730294,-.20218251554};
+    car.center=surface(p,ridge)+ridge*.93;
+    car.axes=orient(ridge,cross(ridge,heading));
+    check(parkVehicle(car,p,scene) && dot(ridge,car.axes.y)>.82 && dot(ridge,car.axes.y)<.90,
+          "wash fixture");
+    const Vec lip=car.center;
+    driver={orient(ridge,cross(heading,ridge)),lip,car.axes.z*.49};
+    driver.carMotion=carMotionFor(driver.axes,car.axes);
+    for (int i=0;i<75;++i) {
+        const Vec was=driver.foot;
+        drive(driver,car,m,p,scene);
+        check(driver.velocity.length()>.4 && (driver.foot-was).length()<.5,
+              "stalled or teleported over the lip of a wash");
+    }
+    check(dot(driver.foot-lip,ridge)<-3. && dot(driver.velocity,ridge)<-4.,
+          "did not carry momentum down the wash");
+    assets[slot]=prior;
+    std::cout << "Downhill starts, side slopes, low gear, loose banks and wash descents passed.\n";
 }
 static void checkDoorways(const Planet& p) {
     const auto meadow=destination(p,Region::Meadow);
@@ -925,9 +1204,11 @@ int wmain() {
         checkDoorways(p);
         checkDunes(p);
         checkAutomobile(p);
+        checkCoastalDriving();
         checkEnvironment(p);
         checkExpedition(p);
         checkStructuralSnapping(p);
+        checkPackSeats(p);
         checkFurnitureClearance(p);
         checkMovement(p);
         checkSlopes(p);

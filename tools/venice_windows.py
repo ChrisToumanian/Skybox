@@ -35,6 +35,16 @@ def boss(m, x, y, z, radius, depth, finish):
         m.tri(inner[i-1], inner[i], (x, y, z+depth), 11)
 
 
+def catch(m,y):
+    """A small oval keeper, latch and lever, accessible from the room."""
+    m.box((0,y,-.111),(.038,.142,.014),6)
+    for h in (y-.05,y+.05):
+        m.box((0,h,-.119),(.013,.013,.005),11,roll=.785)
+    m.box((0,y,-.125),(.028,.036,.021),11)
+    m.beam((-.005,y,-.129),(.064,y+.024,-.138),.016,.014,11)
+    m.box((.063,y+.024,-.138),(.022,.022,.022),6,roll=.785)
+
+
 def sill(m, width, h, back, front):
     # Curved corbels, a shadow course and the ivory lip are cut separately.
     mid = (back+front)*.5
@@ -48,6 +58,7 @@ def sill(m, width, h, back, front):
         m.box((x, h*.336, mid-.018), (.142, h*.672, depth-.036), 23)
         relief(m, x, h*.314, front-.036, .138, h*.625, .029, 2, 1)
         m.box((x, h*.64, front-.026), (.169, h*.146, .048), 1)
+        m.box((x,h*.325,front-.007),(.039,.039,.012),23,roll=math.pi/4)
 
 
 def band(m, outside, inside, back, front, finish, exposed="boi"):
@@ -178,6 +189,7 @@ def arch(gothic=False):
     for f in (.35, .70):
         m.box((0, bottom+leg*f, -.073), (2*opening, .021, .037), 9,through='x')
     m.box((0, bottom+.025, -.065), (2*opening, .05, .066), 9)
+    catch(m,bottom+leg*.47)
 
     if not gothic:
         for i in (4, 7, 10, 13, 16):
@@ -211,6 +223,7 @@ def casement():
     m.box((0, 1.04, -.022), (.022, 1.83, .012), 6,through='y')
     for y in (.69, 1.26, 1.65):
         m.box((0, y, -.061), (.823, .028, .032), 27,through='x')
+    catch(m,.951)
     m.box((0, 2.002, -.022), (1.107, .095, .24), 25)
     for i in range(-5, 6):
         relief(m, i*.096, 2.012, .098, .063, .067, .046, 2, 23)
@@ -252,6 +265,12 @@ def shutter():
         m.box((-.232, y, .049), (.024, .024, .011), 11)
         m.box((-.061, y, .047), (.043, .043, .01), 6, roll=.785)
         m.profile(-.245, .039, [(y-.043,.015),(y+.043,.015)], 7,steps=8)
+        for x in (-.172,-.116):
+            m.box((x,y,.047),(.014,.014,.006),11,roll=math.pi/4)
+    # The lifting latch sits on the middle rail, so stretching the
+    # lower or upper banks of louvres doesn't pull it off the frame.
+    relief(m,.163,1.05,.045,.052,.082,.005,7,6)
+    m.box((.131,1.05,.051),(.095,.016,.006),11)
     return m
 
 
@@ -284,6 +303,11 @@ def balcony():
             m.box((x, .238, z), (.151, .056, .151), 23)
             m.box((x, .871, z), (.139, .059, .139), 2)
     m.box((0, .957, .364), (3.695, .035, .031), 23)
+    for side in (-1,1):
+        # The hand rail returns in a mitred strip of contrasting stone.
+        m.box((side*1.805,.958,-.041),(.153,.031,.642),23)
+        for h in (.341,.763):
+            relief(m,side*1.805,h,.397,.085,.027,.007,23,1)
     return m
 
 
@@ -295,6 +319,11 @@ def flowers():
     m.box((0, .089, 0), (1.04, .114, .248), 32, through='y')
     m.box((0, .138, 0), (1.1, .044, .284), 23, bevel=.008)
     m.box((0, .15, 0), (1.044, .023, .235), 9)
+    m.box((0,.053,.124),(1.033,.012,.01),4)
+    m.box((0,.123,.144),(1.065,.009,.007),11)
+    for j in range(-3,4):
+        x=.132*j
+        m.quad((x-.023,.086,.125),(x,.064,.125),(x+.023,.086,.125),(x,.108,.125),23)
     for x in (-.329, .329):
         m.box((x, .101, .139), (.036, .143, .023), 7)
         m.box((x, .09, .154), (.028, .028, .013), 11, roll=.785)
@@ -375,11 +404,14 @@ def clear_pane():
     m.cap = .023
     pane(m, [(-.481, 1.98), (.481, 1.98)], .02, 0)
     for x in (-.49, .49):
-        m.box((x, 1, -.003), (.02, 2, .034), 7)
+        m.box((x, 1, -.001), (.02, 2, .03), 7)
         relief(m, x, 1, .014, .018, 1.97, .006, 6, 27)
     for y in (.01, 1.99):
         m.box((0, y, -.003), (.96, .02, .034), 7)
         relief(m, 0, y, .014, .96, .019, .006, 6, 27)
+    # Low iron return bead. Keep the entire clear aperture free.
+    for x in (-.49,.49):
+        m.box((x,1,-.018),(.014,1.988,.004),6)
     return m
 
 

@@ -67,7 +67,7 @@ def _side(mesh, x, z, y, w, h, paint):
 
 
 def _rolling(mesh, start, radius, z):
-    """The wheel finishes don't sample UVs. Keep the axle in this channel.
+    """Store the axle in this channel. Tread is projected in wheel space.
 
     The renderer recognises u < -20 as a rotating part. Radius is also the
     axle height from the roadway. Subtract the same Z midpoint as Mesh.bake
@@ -80,29 +80,27 @@ def _rolling(mesh, start, radius, z):
 
 
 def _wheels(mesh, width, radius, axles):
-    # Ten-sided tyres share their outer silhouette with the sidewall.
-    # The alloy hubs are inset on the visible sides of the vehicle.
+    # Turned commercial tyres with a dished steel hub and vent holes.
     for z in axles:
         start = len(mesh.faces)
         for s in (-1,1):
-            def ring(x,r,count):
-                return [(s*x,radius+r*cos(i*tau/count),z+r*sin(i*tau/count))
-                        for i in range(count)]
-            outer = ring(width+.017,radius,10)
-            inner = ring(width-.19,radius,10)
-            for i,a in enumerate(outer):
-                b = outer[i-1]
-                _face(mesh,TYRE,(0,a[1]+b[1]-2*radius,a[2]+b[2]-2*z),
-                      b,inner[i-1],inner[i],a)
-            for rim,tint in ((outer,TYRE),(ring(width+.035,.608*radius,8),CHROME),
-                             (ring(width+.041,.288*radius,6),TYRE)):
-                for i in range(2,len(rim)):
-                    _face(mesh,tint,(s,0,0),rim[0],rim[i-1],rim[i])
-            # Four contrasting spokes make even the fleet wheels readable
-            # as they turn at street speed.
-            for i in (0,1):
-                u,v = (.028,radius*.665) if i==0 else (radius*.665,.028)
-                _side(mesh,s*(width+.048),z,radius,u,v,CHROME)
+            def point(u,v,d):
+                return s*(width+d),radius+u,z+v
+            rim=None
+            for scale,d in ((1.,-.19),(1.,-.026),(.922,.011),(.81,.017)):
+                edge=[point(scale*radius*cos(i*tau/24),scale*radius*sin(i*tau/24),d)
+                      for i in range(24)]
+                if rim:
+                    for i,a in enumerate(edge):
+                        t=(i-.5)*tau/24
+                        _face(mesh,TYRE,(s,cos(t),sin(t)),rim[i-1],rim[i],a,edge[i-1])
+                rim=edge
+            for scale,d,mat in ((.81,.017,TYRE),(.646,.023,CHROME),(.586,.026,TYRE),
+                                 (.557,.03,CHROME),(.29,.035,TYRE),(.242,.048,CHROME)):
+                _disc(mesh,lambda u,v:point(u,v,d),scale*radius,mat,(s,0,0),24)
+            for i in range(8):
+                x,y=(.424*radius*f(i*tau/8) for f in (cos,sin))
+                _disc(mesh,lambda u,v:point(x+u,y+v,.034),.07*radius,TYRE,(s,0,0),6)
         _rolling(mesh,start,radius,z)
 
 
@@ -295,21 +293,31 @@ def _decks(m,upper,pane,paint):
 
 
 def _cabin(m,cab):
-    """A small visible interior for the entry animation."""
+    """Two-tone bolsters, adjustable headrests, a binnacle and a rear bench."""
     m.box((0,.271,-.233),(1.539,.067,2.332),TYRE)
     m.box((0,.574,-.785),(1.457,.246,.462),HIDE)
     m.box((0,.776,-1.069),(1.412,.437,.224),TYRE,tilt=-.233)
     m.box((0,.778,.904),(1.535,.26,.439),TYRE)
     m.box((0,.814,.686),(1.44,.069,.055),HIDE)
     m.box((0,.638,.325),(.197,.09,.686),TYRE)
+    m.box((0,1.24 if cab else 1.177,.568),(.241,.067,.035),TYRE,bevel=.01)
+    m.box((0,1.29 if cab else 1.225,.6),(.033,.094,.032),TYRE)
+    m.box((0,.868,.676),(.32,.174,.042),TYRE,bevel=.016)
+    _face(m,GLASS,(0,0,-1),(-.14,.799,.654),(.14,.799,.654),
+          (.14,.938,.654),(-.14,.938,.654))
+    m.box((.393,.922,.813),(.448,.119,.2),TYRE,bevel=.048)
+    m.box((0,.866,-1.246),(1.22,.034,.303),TYRE)
     for side in (-1,1):
         x=side*.393
         m.box((x,.428,.217),(.457,.253,.471),TYRE)
         m.box((x,.573,.217),(.484,.084,.484),HIDE,bevel=.029)
-        m.box((x,.805,-.082),(.455,.571,.15),TYRE,tilt=-.174)
-        m.box((x,.823,-.009),(.311,.429,.046),HIDE,tilt=-.174)
-        m.box((x,1.095,-.12),(.151,.115,.085),CHROME)
-        m.box((x,1.197 if cab else 1.166,-.124),(.237,.137,.121),TYRE)
+        m.box((x,.805,-.082),(.455,.571,.15),TYRE,tilt=-.174,bevel=.061)
+        m.box((x,.823,-.009),(.311,.429,.046),HIDE,tilt=-.174,bevel=.019)
+        for sign in (-1,1):
+            m.box((x+.166*sign,.839,-.014),(.104,.467,.132),HIDE,tilt=-.174,bevel=.044)
+            m.box((x+.067*sign,1.095,-.123),(.017,.129,.017),CHROME)
+        m.box((x,1.197 if cab else 1.166,-.124),(.254,.157,.14),HIDE,bevel=.051)
+        m.box((x,1.007,-1.041),(.226,.133,.134),HIDE,bevel=.042)
     for i in range(16):
         def point(j,r):
             return .393+r*cos(tau*j/16),.928+r*sin(tau*j/16),.572+.27*r*sin(tau*j/16)
@@ -423,7 +431,8 @@ def _doors(m,cab,paint,nose):
             _side(m,s*(inner-.025),low[1]-.218,belt-.132,.137,.032,CHROME)
             handle=-.84 if aft else .126
             _side(m,s*.926,handle,.744,.217,.048,TYRE)
-            _side(m,s*.931,handle,.758,.194,.027,CHROME)
+            m.box((s*.938,.756,handle),(.028,.032,.194),CHROME,bevel=.01)
+            _side(m,s*.953,handle+.061,.756,.009,.016,TYRE)
             if not aft:
                 _mirror(m,s,.918,nose-(.112 if cab else 0.),.887,paint)
             if cab:
@@ -478,7 +487,7 @@ def _coachwork(m,w,length,belt,paint,suv):
 
 def _car_wheels(m,w,length,paint,cab):
     """Turned sidewall, five split spokes and a flared body-colour lip."""
-    steps = 16
+    steps = 32
     radius = .326
     for z in (-length+.931,length-.94):
         for s in (-1,1):
@@ -488,7 +497,7 @@ def _car_wheels(m,w,length,paint,cab):
             def circle(i,r,d):
                 return point(r*cos(tau*i/steps),r*sin(tau*i/steps),d)
             rings=[(.305,-.181),(.326,-.15),(.326,-.013),(.321,.012),
-                   (.309,.025),(.279,.032),(.231,.028),(.213,.032),(.201,.027)]
+                   (.309,.025),(.279,.032),(.231,.028),(.22,.034),(.212,.038),(.201,.027)]
             for i in range(steps):
                 for j,((r,a),(q,b)) in enumerate(zip(rings,rings[1:])):
                     finish=CHROME if j>=6 else TYRE
@@ -498,25 +507,31 @@ def _car_wheels(m,w,length,paint,cab):
                     else:
                         m.quad(circle(i,q,b),circle(i+1,q,b),
                                circle(i+1,r,a),circle(i,r,a),finish)
-            _disc(m,lambda u,v:point(u,v,.023),.204,ONYX,(s,0,0),steps)
+            _disc(m,lambda u,v:point(u,v,.011),.209,TYRE,(s,0,0),steps)
+            _disc(m,lambda u,v:point(u,v,.015),.163,NAVY,(s,0,0),24)
+            _face(m,21,(s,0,0),point(-.056,-.115,.017),point(.059,-.115,.017),
+                  point(.037,-.156,.017),point(-.044,-.155,.017))
             for i in range(5):
                 a=tau*i/5
                 def spoke(r,h,d):
                     return point(r*cos(a)-h*sin(a),r*sin(a)+h*cos(a),d)
                 for side in (-1,1):
                     end=(.02 if cab else .07)*side
-                    _face(m,CHROME,(s,0,0),spoke(.045,0,.045),spoke(.056,.037*side,.039),
-                          spoke(.198,end+.011*side,.031),spoke(.197,end-.009*side,.039))
-                _disc(m,lambda u,v:spoke(.044+u,v,.053),.008,TYRE,(s,0,0),6)
+                    heel,neck=spoke(.045,0,.045),spoke(.056,.037*side,.039)
+                    tip,toe=spoke(.198,end+.011*side,.031),spoke(.197,end-.009*side,.039)
+                    _face(m,CHROME,(s,0,0),heel,neck,tip,toe)
+                    _face(m,NAVY,(s,0,0),neck,tip,spoke(.198,end+.017*side,.02),
+                          spoke(.056,.042*side,.023))
+                _disc(m,lambda u,v:spoke(.045+u,v,.053),.009,TYRE,(s,0,0),8)
             _disc(m,lambda u,v:point(u,v,.051),.062,CHROME,(s,0,0))
             _disc(m,lambda u,v:point(u,v,.055),.031,TYRE,(s,0,0))
             _rolling(m,start,radius,z)
             # The outer flare follows the arch down to the side skirt,
             # fading into the door skin without intruding on its travel.
             def lip(i,r,d):
-                a=(i/14-.5)*3.29
+                a=(i/24-.5)*3.29
                 return point(r*cos(a),r*sin(a),d)
-            for i in range(14):
+            for i in range(24):
                 for r,d,q,e,tint in ((.312,.007,.351,.045,TYRE),
                                       (.351,.045,.362,.045,TYRE),
                                       (.362,.045,.381,.041,paint),
@@ -592,7 +607,7 @@ def _sculpt(m,length,roof):
         xs,ys,zs=zip(*face)
         parts=[face]
         cuts=[]
-        shell=mat in (YELLOW,NAVY,GLASS) or min(abs(x) for x in xs)>.683
+        shell=mat in (YELLOW,NAVY,GLASS,0) or min(abs(x) for x in xs)>.683
         if shell and min(ys)<1.234 and max(ys)>1.28:
             cuts.extend((1,.916+(roof-.916)*t) for t in (.33,.66))
         if max(ys)>.216 and max(abs(z) for z in zs)>length-.46:
@@ -636,9 +651,12 @@ def _car(key):
     if not suv:
         _decks(m,upper,canopy,paint)
     shoulder = _section(roof-.079,c-.105,rear+(.176 if suv else .695),nose-.633,.109,.104)
+    # An empty decorative wagon uses smoke glass. The drivable cars have
+    # proper interiors behind transmissive panes, including the door glass.
+    pane=GLASS if suv else 0
     _skin(m,[
         (canopy,paint),
-        (shoulder,(GLASS,paint,GLASS,paint,GLASS,paint,GLASS,paint)),
+        (shoulder,(pane,paint)*4),
         (_section(roof-.055,c-.114,rear+(.193 if suv else .712),nose-.651,.111,.106),paint),
         (_section(roof-.031,c-.137,rear+(.218 if suv else .743),nose-.68,.11,.101),paint),
         (_section(roof-.014,c-.17,rear+(.251 if suv else .779),nose-.71,.098,.085),paint),
@@ -705,8 +723,7 @@ def _disc(m, point, radius, finish, normal, count=12):
 
 
 def _wagon_alloy(m, point, normal, radius):
-    # The static silver wagon uses a lighter twelve-sided wheel.
-    count = 12
+    count = 24
     def radial(i,f,d):
         return point(radius*f*cos(i*tau/count),radius*f*sin(i*tau/count),d)
     profile = ((1,-.215,1,-.044),(1,-.044,.913,0))
@@ -739,7 +756,7 @@ def _wagon_axles(m, width, reach, radius, axles):
             # into a near-vertical cut at both ends of the wheel opening.
             def arch(t,x,r):
                 return s*x,radius+r*cos(t),z+r*sin(t)
-            steps = 6
+            steps = 16
             for j in range(steps):
                 t,q = ((i/steps-.5)*3.34 for i in (j,j+1))
                 p = radius+.027
@@ -979,14 +996,26 @@ def _lamp():
     return m
 
 
+def _vehicle(mesh):
+    """Weld coincident coachwork vertices without losing any hinge tags.
+
+    The vehicle shader projects the finish in bind-pose space, so those
+    surfaces don't need a unique texture origin on every polygon.
+    """
+    for face,part in mesh.faces:
+        if part in (0,TYRE,HEAD,TAIL,GLASS,CHROME,YELLOW,WHITE,NAVY,ONYX,SAGE):
+            mesh.uvs.setdefault(face,((0.,0.),)*len(face))
+    return mesh
+
+
 def pieces():
     from manhattan_trail import trail
     from manhattan_suv import rover
-    yield 'taxi','Yellow Cab',_car('taxi')
-    yield 'sedan','Midnight Sedan',_car('sedan')
-    yield 'wagon','Silver SUV',_car('wagon')
-    yield 'bus','Crosstown Bus',_bus()
+    yield 'taxi','Yellow Cab',_vehicle(_car('taxi'))
+    yield 'sedan','Midnight Sedan',_vehicle(_car('sedan'))
+    yield 'wagon','Silver SUV',_vehicle(_car('wagon'))
+    yield 'bus','Crosstown Bus',_vehicle(_bus())
     yield 'signal','Traffic Signal',_signal()
     yield 'lamp','Avenue Lamp',_lamp()
-    yield 'jeep','Trail 4x4',trail()
-    yield 'rover','Midnight SUV',rover()
+    yield 'jeep','Trail 4x4',_vehicle(trail())
+    yield 'rover','Midnight SUV',_vehicle(rover())

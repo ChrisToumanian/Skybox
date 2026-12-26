@@ -16,7 +16,7 @@ struct GroundPose {
           bench(peer.posture==1 && peer.bench) {
         floor.front=cross(normal,floor.right);
         if (bench) {
-            // Use the plank top as the common reference for hips, legs
+            // Use the seat surface as the common reference for hips, legs
             // and hands, independent of where the standing pose started.
             floor.origin=origin+seatOffset;
             stepOff=1.-smooth(.055,.36,dot(seatOffset,normal));
@@ -24,6 +24,9 @@ struct GroundPose {
             // Draw the ankles in and raise the knees above the keel.
             paddling=peer.vehicleScale>0. && !peer.driving;
             if (paddling) benchHeight=peer.vehicleSeat==1 ? .145 : .246;
+            // Rest soles on the floor for low cushions. Above a normal
+            // chair height the feet should hang rather than stretch.
+            else if (!peer.driving) benchHeight=std::clamp(dot(seatOffset,normal),.21,.472);
         }
         // Lie down via a supported low seat, rolling onto the right
         // shoulder only once the pelvis has reached the ground.

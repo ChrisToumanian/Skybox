@@ -4,8 +4,11 @@
 #include "map.hpp"
 #include "environment.hpp"
 #include "wardrobe.hpp"
+#include "seating.hpp"
 #include <utility>
 namespace skybox {
+enum class CursorGlyph { Wheel, Paddle, Seat, PowerOn, PowerOff, OpenDoor, CloseDoor, Edit, Trash, Count };
+CursorGlyph interactionGlyph(int slot, bool powered, bool passenger, bool isDoor);
 
 enum class Page { Welcome, Connecting, Play, Paused, Settings, Build, Map, Edit, Environment };
 using KeySet = std::array<int, 15>;
@@ -147,9 +150,10 @@ struct UiState {
     static constexpr int actionCount = 10, toolCount = 5;
     std::array<int, actionCount> shortcuts{materialCount + 1};
     bool inVehicle = false, drivingCar = false, passenger = false, headlights = false;
-    int vehicleActions() const { return inVehicle ? (drivingCar ? 3 : 1) : 0; }
+    int vehicleActions() const { return inVehicle ? (drivingCar ? 4 : 1) : 0; }
     int barSlots() const { return inVehicle ? vehicleActions() : actionCount; }
     bool firstPerson = false;
+    CursorGlyph crosshairAction = CursorGlyph::Count;
     bool buildMode() const { return page == Page::Build || page == Page::Edit; }
     bool scene() const { return page == Page::Play || buildMode(); }
     bool catalog() const { return scene() && backpackOpen; }
@@ -196,7 +200,7 @@ struct UiState {
     }
     static Button materialTab(int slot) {
         if (foliage(slot)) return FoliageTab;
-        if (bench(slot) || vehicle(slot) || door(slot)) return FunctionalTab;
+        if (seating(slot) || vehicle(slot) || door(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }
     int buildRow(int index) const {
@@ -332,7 +336,7 @@ struct Ui {
     uint64_t buildRevision = 0;
     void draw(int w, int h, const UiState& state, const Blocks& blocks);
     void loadIcon(int slot, const std::string& png);
-    HCURSOR actionCursor(int slot, bool powered, bool passenger = false, bool isDoor = false);
-    void screenshot(int w, int h, const fs::path& path);
+    HCURSOR actionCursor(CursorGlyph glyph);
+    void screenshot(int w, int h, const fs::path& path, HCURSOR cursor=nullptr, int x=0, int y=0);
 };
 } // namespace skybox

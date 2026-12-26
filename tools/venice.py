@@ -85,6 +85,25 @@ def boat(launch):
         m.box((0,1.226,-.91),(.768,.012,.91),8,bevel=.004)
         for z in (-1.066,-.754):
             m.box((0,1.236,z),(.791,.021,.028),10,bevel=.008)
+        # Twin teak roof rails on short cast-brass shoes. Each rail
+        # bends down to its own supports rather than passing through glass.
+        for s in (-1,1):
+            x=.614*s
+            for z in (-1.795,.079,1.425):
+                m.box((x,1.155,z),(.079,.087,.106),11,bevel=.012)
+            sweep(m,[(x,1.184,-1.882),(x,1.21,-1.745),(x,1.21,1.366),
+                     (x,1.184,1.474)],[.014,.021,.021,.014],10,8,True)
+        # Coaming and staggered caulking follow the raised foredeck.
+        # Interpolate the same stations as the hull, including the last
+        # few millimetres of curvature at the bow.
+        for j in range(10,16):
+            def plank(k,t):
+                x,y,z=pt(k/16,1)
+                return t*x,y+.003,z
+            for i in range(-4,5):
+                u=i*.2
+                m.quad(plank(j,u-.006),plank(j+1,u-.006),
+                       plank(j+1,u+.006),plank(j,u+.006),27)
         # Two-tone smoked glass with a narrow band of reflected sky.
         def pane(lo,hi,post):
             def p(x,y):
@@ -119,6 +138,10 @@ def boat(launch):
         for z in (-2.05,2.):
             for j in range(3):
                 pane((-.9+j*.6,.715,z),(-.3+j*.6,.715,z),lambda v:(v[0]*.9044,1.039,z-.156))
+        # Small pivoting wipers are mounted on the raked forward screen.
+        for s in (-1,1):
+            sweep(m,[(s*.728,.718,2.024),(s*.505,.814,1.972)],.009,7,6)
+            sweep(m,[(s*.327,.819,1.969),(s*.726,.793,1.985)],.011,7,6)
         # Rounded transom capped in mahogany; match the changing hull section.
         for i in range(-7,7):
             a,b=pt(-1,i/7),pt(-1,(i+1)/7)
@@ -171,6 +194,17 @@ def boat(launch):
                 m.profile(side*.441,z,[(.169,.022),(.208,.032),(.222,.02),(.222,0)],11,10)
         for j in range(-3,4):
             m.box((j*.062,-.093,0),(.057,.021,2.44),9,bevel=.006)
+        # A continuous coil of braided painter in the bow footwell, with
+        # a loop up to the brass fairlead. Keep the middle seat clear.
+        line=[]
+        for i in range(51):
+            t=i*tau/14
+            radius=.036+i*.0014
+            line.append((.053+radius*cos(t),-.073+.0002*i,1.102+radius*sin(t)))
+        line.extend([(.196,-.052,1.20),(.274,.074,1.274),(.32,.177,1.316),
+                     (.293,.21,1.41),(.226,.228,1.58),(.143,.25,1.678)])
+        sweep(m,line,.009,23,6,True)
+        m.profile(.143,1.678,[(.251,.014),(.274,.014),(.28,.021),(.284,0)],11,8)
         for s in (-1,1):
             m.beam((0,.27,s*2.05),(0,.40,s*2.2),.056,.074,6)
             m.beam((0,.40,s*2.2),(0,.463,s*2.18),.035,.062,11)
@@ -198,6 +232,16 @@ def pieces():
     m.cap=.23
     for y,h,d,p in ((.06,.12,.55,3),(.52,.80,.45,2),(.95,.10,.49,1)):
         m.box((0,y,0),(2,h,d),p)
+    for s in (-1,1):
+        # Undercut the coping on both sides with a continuous drip mould.
+        # Leave flush square ends for adjoining lengths of canal wall.
+        lip=((.858,.224),(.898,.253),(.91,.253),(.929,.244))
+        for (y,z),(h,d) in zip(lip,lip[1:]):
+            a,b=-s,s
+            m.quad((a,y,s*z),(b,y,s*z),(b,h,s*d),(a,h,s*d),23 if d>.25 else 25)
+            for x in (-1,1):
+                face=((x,y,s*.219),(x,h,s*.219),(x,h,s*d),(x,y,s*z))
+                m.quad(*(face if x==s else face[::-1]),23)
     # Ease just the two long edges of the coping. Square ends still meet
     # flush when several stretches are joined along a canal.
     cap=[(1.,-.29),(1.068,-.29),(1.08,-.285),(1.08,.285),(1.068,.29),(1.,.29)]
@@ -241,9 +285,13 @@ def pieces():
             prev=row
     for x in (-1.31,1.31):
         m.beam((x,-.2,-.5),(x,.02,.5),.032,.032,7)
+        m.beam((x,.16,-.483),(x,-.074,.079),.022,.023,6)
+        m.box((x,-.074,.08),(.047,.047,.056),11,tilt=.22,bevel=.006)
     m.box((0,.431,-.514),(2.725,.056,.073),9,bevel=.013)
     for x in (-1.317,1.317):
         m.box((x,-.035,-.519),(.066,.46,.05),7)
+        for y in (-.216,.144):
+            m.box((x,y,-.489),(.033,.033,.014),11,roll=pi/4)
         m.box((x,.032,.507),(.079,.078,.075),11,roll=.785)
         m.box((x,.032,.546),(.049,.049,.012),6,roll=.785)
     yield 'awning','Striped Awning',m

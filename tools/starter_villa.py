@@ -1,5 +1,5 @@
 """Lagoon house. Teak joinery, ivory canvas and glazed sea-green ceramics."""
-from math import cos, pi, sin, tau
+from math import cos, hypot, pi, sin, tau
 
 from venice_mesh import Mesh, unit
 from venice_cafe import lathe, sweep
@@ -24,10 +24,10 @@ descriptions = {
 }
 
 
-def pad(m, center, size, part, tilt=0, yaw=0, welt=None):
-    """Gently crowned upholstery with a rounded rectangular perimeter."""
+def pad(m, center, size, part, tilt=0, yaw=0, welt=None, roll=0):
+    """Cut one continuous boxing strip, two crowned panels and optional piping."""
     w, h, d = (a * .5 for a in size)
-    radius = min(.113, w * .45, d * .45)
+    radius = min(.113, w * .45, d * .45, h*1.4)
     rim = []
     for k in range(4):
         a = (k + .5)*pi/2
@@ -37,36 +37,69 @@ def pad(m, center, size, part, tilt=0, yaw=0, welt=None):
             t = (k+j/3)*pi/2
             rim.append((x, z, cos(t), sin(t)))
 
-    def point(x, y, z):
+    def rotate(x, y, z):
         y,z = y*cos(tilt)-z*sin(tilt), z*cos(tilt)+y*sin(tilt)
-        return (center[0]+x*cos(yaw)+z*sin(yaw), center[1]+y,
-                center[2]+z*cos(yaw)-x*sin(yaw))
+        x,z = x*cos(yaw)+z*sin(yaw), z*cos(yaw)-x*sin(yaw)
+        return x*cos(roll)-y*sin(roll), y*cos(roll)+x*sin(roll), z
 
+    def point(*p):
+        return tuple(v+b for v,b in zip(rotate(*p),center))
+
+    # Surface normals track the roll of the fabric independently of
+    # tessellation. Keep the grain in local metres, including on a tilted back.
     previous = None
-    for i, (height, width) in enumerate([(-.91,.39),(-.67,.89),(-.18,1.),
-                                        (.2,1.),(.74,.88),(.94,.44)]):
-        row = [point(x+u*radius*width, h*height, z+v*radius*width) for x,z,u,v in rim]
+    for i,(height,width,outward) in enumerate([(-.91,.39,.19),(-.67,.89,.74),(-.18,1.,.98),
+                                              (.2,1.,.98),(.74,.88,.70),(.94,.44,.19)]):
+        row, panel = [], []
+        for x,z,u,v in rim:
+            a,b=x+u*radius*width,z+v*radius*width
+            p=point(a,h*height,b)
+            row.append(p)
+            panel.append((a,b))
+            lift=(1.-outward*outward)**.5*(1 if height>0 else -1)
+            m.normals[p]=rotate(outward*u,lift,outward*v)
+        length=0.
         for k in range(len(row)):
             if previous:
-                m.quad(previous[k-1],row[k-1],row[k],previous[k],part)
+                a,b=panel[k-1],panel[k]
+                end=length+hypot(a[0]-b[0],a[1]-b[1])
+                uv=((length,low),(length,h*height),(end,h*height),(end,low))
+                if i in (1,5):
+                    uv=(prev_panel[k-1],a,b,prev_panel[k])
+                m.quad(previous[k-1],row[k-1],row[k],previous[k],part,uv=uv)
+                length=end
             if i==0:
-                m.tri(point(0,-h,0),row[k-1],row[k],part)
+                m.tri(point(0,-h,0),row[k-1],row[k],part,uv=((0,0),panel[k-1],panel[k]))
             if i==5:
-                m.tri(point(0,h,0),row[k],row[k-1],part)
+                m.tri(point(0,h,0),row[k],row[k-1],part,uv=((0,0),panel[k],panel[k-1]))
         if i==4 and welt is not None:
-            sweep(m,row+[row[0]],.006,welt,5)
-        previous = row
+            sweep(m,row+[row[0]],min(.006,.1*h),welt,5)
+        previous,prev_panel,low = row,panel,h*height
+
+
+def pin(m,center,axis,r=.014):
+    """Shallow brass carriage head, with its washer seated into the timber."""
+    path=[tuple(v+d*r*t for v,d in zip(center,axis)) for t in (-.28,.14,.25,.62)]
+    sweep(m,path,[r*1.25,r*1.25,r,.55*r],11,8,True)
 
 
 def chaise():
     m=Mesh()
     for x in (-.419,.419):
         m.box((x,.224,0),(.065,.108,2.1),10,bevel=.012)
+        # A through stretcher pins the front legs together. The adjustable
+        # back pivots on bronze bosses inset into both side rails.
+        side=1 if x>0 else -1
         for z in (-.827,.827):
             m.box((x,.097,z),(.068,.194,.09),6,bevel=.009)
             m.box((x,.032,z),(.073,.029,.095),11)
+            pin(m,(x+side*.027,.219,z),(side,0,0),.015)
         m.beam((x,.255,-.91),(x,.598,-.698),.034,.046,6)
         m.beam((x,.25,-.25),(x,.665,-.863),.055,.055,10,bevel=.006)
+        pin(m,(x+side*.022,.241,-.257),(side,0,0),.022)
+        m.beam((x,.12,.814),(x,.213,.66),.042,.055,6,.005)
+    for z in (-.836,.836):
+        m.box((0,.139,z),(.803,.061,.045),9,bevel=.006)
     for i in range(13):
         m.box((0,.245,-.968+i*.161),(.794,.049,.146),6,through="x")
     pad(m,(0,.35,.36),(.862,.166,1.338),40,welt=1)
@@ -80,25 +113,45 @@ def chaise():
                 (1.027,.416),(1.068,.375),(1.078,.277),(1.09,.168+.012*sin(14*x))]]
     for (x,finish),(x1,_) in zip(stations,stations[1:]):
         a,b=towel(x),towel(x1)
+        u=0.
         for j in range(1,len(a)):
-            m.quad(a[j-1],a[j],b[j],b[j-1],finish)
+            v=u+hypot(a[j][1]-a[j-1][1],a[j][2]-a[j-1][2])
+            m.quad(a[j-1],a[j],b[j],b[j-1],finish,uv=((x,u),(x,v),(x1,v),(x1,u)))
+            u=v
+    # Looped edging and the little cords below a handwoven towel.
+    for i in range(21):
+        x=-.31+.03*i
+        z=1.085
+        h=towel(x)[-1][1]
+        sweep(m,[(x,h+.012,z),(x,h-.008,z),(x+.005*sin(i),h-.042+.005*cos(i),z-.004)],
+              [.004,.005,.003],40 if 3<i<17 else 26,4)
     return m
 
 
 def sofa():
     m=Mesh()
-    m.box((0,.229,0),(3.06,.166,.925),10,bevel=.028)
+    m.box((0,.229,-.0085),(3.06,.166,.908),10,bevel=.028)
     m.box((0,.161,.001),(2.96,.086,.82),9,bevel=.017)
     m.box((0,.54,-.401),(3.04,.59,.085),6,bevel=.017)
+    # Set a reveal below the seat pad, raised rail above a dark recessed
+    # plinth, and a pair of shouldered joints either side of the apron.
+    m.box((0,.288,.453),(2.722,.024,.019),9,bevel=.004)
+    m.box((0,.176,.453),(2.722,.016,.018),6,bevel=.004)
+    m.box((0,.265,-.442),(2.855,.046,.023),9,bevel=.006)
     for s in (-1,1):
         x=1.432*s
         for z in (-.321,.35):
             m.box((x,.118,z),(.095,.236,.093),6,bevel=.01)
+            m.box((x,.036,z),(.103,.034,.101),11,bevel=.005)
+        m.box((x,.239,.425),(.126,.137,.052),6,bevel=.011)
+        pin(m,(x,.235,.449),(0,0,1),.017)
+        for z in (-.37,.37):
+            pin(m,(1.517*s,.222,z),(s,0,0),.017)
         pad(m,(x,.466,0),(.211,.421,.903),40)
         pad(m,(s*.665,.422,.043),(1.321,.248,.815),40,welt=1)
         pad(m,(s*.665,.732,-.223),(1.318,.206,.62),40,1.382,welt=1)
-        pad(m,(s*1.021,.767,.036),(.481,.204,.513),20,1.257,-s*.325,26)
-        pad(m,(s*.68,.692,.114),(.375,.168,.341),28,1.246,-s*.194,40)
+        pad(m,(s*1.021,.767,.036),(.481,.204,.513),20,1.257,-s*.325,26,roll=.04*s)
+        pad(m,(s*.68,.697,.136),(.375,.168,.341),28,1.246,-s*.194,40,roll=-.156*s)
     return m
 
 
@@ -112,10 +165,16 @@ def side():
             return (r*cos(a),h,r*sin(a))
         sweep(m,[leg(.209,0),leg(.129,.37)],[.019,.028],6,8)
         sweep(m,[leg(.21,0),leg(.2,.043)],.021,11,8,True)
+        m.beam(leg(.185,.12),leg(.013,.134),.024,.031,9,.004)
+    lathe(m,[(.107,.014),(.129,.036),(.15,.036),(.16,.017),(.16,0)],11,12)
     # Two beach reads and an espresso cup.
     for j,c in enumerate((20,28)):
         for dh,t,part in [(0,.006,c),(.017,.028,24),(.034,.006,c)]:
-            m.box((-.057,.417+.041*j+dh,.091),(.19,t,.133),part,yaw=.22-.328*j)
+            page=part==24
+            m.box((-.057,.417+.041*j+dh,.091),(.181 if page else .19,t,.126 if page else .133),
+                  part,yaw=.22-.328*j,bevel=.0016)
+    m.box((-.052,.496,.094),(.101,.003,.031),11,yaw=-.108)
+    m.box((-.052,.497,.094),(.096,.002,.026),24,yaw=-.108)
     lathe(m,[(.415,0),(.415,.051),(.462,.063),(.531,.072),(.534,.064),(.515,.06)],24,16,.084,-.113)
     lathe(m,[(.515,.061),(.515,0)],9,16,.084,-.113)
     sweep(m,[(.142+.052*sin(j*pi/7),.476+.033*cos(j*pi/7),-.113) for j in range(8)],.008,24)
@@ -130,8 +189,16 @@ def coffee():
             t=tau*j/18
             sweep(m,[(x+.202*cos(t),.012,.202*sin(t)),
                      (x+.141*cos(t),.318,.141*sin(t))],.012,1,5)
-    m.box((0,.348,0),(1.426,.04,.625),11,bevel=.012)
+    m.box((0,.335,0),(1.402,.043,.608),6,bevel=.009)
+    m.box((0,.357,0),(1.426,.021,.625),11,bevel=.006)
     m.box((0,.39,0),(1.54,.072,.74),2,bevel=.024)
+    for x in (-.419,.419):
+        lathe(m,[(.038,.209),(.043,.213),(.054,.212),(.058,.203)],11,24,x)
+        lathe(m,[(.277,.166),(.286,.17),(.301,.166),(.303,.158)],11,24,x)
+    for s in (-1,1):
+        m.box((0,.322,.279*s),(1.328,.05,.044),10,bevel=.008)
+        for x in (-.56,.56):
+            pin(m,(x,.321,.302*s),(0,0,s),.012)
     return m
 
 
@@ -239,6 +306,8 @@ def stool():
             return (r*cos(t),h,r*sin(t))
         sweep(m,[at(0,.289),at(.715,.227)],[.022,.03],10,8,True)
         sweep(m,[at(.003,.29),at(.069,.284)],.024,11,8)
+        sweep(m,[at(.623,.236),at(.684,.231),at(.71,.23)],[.031,.034,.048],11,8)
+        sweep(m,[at(.21,.27),at(.242,.269)],.032,10,8)
     lathe(m,[(.208,.268),(.208,.284),(.236,.284),(.236,.268),(.208,.268)],11,24)
     lathe(m,[(.692,0),(.692,.252),(.736,.285),(.757,.281),(.757,0)],6,24)
     lathe(m,[(.753,.251),(.77,.277),(.824,.273),(.848,.231),(.853,0)],20,24)
@@ -251,6 +320,18 @@ def stool():
         sweep(m,[(.262*sin(t),.73,-.262*cos(t)),top],.017 if i%6==0 else .009,10,6)
         pts.append(top)
     sweep(m,pts,.028,6,8,True)
+    # Paired cane hoops bind the open uprights, with contrasting collars
+    # at the corner posts and small brass studs on the rim.
+    for h in (.913,.935):
+        sweep(m,[(.289*sin(i*.203),h+.015*cos(i*.203),-.289*cos(i*.203))
+                 for i in range(-6,7)],.009,10,6)
+    for sign in (-1,1):
+        x,y,z=pts[-1 if sign==1 else 0]
+        sweep(m,[(x*.957,y-.096,z*.957),(x,y-.006,z)],.021,11,8)
+        pin(m,(x,y,z+.018),(0,0,1),.013)
+    for i in range(10):
+        a=tau*i/10
+        pin(m,(.275*sin(a),.737,.275*cos(a)),(sin(a),0,cos(a)),.011)
     return m
 
 
@@ -277,18 +358,31 @@ def tray():
     for x in (-.331,.331):
         sweep(m,[(x,.036,-.124),(x,.1,-.106),(x,.1,.106),(x,.036,.124)],.011,11,7)
     for z in (-.177,.177):
-        m.box((0,.06,z),(.695,.041,.013),6)
-    lathe(m,[(.05,.068),(.069,.097),(.191,.105),(.277,.062),(.31,.058),
-             (.365,.071),(.375,.063),(.356,.056),(.29,.047)],26,18,-.191,-.009)
+        m.box((0,.06,z),(.695,.041,.013),6,bevel=.004)
+        for x in (-.321,.321):
+            pin(m,(x,.062,z), (0,0,1 if z>0 else -1),.008)
+    lathe(m,[(.05,.068),(.061,.089),(.069,.097),(.174,.105),(.191,.105),
+             (.215,.099),(.27,.067),(.293,.058),(.31,.058),
+             (.365,.071),(.375,.063),(.356,.056),(.29,.047)],24,24,-.191,-.009)
+    lathe(m,[(.337,.066),(.346,.069),(.36,.071)],31,24,-.191,-.009)
+    lathe(m,[(.069,.097),(.074,.099),(.096,.102),(.101,.099)],31,24,-.191,-.009)
     lathe(m,[(.295,.054),(.295,0)],37,16,-.191,-.009)
-    sweep(m,[(-.267-.066*sin(a*pi/9),.201+.094*cos(a*pi/9),-.006)
-             for a in range(10)],.012,20)
+    sweep(m,[(-.240,.295,-.006),(-.278,.298,-.006),(-.316,.284,-.006),
+             (-.333,.238,-.006),(-.325,.175,-.006),(-.278,.123,-.006)],.013,31,9)
     for x,z in [(-.013,-.069),(.009,.069)]:
         lathe(m,[(.054,.041),(.074,.05),(.213,.056),(.218,.05),(.205,.05)],24,14,x,z)
         lathe(m,[(.206,.051),(.206,0)],37,14,x,z)
-    lathe(m,[(.051,.063),(.076,.104),(.131,.128),(.134,.115),(.095,.081),(.095,0)],20,16,.192,.011)
+    lathe(m,[(.051,.063),(.076,.104),(.131,.128),(.134,.115),(.095,.081),(.095,0)],31,20,.192,.011)
+    lathe(m,[(.121,.125),(.13,.13),(.134,.128)],11,20,.192,.011)
     for x,z,h,c in [(.137,.031,.134,29),(.216,-.04,.133,37),(.211,.065,.142,30),(.193,.026,.207,22)]:
-        lathe(m,[(h+sin(i*pi/4)*.043,.044*cos(i*pi/4)) for i in range(-2,3)],c,10,x,z)
+        lathe(m,[(h-.042,0)]+[(h+sin(i*pi/8)*.043,.044*cos(i*pi/8))
+              for i in range(-3,4)]+[(h+.043,0)],c,12,x,z)
+        lathe(m,[(h+.041,.008),(h+.047,.005),(h+.048,0)],9,7,x,z)
+    # A folded leaf on the top fruit breaks the repeated round silhouette.
+    stem=(.193,.253,.026)
+    tip=(.232,.263,-.009)
+    for side in (-1,1):
+        m.tri(stem,(.215+side*.009,.266,.011+side*.009),tip,30)
     return m
 
 

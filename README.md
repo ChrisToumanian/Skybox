@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.9.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.10.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.9.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.10.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -35,9 +35,13 @@ Press **M** to follow sunset around the globe or turn on the cloud layer to find
 
 ![Skyline, trees and traffic along the avenue](https://www.zipfx.net/images/skybox/guide/park-avenue.jpg)
 
-In Play, **left-click a door or seat**. A steering wheel means you can drive. A chair means you can ride along. The Trail 4×4 seats two, and the cab, sedan and SUV seat four. Each seat holds one player. Only the driver controls the car.
+In Play, **left-click a door or seat**. The action icon appears at the pointer in third person and beside the crosshair in first person. A steering wheel means you can drive. A chair means you can ride along. The Trail 4×4 seats two, and the cab, sedan and SUV seat four. Each seat holds one player. Only the driver controls the car.
 
-**W** accelerates and **A/D** steer. Hold **S** to stop, release it and press **S** again to reverse. Release the throttle to coast. Turn hard at speed to slide. Wheels climb over rocks, and the car carries its momentum over crests. Uneven landings can tip it onto its side. Give it about two seconds to right itself. Tracks fade on dirt and sand. The driver’s bar has **1 Headlights**, **2 Horn** and **3 Exit**. Click a button or use its number. Passengers have **1 Exit**. The server saves the parked car. **F** stays assigned to your flashlight on foot.
+**W** accelerates and **A/D** steer. Hold **S** to stop, release it and press **S** again to reverse. Release the throttle to coast. Turn hard at speed to slide. Wheels climb over rocks, and the car carries its momentum over crests. Steering only works while the wheels have traction. The suspension rebounds on hard landings and the car keeps rolling. A fast cross-slope run or hard sideways landing can tip a car onto its side or roof. Press **3** for a short hop and twist back onto the wheels. If you wait, recovery starts automatically.
+
+Cars and canoes keep coasting if the driver gets out or disconnects. Passengers can stay aboard or leave independently. Wait for the vehicle to stop before boarding or editing it. Tire tracks and individual bootprints fade on dirt and sand.
+
+Shallow crossings throw spray from the wheels. Deep water stalls the engine. Press **4** to get out and swim while the vehicle sinks. The driver’s bar has **1 Headlights**, **2 Horn**, **3 Right vehicle** and **4 Exit**. Click a button or use its number. Passengers have **1 Exit**. The server saves the parked car. **F** stays assigned to your flashlight on foot.
 
 The [Motor Pool](https://www.zipfx.net/skybox-downloads.html#motor-pool-pack) includes the Yellow Cab, open Trail 4x4, paintable Midnight Sedan and black Midnight SUV. Find them under **Functional** in the backpack. Place one on a clear, solid surface. Pick a body color for any of the four cars from its swatches or repaint it later. The silver SUV and bus are decorative. Mix the [Skyline](https://www.zipfx.net/skybox-downloads.html#skyline-pack), [City Park](https://www.zipfx.net/skybox-downloads.html#city-park-pack) and [Avenue](https://www.zipfx.net/skybox-downloads.html#avenue-pack) collections to build another district. All nine tower styles have framed ground-level doors, windows you can look out of and an empty shell for building your own floors and rooms.
 
@@ -77,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.9.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.9.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.10.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.10.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -112,7 +116,7 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 | Command | Action |
 | --- | --- |
 | `/help` | List chat commands |
-| `/sit`, `/kneel`, `/sleep` | Rest on the ground. `/sit` uses the nearest bench in reach. Move or jump to stand up. |
+| `/sit`, `/kneel`, `/sleep` | Rest on the ground. `/sit` uses the nearest seat in reach. Move or jump to stand up. |
 | `/setspawn` | Set the shared **Spawn** and the start for new players here (admin) |
 | `/set tp Desert Lookout` | Create a public map marker at your feet. Use the same name again to move it (admin). |
 | `/tp Desert Lookout` | Travel to a named marker. Spaces work without quotes. |
@@ -169,7 +173,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.9.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.10.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -187,8 +191,8 @@ After the first build, run the packer from the repository.
 | Input | Action |
 | --- | --- |
 | WASD / Shift | Walk / sprint |
-| Left-click in Play | Sit on a bench, use a TV or take a seat in a car or canoe. Walk to stand up from a bench. |
-| 1 / 2 / 3 while driving | Headlights / horn / exit |
+| Left-click in Play | Sit on furniture, use a TV or take a seat in a car or canoe. Walk to stand up. |
+| 1 / 2 / 3 / 4 while driving | Headlights / horn / right vehicle / exit |
 | 1 in a canoe or passenger seat | Exit |
 | Left drag / right drag | Orbit in third-person play / turn and steer |
 | Space / Ctrl | Jump on land. Hold to swim up / dive. At the surface, tap Space to jump onto a low ledge. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
@@ -207,8 +211,8 @@ After the first build, run the packer from the repository.
 | 2–6 while building | Select, Move, Rotate, Paint, Stretch |
 | Left click in Building | Place the selected item or pick an existing object with a control |
 | Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
-| Right click in Building | Remove the targeted object or wild plant |
-| Left click a nearby bench in Play | Sit down. Start walking to stand up. |
+| Right click in Building | Mint corners mark an editable object. Hold the right button to see the trash can. Release on the same object or wild plant to remove it. Drag to turn the camera and cancel removal. |
+| Left-click a nearby chair, sofa, stool, lounger or bench in Play | Sit down. Start walking to stand up. |
 | Ctrl + left click in Build | Align compatible pieces at a bridge or timber joint |
 | R in Building | Switch TV power, toggle table glow, change a finish or cycle wood colors |
 | Enter / Esc while editing | Save and end selection |
@@ -250,7 +254,7 @@ The gear or **Esc** opens a centered menu with Settings, Environment for admins,
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. In third-person Play, stand within three metres and move the pointer over the TV. Left-click when the power icon appears. The picture, light and receiver hiss switch together for everyone. The server saves the power state. The bundled CRT plays animated static and its directional hiss fades out over ten metres. **R** in Build also switches TV power or toggles the table’s glow. The renderer shares eight nearby light sources among TVs, tables and pier lights.
 - [**Foliage**](https://www.zipfx.net/images/skybox/guide/foliage.jpg) has 44 kinds of trees, shrubs, flowers, grasses and aquatic plants. Pick a plant and left-click to place it. You can move, rotate or scale it like any other placed object.
 - To clear a building site, enter third-person Build mode with **Tab** and right-click a wild plant within seven metres. Everyone sees it disappear. It stays gone when you leave the area or restart the server. Dragging with the right button still turns the camera. Hosts can disable removal using `allow_remove: false` in the Blocks pack.
-- **Functional** includes the [Rustic Bench](https://www.zipfx.net/images/skybox/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the chair icon appears, left-click the bench to sit. Start walking to stand up and walk away.
+- **Functional** includes the [Rustic Bench](https://www.zipfx.net/images/skybox/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the chair icon appears, left-click to sit. You can click seats from up to 2.65 m away horizontally. Start walking to stand up and walk away.
 - **Equipment** holds the backpack and flashlight. Drag the pack off **Back** to stow it without changing your jacket. **E** still opens your inventory. Equip the flashlight in **Accessory** and press **F** to draw or put it away. The beam follows the lamp in your hand.
 - **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. New players start with the hat in their backpack. Existing outfits are preserved. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
 
@@ -437,6 +441,7 @@ worlds/
 
 Stop both applications and keep a backup before upgrading. Extract the new build into a fresh folder.
 
+- From 0.9.0, update the server and all clients together so they can handle overturned cars. Keep the new engine and bundled packs. Copy your own worlds, profiles, custom packs and YAML files from the backup.
 - From 0.8.0, update both executables and `engine/shaders` together. Keep the existing `worlds`, packs, profiles and YAML files. Make a backup before upgrading.
 - From 0.7.0, update the server and all clients together. Keep the new bundled packs and copy your settings, custom packs, profiles and saved worlds into the fresh folder. Keep any existing Manhattan or Venice save separate from the two included examples. To host the city instead of your previous planet, set `world_name: "Manhattan"` in `world.yaml` with the default seed and radius.
 - From 0.6.0 or 0.5.0, update the server and all clients together. Use the new bundled packs to get the revised models. Keep your own world folders, settings, profiles and custom packs. If you already have a world called Venice, keep it separate from the example. Never merge the two data folders.
@@ -457,14 +462,14 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.9.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.10.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py` and `tools/starters.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.9.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.9.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.9.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.9.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.9.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py` and `tools/starters.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.10.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.10.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.10.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.10.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.10.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.9.0"
+$package = ".\dist\Skybox-0.10.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package
@@ -472,6 +477,8 @@ $python = ".\build\python\python.exe"
 & $python tests\inset.py $package
 & $python tests\driving.py $package
 & $python tests\seats.py $package
+& $python tests\shore.py $package
+& $python tests\coasting.py $package
 & $python tests\regions.py $package
 & $python tests\regional_link.py $package
 & $python tests\manhattan.py $package

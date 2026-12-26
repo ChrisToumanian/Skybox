@@ -28,8 +28,9 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
     double normalSign=cross(side,center).y<0. ? -1. : 1.;
     bool card = kind < Blade || kind == Spray;
     bool grassCard=kind==Meadow || kind==Sedge || kind==Oats;
-    bool shaped=steps>=3 && (kind==Blade || kind==Kelp || kind==Fern || kind==Frond);
-    double twist=shaped ? .32*sin(7.3*center.x+12.6*center.z+3.7*center.y):0.;
+    bool shaped=(steps>=3 && (kind==Blade || kind==Kelp || kind==Fern || kind==Frond))
+                || (steps>=2 && kind==Brush);
+    double twist=shaped ? (kind==Fern ? .53 : .32)*sin(7.3*center.x+12.6*center.z+3.7*center.y):0.;
     double halfWidth=shaped ? side.length() : 0.;
     for (int j = 0; j <= steps; j++) {
         double t = double(j) / steps;
@@ -50,7 +51,7 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
             w*=1.+.109*cos(12.*t+phase);
         }
         // Cool occlusion where blades bunch, warmer light at the tips.
-        Vec shade = pigment * (.622+.45*t) + Vec{.047*t*t,.017*t,.025*(1.-t)};
+        Vec shade = pigment * (.575+.49*t) + Vec{.059*t*t,.028*t,.031*(1.-t)};
         double bend = mix(rootFlex, flex, t * t);
         Vec tangent = center + arc * (4. - 8. * t);
         Vec n=unit(cross(side,tangent))*normalSign;
@@ -488,32 +489,43 @@ void shrub(Mesh& m, Vec base, double h, uint32_t seed, double dist, double moist
     }
     bool fern = variant >= 0 ? variant == 30 : damp && rng.roll() < .74;
     bool near = dist < 28;
-    Vec green = damp ? Vec{.248, .481, .159} : Vec{.453, .509, .241};
+    // Independent, per-clump habit. All LODs keep the same lean and
+    // palette, and the existing species and seed choices stay unchanged.
+    Dice habit{hash32(seed+295u)};
+    double reach=habit.between(.82,1.14);
+    Vec lean=radial(turn+.64)*habit.between(.05,.24);
+    Vec green = damp ? Vec{.145,.369,.236} + Vec{.226,.151,-.067}*habit.roll()
+                     : Vec{.453, .509, .241};
     if (!damp && rng.roll() < .43)
         green = {.476, .574, .398};
     bool bloom = variant >= 0 ? variant == 33 : !damp && rng.roll() < .38;
     Vec baseColor = green * rng.between(.74, 1.1);
     int count = dist < 45 ? 15 : 8;
     for (int i = 0; i < count; i++) {
-        double a = turn + 2.4 * i;
+        double a = turn + 2.4 * i + habit.between(-.26,.26);
         Vec d = radial(a), side = cross(up, d);
         double t = (i + rng.roll() * .9) / count;
         Vec root = base - up * (.125 * h);
-        Vec p = base + (d * (1.07 - .92 * t) + up * (.19 + .92 * t)) * (h * rng.between(.79, 1.12));
-        Vec arc = (up * (fern ? .37 : .13) - d * (fern ? .07 : .14)) * h;
+        Vec p = base + (d * ((1.07 - .88 * t)*reach) + (up + lean) * (.19 + .92 * t))
+                         * (h * rng.between(.79, 1.12));
+        double sweep=(fern ? .31 : .095) * (1.12-t) * habit.between(.87,1.15);
+        Vec arc = (up*sweep - d*(.09+.057*t) + side*habit.between(-.055,.055)) * h;
         Vec tint = (baseColor + Vec{.102, .086, .001} * t) * rng.between(.81, 1.16);
         if (fern) {
-            leaf(m, Fern, tint, root, p, side * (h * .22), arc, h * .067, dist<9. ? 8 : near ? 5 : 2,
-                 near ? .048 * h : 0);
+            // Outer fronds reach and droop. Younger leaves rise nearly
+            // straight from the middle, without curling back on themselves.
+            double width=h*(.198-.054*t)*habit.between(.84,1.12);
+            leaf(m, Fern, tint, root, p, side * width, arc, h * .067, dist<9. ? 8 : near ? 5 : 2,
+                 near ? .25 * width : 0);
         } else {
             Vec elbow = root + (p - root) * .224 + arc * .39;
             if (near)
                 stem(m, Bark, {.35, .232, .138}, root, elbow, .016 * h, .006 * h, 3);
-            leaf(m, Brush, tint, near ? elbow : root, p, side * (h * .192), arc * .4, h * .059,
+            leaf(m, Brush, tint, near ? elbow : root, p, (side+d*.24) * (h * .237), arc * .7, h * .059,
                  near ? 2 : 1,dist<9. ? h*.042 : 0.);
             if (near) {
-                auto q = p + side * (.31 * h) - up * (.12 * h);
-                leaf(m, Brush, tint * .93, elbow, q, (d + side * .37) * (.204 * h), arc * .38, h * .062,
+                auto q = p + side * (.25 * h) + up * ((.16-.36*t) * h);
+                leaf(m, Brush, tint * .93, elbow, q, (d + side * .37) * (.249 * h), arc * .58, h * .062,
                      2);
                 if (bloom && i % 3 == 0) {
                     Vec bud=p-(p-elbow)*.108+arc*.14;

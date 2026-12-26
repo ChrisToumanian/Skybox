@@ -6,6 +6,7 @@ uniform sampler2DShadow shelter;
 out vec2 shape;
 out vec4 pigment;
 uniform int water;
+uniform vec3 tyreOrigin,tyreSide,tyreAxle,tyreSpeed;
 #include "swell.glsl"
 
 uint scramble(uint x) {
@@ -19,6 +20,45 @@ void main(){
     uint id=uint(gl_VertexID/6)*7u+183u;
     vec3 seed=vec3(random(id),random(id+1u),random(id+2u));
     float speed=random(id+3u),size=random(id+4u);
+    if(water==2){
+        // Cast drops from each contact patch along a short ballistic arc.
+        // A second, low sheet spreads out from the leading edge of the tyre.
+        gl_Position=vec4(2.,2.,2.,1.);
+        float side=((gl_VertexID/6)&1)==0 ? -1.:1.;
+        float axle=((gl_VertexID/6)&2)==0 ? -1.:1.;
+        vec3 origin=tyreOrigin+side*tyreSide+axle*tyreAxle;
+        float depth=-altitude-dot(origin-eye,radial);
+        float wet=smoothstep(.0,.11,depth)*(1.-smoothstep(.72,1.34,depth));
+        float force=clamp((length(tyreSpeed)-.52)/13.,0.,1.);
+        if(wet*force<.002) return;
+        float duration=.19+.31*speed;
+        float age=fract(phase/duration+seed.y);
+        float t=duration*age;
+        bool sheet=seed.z<.38;
+        // Keep the spray on the horizontal water plane on sloping shores.
+        vec3 travel=tyreSpeed-radial*dot(tyreSpeed,radial);
+        vec3 spray=normalize(tyreSide)*side*(1.3+4.75*seed.x)*(.32+.68*force);
+        spray+=normalize(tyreAxle)*(.5-seed.y)*1.6;
+        vec3 v=origin-eye+radial*depth;
+        v+=t*(spray-radial*dot(spray,radial)-travel*(.06+.38*random(id+5u)));
+        float rise=sheet?.035+.18*size:(.11+force*.91)*(.18+.82*speed);
+        v+=radial*(swell((eye+v).xz)+.024+rise*4.*age*(1.-age));
+        float z=dot(v,front);
+        if(z<.14)return;
+        float width=sheet?.061+.084*size:.006+.022*size*size;
+        float r=max(pixelScale*z*.87,width);
+        shape=corners[gl_VertexID%6];
+        vec3 motion=spray-travel*.29+radial*(rise*(4.-8.*age)/duration);
+        vec2 projected=vec2(dot(motion,rightDir),dot(motion,upDir));
+        vec2 major=projected/max(.01,length(projected));
+        vec2 offset=major*shape.x*(r+.002*length(projected))+vec2(-major.y,major.x)*r*shape.y;
+        v+=rightDir*offset.x+upDir*offset.y;
+        float alpha=wet*sqrt(force)*(1.-smoothstep(.46,1.,age))*(width/r);
+        pigment=vec4(mix(vec3(.59,.84,.88),vec3(.99,1.,1.),seed.y)*(.27+.73*climate.x),
+            alpha*(sheet?.28:.82)*smoothstep(.2,.62,z));
+        gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,cameraClipZ(z),z);
+        return;
+    }
     bool mote=water!=0;
     // Each drop has a stable changeover point at the snow line. Fade it
     // through zero as it changes paths so the wind never jumps with altitude.

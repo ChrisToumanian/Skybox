@@ -11,6 +11,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from integration import Client, host
+from driving import position
 import seats
 
 
@@ -95,29 +96,44 @@ def run(stage, path):
             assert updates and all(r[13:] == [boat[1], str(seat)] for r in updates)
             assert updates[-1][2:11] == pose[2:11], (updates[-1], pose)
         a.send("ASHORE")
-        final = a.read("BLOCK")
-        assert math.dist(tuple(map(float, final[2:5])), end)<.001
+        released = a.read("BLOCK")
+        assert math.dist(position(released), end)<.001
         landing = seats.pose(a, None, boat)
+        assert math.hypot(*map(float, landing[8:11])) < .001
         updates = [r for r in sync(b) if r[0]=="BLOCK"]
-        assert 1 < len(updates)<46 and math.dist(tuple(map(float,updates[-1][2:5])),end) < .001
-        # A departing paddler does not give either passenger control. Each
-        # rider steps off alongside their own bench, even after the turn.
-        exits = [tuple(map(float, landing[2:5]))]
+        assert 1 < len(updates)<46 and released in updates
+        # Both passenger benches follow the drifting hull but neither
+        # rider inherits the ability to paddle or turn it.
+        time.sleep(.45)
+        exits = [position(landing)]
         for peer, seat in riders:
-            stopped = seats.move(peer, seat, boat, 1, 1, paddling=True)
-            assert stopped[2:8] == pose[2:8] and math.hypot(*map(float, stopped[8:11])) < .001
+            aboard = seats.move(peer, seat, boat, 1, 1, paddling=True)
+            assert math.dist(position(aboard), end) > .8, aboard
+            assert math.dist(tuple(map(float, aboard[5:8])), tuple(map(float, pose[5:8]))) < .001, aboard
+            assert .5 < math.hypot(*map(float, aboard[8:11])) < math.hypot(*map(float, pose[8:11])), aboard
             peer.send("ASHORE")
-            seats.pose(peer, None, boat)
+            seats.move(peer, None, boat)
             assert all(math.dist(peer.foot, other) > .7 for other in exits)
             exits.append(peer.foot)
         print("PASS: both passenger benches, paddle ownership, turning together and separate exits")
+        # With everyone in the water, the canoe still glides to a halt.
+        time.sleep(5.)
+        track = [r for r in sync(b) if r[:2] == ["BLOCK", boat[1]]]
+        assert len(track) >= 15, track[-2:]
+        final = track[-1]
+        assert 3. < math.dist(position(final), end) < 6.5, final
+        assert math.dist(position(final), position(aboard)) > .75, final
+        assert all(abs(math.hypot(*position(r))-45000.12) < .001 for r in track)
+        for peer in (a, bow, stern):
+            assert [r for r in sync(peer) if r[0]=="BLOCK"][-1] == final
         # Movement saves are coalesced into the existing checkpoint timer.
         time.sleep(3.2)
+        assert not any(r[0] == "BLOCK" for r in sync(b)), "canoe never stopped"
     # Restore the same two saved swimmers near the canoe.
     with host(path, port, "Watcher") as (a,b):
         for client in (a,b):
             restored = next(r for r in client.blocks if r[1] == boat[1])
-            assert math.dist(tuple(map(float,restored[2:5])), end)<.001
+            assert math.dist(position(restored), position(final))<.001
     print("PASS: water placement, boarding, exclusive seat, steering, coast, dismount, replication and persistence")
 
 

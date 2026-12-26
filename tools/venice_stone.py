@@ -7,16 +7,26 @@ def lathe(m, path, finish, sides=16, x=0, z=0, angle=0):
     """Open section. Paths returning down the inside make a hollow bell or pot."""
     def vertex(t, r, y):
         return (x+r*cos(t), y, z+r*sin(t))
+    radius=max(r for _,r in path)
     for k in range(sides):
         a, b = angle+2*pi*k/sides, angle+2*pi*(k+1)/sides
         for (y,r),(h,s) in zip(path,path[1:]):
             p, q, u, v = vertex(a,r,y),vertex(a,s,h),vertex(b,s,h),vertex(b,r,y)
-            if r == 0:
-                m.tri(p,q,u,finish)
-            elif s == 0:
-                m.tri(p,q,v,finish)
+            # Run grain up a post and follow the circumference of a
+            # turned metal moulding. Never restart the texture each facet.
+            face=(p,q,u,v)
+            if not r or not s or abs(s-r)>abs(y-h):
+                coords=[(px,pz) for px,_,pz in face]
             else:
-                m.quad(p,q,u,v,finish)
+                coords=[(radius*a,y),(radius*a,h),(radius*b,h),(radius*b,y)]
+                if finish in (9,10,27):
+                    coords=[(v,u) for u,v in coords]
+            if r == 0:
+                m.tri(p,q,u,finish,uv=coords[:3])
+            elif s == 0:
+                m.tri(p,q,v,finish,uv=(coords[0],coords[1],coords[3]))
+            else:
+                m.quad(p,q,u,v,finish,uv=coords)
 
 
 def course(m, y, h, w, d, bevel=.025, finish=1, x=0, z=0):
@@ -74,6 +84,8 @@ def column():
              (-1.20,.16),(-1.04,.154)],1,24)
     lathe(m,[(-1.371,.212),(-1.36,.22),(-1.328,.216),(-1.318,.203)],25,16)
     lathe(m,[(-1.26,.19),(-1.24,.195),(-1.218,.173)],23,16)
+    # Fine astragals catch a line of light beneath the shaft and capital.
+    lathe(m,[(-1.207,.16),(-1.193,.171),(-1.181,.171),(-1.166,.159)],24,20)
     # Entasis and shallow longitudinal fluting catch glancing light.
     for k in range(48):
         def point(i,h,r):
@@ -129,7 +141,17 @@ def cornice():
           (.245,.22),(.245,-.22)]
     for i,((y,z),(yy,zz)) in enumerate(zip(path,path[1:]+path[:1])):
         part = (25,2,1,2,25,23,1,2,25,2,1,24,25,23,2,1,24,1,25)[i]
-        m.quad((-1.5,y,z),(1.5,y,z),(1.5,yy,zz),(-1.5,yy,zz),part)
+        if i==16:
+            # Hand-set joints along the cap sit directly over the brackets.
+            rim=[(-1.5,z)]
+            for j in range(1,20,4):
+                x=-1.425+j*.15
+                rim.extend(((x-.006,z),(x,z-.009),(x+.006,z)))
+            rim.append((1.5,z))
+            for (x,a),(u,b) in zip(rim,rim[1:]):
+                m.quad((x,y,a),(u,y,b),(u,yy,b),(x,yy,a),25 if u-x<.02 else part)
+        else:
+            m.quad((-1.5,y,z),(1.5,y,z),(1.5,yy,zz),(-1.5,yy,zz),part)
         for x in (-1.5,1.5):
             t=[(x,0,-.16),(x,y,z),(x,yy,zz)]
             m.tri(*(t if x<0 else reversed(t)),1)
@@ -226,6 +248,9 @@ def belfry():
     for i in range(8):
         a=i*pi/4
         m.beam(wheel(a,.095,.927),wheel(a,.582,.927),.054,.061,7)
+        # Bronze spoke shoes and the pin through each one.
+        m.box(wheel(a,.492,.927),(.094,.084,.075),6,roll=a)
+        m.box(wheel(a,.492,.967),(.034,.034,.016),11,roll=a+pi/4)
     m.box((0,.855,.556),(.146,.146,1.006),7)
     m.beam((-.62,.86,.927),(-.634,-2.11,.928),.029,.029,9)
     for s in (-1,1):
@@ -288,7 +313,8 @@ def spire():
         return d*cos(a),y,d*sin(a)
     for i in range(64):
         for p,q in zip(dome,dome[1:]):
-            m.quad(sheet(i,*p),sheet(i,*q),sheet(i+1,*q),sheet(i+1,*p),45)
+            m.quad(sheet(i,*p),sheet(i,*q),sheet(i+1,*q),sheet(i+1,*p),45,
+                   uv=[(j*pi/32,h) for j,h in ((i,p[0]),(i,q[0]),(i+1,q[0]),(i+1,p[0]))])
     lathe(m,[(.135,1.35),(.185,1.427),(.254,1.443),(.267,1.4)],3,32)
     for i in range(8):
         a=pi/8+i*pi/4
@@ -297,6 +323,7 @@ def spire():
             m.beam(seam(*p),seam(*q),.039,.039,25)
     lathe(m,[(1.84,.18),(1.91,.26),(2,.161),(2.14,.145),(2.20,.06),
              (2.24,.14),(2.34,.19),(2.45,.13),(2.50,.025)],11,12)
+    lathe(m,[(1.818,.163),(1.843,.212),(1.868,.216),(1.882,.226)],6,16)
     lathe(m,[(2.28,.15),(2.299,.188),(2.332,.196),(2.348,.176)],7,16)
     lathe(m,[(2.456,.06),(2.55,.041),(2.922,.026),(2.962,.053),(3.,0)],7,12)
     m.box((0,2.779,0),(.593,.044,.047),7)
@@ -334,6 +361,9 @@ def chimney():
              (1.048,.382),(1.05,.275),(1.,.275)],33,28)
     # Terra cotta slip at the vent and rolled, smoke-stained rim.
     lathe(m,[(.967,.363),(.976,.376),(.991,.376)],14,28)
+    for i in range(8):
+        a=i*pi/4
+        roundel(m,(.242*sin(a),.081,.242*cos(a)),.059,a,4,18,23,4)
     return m
 
 
@@ -373,7 +403,11 @@ def roof():
                 scale=sum(x*x for x in normal)**-.5
                 m.normals[lo]=m.normals[hi]=tuple(x*scale for x in normal)
                 if rim:
-                    m.quad(rim[-1],last,hi,lo,ware)
+                    # Give one tile exactly one cylindrical UV span and
+                    # align its transverse laps across all adjacent strips.
+                    m.quad(rim[-1],last,hi,lo,ware,
+                           uv=[((k-2)*.25/6.3,t*1.146)
+                               for k,t in ((j-1,slip),(j-1,run),(j,run),(j,slip))])
                 rim.append(lo)
                 last=hi
             # Recessed dark throat behind each projecting barrel tile.
@@ -447,6 +481,10 @@ def jetty():
                 y=.117+.032*i
                 lathe(m,[(y,.12),(y+.014,.127),(y+.029,.12)],23 if i==1 else 2,12,x,z)
             lathe(m,[(-.078,.122),(-.055,.126),(.043,.126),(.046,.122)],7,12,x,z)
+            for i in range(4):
+                # Copper dogs fixed into the end grain at the top of each piling.
+                t=pi*i/2
+                lathe(m,[(.298,.011),(.302,.009),(.302,0)],6,6,x+.053*cos(t),z+.053*sin(t))
     return m
 
 
@@ -464,7 +502,10 @@ def mooring():
     for i in range(12):
         for j in range(27):
             m.quad(stripe(i,j),stripe(i,j+1),stripe(i+1,j+1),stripe(i+1,j),
-                   (31,20,20)[i%3] if (i//3)%2 else (23,24,24)[i%3])
+                   (31,20,20)[i%3] if (i//3)%2 else (23,24,24)[i%3],
+                   uv=[(b*1.97/27,a*pi*.094/6) for a,b in ((i,j),(i,j+1),(i+1,j+1),(i+1,j))])
+    # Turned bands separate the boot from the painted part of the stave.
+    lathe(m,[(-.673,.094),(-.667,.101),(-.649,.101),(-.643,.094)],6,12)
     lathe(m,[(-.756,.094),(-.749,.105),(-.69,.105),(-.678,.094)],7,12)
     lathe(m,[(1.13,.094),(1.145,.102),(1.19,.102),(1.199,.094)],11,12)
     lathe(m,[(1.22,.094),(1.23,.11),(1.26,.11),(1.27,.097)],31,12)

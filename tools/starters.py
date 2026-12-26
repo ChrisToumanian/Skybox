@@ -121,10 +121,11 @@ if __name__ == "__main__":
     parser.add_argument("--reuse", action="store_true")
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--tour", action="store_true", help="Author a combined world in build/tour")
+    parser.add_argument("--out", type=Path, help="Independent output directory for comparison renders")
     args = parser.parse_args()
     stage = args.stage.resolve()
     root = Path(__file__).resolve().parents[1]
-    out = root/"build"/("tour" if args.tour else "starters")
+    out = args.out.resolve() if args.out else root/"build"/("tour" if args.tour else "starters")
     out.mkdir(exist_ok=True, parents=True)
     if args.tour:
         if args.reuse or args.packs_only or args.catalog:

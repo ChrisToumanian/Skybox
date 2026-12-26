@@ -1,4 +1,6 @@
 #include "furniture.hpp"
+#include "model_shade.hpp"
+#include "wheels.hpp"
 #include "doors.hpp"
 #include "plants.hpp"
 #include <unordered_map>
@@ -166,6 +168,8 @@ bool Furniture::load(int slot, const std::string& bytes) {
         model->mesh.vertices.begin(),model->mesh.vertices.end(),[](const Vertex& v) {
             return v.material.y >= 46 && v.material.y <= 70;
         });
+    if (!assets[slot].city && assets[slot].kind>=13 && assets[slot].kind!=22)
+        shadeModel(model->mesh);
     // Bake once per streamed model. The renderer switches cached meshes
     // only when a parked car or tree crosses its distance threshold.
     if (assets[slot].city && (automobile(slot) || assets[slot].kind==22))
@@ -258,13 +262,9 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
             double axle=std::clamp(double(v.uv.y),-6.,6.);
             double angle=rollDistance/(radius*b.size);
             double lock=axle>0. ? steering : 0.;
-            auto spin=[&](Vec a) {
-                double y=a.y*cos(angle)-a.z*sin(angle), z=a.y*sin(angle)+a.z*cos(angle);
-                return Vec{a.x*cos(lock)-z*sin(lock),y,a.x*sin(lock)+z*cos(lock)};
-            };
             Vec pivot{copysign(assets[slot].half.x-.19,v.pos.x),radius-assets[slot].half.y,axle};
-            v.pos=pivot+spin(Vec(v.pos)-pivot);
-            v.normal=spin(v.normal);
+            v.pos=pivot+tyreRotation(Vec(v.pos)-pivot,angle,lock);
+            v.normal=tyreRotation(v.normal,angle,lock);
         }
         if (automobile(slot) && doors && v.uv.x>20.f && v.uv.x<44.f && fabs(v.uv.y)<6.) {
             // Four disjoint hinge bands. Right-side panels swing in the
@@ -297,7 +297,7 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
         }
         v.pos=chart.toLocal(b.center+b.axes.world(point));
         v.normal = chart.axes.local(b.axes.world(unit(n)));
-        if (canoe(slot)) v.material.z=1.f;
+        if (canoe(slot)) v.material.z+=1.f;
         if (b.furniture())
             v.material.z = b.finish % 2 ? 0.f : 1.f;
         into.vertices.push_back(v);
@@ -344,16 +344,25 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
         // rows on returns and setbacks. The frame has six bays per side.
         const double half = assets[slot].half.y*s.y*b.size;
         const double salt = ((b.id*2654435761u)>>16)/65536.;
+        const bool roadVehicle=automobile(slot) || (assets[slot].kind==21 &&
+            (assets[slot].name=="Crosstown Bus" || assets[slot].name=="Silver SUV"));
         for (size_t i=0;i<model.vertices.size();++i) {
             const auto& v=model.vertices[i];
             auto& out=into.vertices[start+i];
             int part=int(v.material.y);
             // Keep paint grain, rocker shadows and lamp optics in unscaled
             // vehicle space so none of the finish slides as the car moves.
-            if (automobile(slot) && (part==7 || (part>=58 && part<=70))) {
+            if (roadVehicle && (part==0 || part==7 || (part>=58 && part<=70))) {
                 if (part==7) out.material.y=71;
                 out.material.z=float(2.+salt);
                 out.uv={v.pos.x,v.pos.y+assets[slot].half.y,v.pos.z};
+                // Measure tread around the axle in the original bind pose.
+                // Unlike a world projection it spins and steers with the tyre.
+                // Reserve [8,10] above the existing light-state range [2,7].
+                if (v.uv.x < -20.f) {
+                    out.material.z=float(8.+std::clamp(-20.-v.uv.x,.05,2.));
+                    out.uv.z-=v.uv.y;
+                }
                 continue;
             }
             if (part<46 || part>70) continue;

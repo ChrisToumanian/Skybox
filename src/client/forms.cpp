@@ -462,7 +462,16 @@ void addLight(Mesh& m, const Chart& chart, const Block& b) {
     ring(.14, .154, .129, .122, bronze);
     ring(.154, .176, .122, .117, rim);
     ring(.176, .18, .117, .117, brass);
-    ring(.18, .455, .117, .094, enamel);
+    // Turned rings inset into the cast housing, with narrow brass reveals.
+    ring(.18, .203, .117, .115, enamel);
+    ring(.203, .207, .115, .12, bronze);
+    ring(.207, .215, .12, .12, brass);
+    ring(.215, .219, .12, .114, rim);
+    ring(.219, .42, .114, .097, enamel);
+    ring(.42, .424, .097, .103, bronze);
+    ring(.424, .431, .103, .103, brass);
+    ring(.431, .437, .103, .096, rim);
+    ring(.437, .455, .096, .094, enamel);
     ring(.455, .466, .094, .101, bronze);
     ring(.466, .484, .101, .101, brass);
     ring(.484, .5, .101, .099, rim);
@@ -480,7 +489,8 @@ void addLight(Mesh& m, const Chart& chart, const Block& b) {
     ring(.858, .882, .141, .181, bronze);
     ring(.882, .885, .181, .218, rim);
     ring(.885, .904, .218, .218, brass);
-    ring(.904, .913, .218, .211, bronze);
+    ring(.904, .909, .218, .216, brass);
+    ring(.909, .913, .216, .211, bronze);
     ring(.913, .92, .211, .175, enamel);
     ring(.92, .932, .175, .153, enamel);
     ring(.932, .947, .153, .128, enamel);

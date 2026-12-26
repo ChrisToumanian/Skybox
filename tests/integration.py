@@ -23,6 +23,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.target_capable = self.world[-1] == "TARGET"
+        if self.target_capable:
+            self.world.pop()
         self.tp_capable = self.world[-1] == "TP"
         if self.tp_capable:
             self.world.pop()
@@ -247,8 +250,14 @@ def check(source, path):
         finish = a.read("BLOCK")
         assert finish[-1] == "1" and b.read() == finish
         time.sleep(.07)
-        a.send("ACT 1 " + look + " 0")
+        # A stale click must not delete a different object now under the pointer.
+        assert a.target_capable and a.tp_capable
+        a.send(f"ACT 1 {look} 0 TARGET {int(add[1])+1}\nPING")
+        a.read("PONG")
+        time.sleep(.07)
+        a.send(f"ACT 1 {look} 0 TARGET {add[1]}")
         assert a.read("DELETE") == b.read() == ["DELETE", add[1]]
+        print("PASS: stale delete ignored and matching delete replicated")
         for material, suffix in [(2, " 5"), (6, ""), (7, "")]:
             time.sleep(.08)
             a.send(f"ACT 0 {yaw} -0.69 {material}{suffix}")

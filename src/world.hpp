@@ -74,9 +74,15 @@ inline Vec surface(const Planet& p, Vec dir) {
 
 struct CarMotion {
     static constexpr int unsettled = 600;
-    int airTicks = 0, tipTicks = 0; // Signed tip direction. Recovery takes two seconds.
+    static constexpr int righting = 89, recovered = 120;
+    int airTicks = 0, tipTicks = 0; // Absolute tick of a side (+) or roof (-) rollover.
     double pitch = 0., roll = 0.; // Radians from the driver's local tangent frame.
 };
+// The wheel plane loses grip between 38 and 49 degrees, regardless
+// of whether the car is facing the slope or traversing it sideways.
+inline double wheelSlip(double pitch, double roll) {
+    return smooth(.788, .656, cos(pitch)*cos(roll));
+}
 struct Body {
     Frame axes;
     Vec foot;
@@ -232,9 +238,23 @@ struct Block {
 };
 using Blocks = std::vector<Block>;
 constexpr double canoeFreeboard = .12;
+// Water height at the tyre contact plane. Use factory type and scale,
+// not paint, so a respray never changes the intake height.
+inline double immersion(const Planet& p,const Block& car) {
+    if (!p.ocean || !automobile(car.finish/2)) return 0.;
+    return std::max(0.,p.radius+car.halfExtents().y-car.center.length());
+}
+inline double wadingLimit(const Block& car) {
+    const int slot=car.finish/2;
+    return (openCar(slot) || assets[slot].color==0x20232B ? 1. : .80)*car.size;
+}
+inline bool flooded(const Planet& p,const Block& car) {
+    return immersion(p,car)>=wadingLimit(car);
+}
 // A freshly placed car may be a full placement ray away. Reach its
 // nearest surface without requiring the player to stand against a door.
-constexpr double vehicleReach = 7.;
+constexpr double vehicleReach = 8.5;
+constexpr double actionReach = 4.25;
 inline Block* hull(Blocks& blocks, uint32_t id) {
     for (auto& b : blocks)
         if (b.id == id && vehicle(b.finish/2)) return &b;
@@ -244,6 +264,7 @@ bool afloat(const Planet&, const Block&, const Blocks&);
 bool boardable(const Planet&, const Block&, const Blocks&);
 Frame chassis(const Body&);
 CarMotion carMotionFor(const Frame& tangent, const Frame& car);
+bool requestCarRighting(CarMotion&);
 // On failure the pose is unchanged. The host can retry near the takeoff.
 bool parkVehicle(Block&, const Planet&, const Blocks&);
 void paddle(Body&, Block&, const Motion&, const Planet&, const Blocks&);
@@ -329,6 +350,9 @@ void moveAmong(Body&, const Motion&, const Planet&, const Blocks&, const std::ve
 Body spawn(const Planet&, uint32_t entropy, const Blocks&);
 Body destination(const Planet&, Region, uint32_t variant = 0);
 double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, double reach, uint32_t ignore = 0);
+// Pick only the first visible surface, without constructing a placement preview.
+Hit pickSurface(const Planet&, const Blocks&, Vec origin, Vec direction, double reach,
+                const Block* preview = nullptr, bool objectsOnly = false);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
         int material = 0, bool join = false);
 } // namespace skybox

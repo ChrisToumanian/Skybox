@@ -22,10 +22,13 @@ struct View {
         if (self.driving) return body.foot+body.axes.y*(.08*self.vehicleScale);
         if (self.vehicleScale>0. && self.bench)
             return body.foot+self.seat+body.axes.y*(.876*self.vehicleScale);
+        if (self.bench && self.posture==1)
+            return body.eye()+(self.seat-body.axes.y*.804)*smooth(0.,1.,self.restAmount);
         return body.eye()-body.axes.y*self.eyeDrop();
     }
     Vec eye() const { return pivot() + cameraOffset; }
     Visitor self{};
+    int throttle = 0, steeringInput = 0;
     std::map<uint32_t,std::array<double,4>> carDoors;
     std::unordered_map<uint32_t,bool> vehicleLights;
     Forecasts fronts;
@@ -68,7 +71,7 @@ class Renderer {
     };
     std::vector<Instance> boatCache;
     std::map<uint32_t,std::array<double,4>> lastDoors;
-    struct WheelPose { double distance=0., steer=0.; };
+    struct WheelPose { double distance=0., steer=0., coastUntil=-1.; Vec sprayVelocity{}; };
     std::map<uint32_t,WheelPose> drivers;
     TireTracks tracks;
     struct Bounds {
@@ -122,6 +125,7 @@ public:
     std::vector<Vec> model;
     void newGarden() { cleared = std::make_shared<ClearedPlants>(); whileBuilding.clear(); }
     bool removePlant(uint64_t id, bool live);
+    bool canClearPlant() const { return cleared->size()<maxClearedPlants; }
     WildHit pickPlant(Vec eye, Vec camera, Vec ray, double range) const {
         return wildPlant(planet,chart,eye,camera,ray,range,*cleared);
     }
@@ -131,6 +135,10 @@ public:
     void reset(const Planet&, const Body&, const Blocks&);
     void changed(const Blocks&, int refreshedSlot = -1);
     bool inMotion(uint32_t id) const { return drivers.count(id)!=0; }
+    void vehicleMotion(uint32_t id) {
+        // A driverless hull can coast into view between region snapshots.
+        drivers[id].coastUntil=clock+.36;
+    }
     void environment(const Planet& p) {
         planet.hour = p.hour;
         planet.dayMinutes = p.dayMinutes;

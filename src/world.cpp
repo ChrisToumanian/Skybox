@@ -1051,14 +1051,13 @@ struct Road {
     // Cast down from just above a tyre. Only sufficiently horizontal,
     // load-bearing surfaces may lift it. Test at the actual wheel position
     // so one axle can cross a joint while the other stays on the old road.
-    double support(Vec point, Vec up, double limit, bool* sand=nullptr, double* stone=nullptr) const {
+    double support(Vec point, Vec up, double limit, bool* deck=nullptr, double* stone=nullptr) const {
         const Vec dirNormal=unit(point);
         const auto ground=sample(planet,dirNormal);
         const double soil=planet.radius+ground.height;
         const double surface=walkRadius(planet,dirNormal,soil);
         double level=surface-point.length();
         if (stone) *stone=surface-soil;
-        if (sand && ground.dune<.5) *sand=false;
         for (const auto* slab : nearby) {
             if (!building(slab->finish/2)) continue;
             Vec dir=slab->axes.local(up);
@@ -1068,16 +1067,15 @@ struct Road {
             if (t<=level || t>limit || fabs(q.x+dir.x*t)>h.x+.012 || fabs(q.z+dir.z*t)>h.z+.012)
                 continue;
             level=t;
-            if (sand) *sand=false;
+            if (deck) *deck=true;
             if (stone) *stone=0.;
         }
-        if (planet.ocean && point.length()+level<planet.radius-.045) return -1.e6;
         return level;
     }
 
     struct Ride {
         double lift=0., rock=0., imbalance=0., center=0.;
-        bool supported=false, steep=false;
+        bool supported=false, steep=false, natural=false;
     };
     // A moving chassis also needs the wheel plane below it during a jump.
     // A parking query must already be within suspension reach of that plane.
@@ -1087,15 +1085,14 @@ struct Road {
         if (h.x<.05 || h.z<.10) return false;
         Vec side=unit(cross(up,heading)), front=cross(side,up);
         double x=h.x*.77, z=h.z*.64;
-        bool sand=true;
+        bool deck=false;
         double middle=0.;
-        double under=support(origin,up,.41*car.size,&sand,&middle);
-        if (under<-1.e5) return false;
+        double under=support(origin,up,.41*car.size,&deck,&middle);
         const double limit=std::max(0.,under)+.24*car.size+.68*hypot(x,z);
         double left=0.,right=0.;
         auto tyre=[&](double i, double j){
             double stone=0.;
-            double floor=support(origin+side*i+front*j,up,limit,&sand,&stone);
+            double floor=support(origin+side*i+front*j,up,limit,&deck,&stone);
             auto& peak=i>0. ? right : left;
             peak=std::max(peak,stone);
             // A point on a fractured stone can be much higher than the
@@ -1103,26 +1100,50 @@ struct Road {
             // of that compression before it reaches the rigid chassis.
             return floor-.55*stone;
         };
-        const double a=tyre(-x,-z), b=tyre(x,-z), c=tyre(-x,z), d=tyre(x,z);
-        if (std::min({a,b,c,d})<-1.e5) return false;
+        double a=tyre(-x,-z), b=tyre(x,-z), c=tyre(-x,z), d=tyre(x,z);
+        // While the rear wheels are still on a low pier, don't average
+        // the pier height with the ocean floor. Roll over the lip on
+        // the last axle, then fall freely once there is no deck left.
+        if (deck && planet.ocean &&
+            fabs(origin.length()-planet.radius)<.6*car.size) {
+            const double rim=std::max({a,b,c,d,under});
+            for (auto* depth : {&a,&b,&c,&d,&under})
+                if (*depth<rim-1.2*car.size) *depth=rim;
+        }
         double level=(a+b+c+d)*.25;
         double roll=(b+d-a-c)/ (4*x), grade=(c+d-a-b)/(4*z);
-        // Reject deep holes, diagonal steps beyond the suspension travel,
-        // and gradients too steep to hold the road.
-        // A sand crest can sit above both axles. Allow for the longer
-        // wheelbase of a large car while retaining the drop-off and deck
-        // limits. The steepest driveable sand is just under 40 degrees.
-        double rise=.34*car.size;
-        if (sand && under>level) rise=std::max(rise,.55*std::max(x,z));
-        const bool steep=roll*roll+grade*grade>(sand ? .70 : .44);
-        const bool supported=under>=-.59*car.size && under-middle<=.41*car.size &&
-            level-under<=rise && under-middle-level<=rise &&
-            fabs(a+d-b-c)<=1.14*car.size && !steep;
-        if (!ride && !supported) return false;
+        // Sliding tyres can follow steeper ground than the parking brake
+        // can hold. Keep the tighter limit on constructed surfaces so
+        // wheels on different floors never form a drivable ramp.
+        const bool rolling=ride && !deck;
+        const double slope2=roll*roll+grade*grade;
+        const bool steep=!rolling && slope2>(deck ? .44 : 1.);
+        // Two tyres may be completely off the escarpment. Limit the
+        // resting attitude inferred from that pair to a 63° slide.
+        if (rolling && slope2>4.) {
+            const double scale=2./sqrt(slope2);
+            roll*=scale;
+            grade*=scale;
+        }
         Vec normal=unit(up-side*roll-front*grade);
+        const double clearance=h.y*(1./dot(normal,up)-1.);
+        // A long wheelbase bridges more of a crest or shallow dip,
+        // including natural ridges outside the dunes.
+        double rise=.34*car.size;
+        if (!deck) rise=std::max(rise,(under>level ? .55 : .35)*std::max(x,z));
+        // The belly of a tilted car sits higher above its centre sample.
+        // Don't spend that suspension allowance twice on a downhill step.
+        double lift=std::max(level,under-.08*car.size)+clearance;
+        if (rolling) lift=std::min(lift,under+.86*car.size);
+        // In a wash the chassis bridges a hollow or unloads one corner.
+        // Check travel at the fitted wheel plane instead of requiring
+        // four simultaneous contacts as we do for parking and steps.
+        const bool supported=!steep && (rolling ? fabs(lift)<=.45*car.size+.55 :
+            under+(deck ? 0. : clearance)>=-.59*car.size && under-middle<=.41*car.size &&
+            level-under<=rise && under-middle-level<=rise && fabs(a+d-b-c)<=1.14*car.size);
+        if (!ride && !supported) return false;
         car.axes=orient(normal,cross(normal,front+up*grade));
-        const double lift=std::max(level,under-.08*car.size)+h.y*(1./dot(normal,up)-1.);
-        if (ride) *ride={lift,std::max({middle,left,right}),right-left,under,supported,steep};
+        if (ride) *ride={lift,std::max({middle,left,right}),right-left,under,supported,steep,!deck};
         car.center=car.center+up*lift;
         return true;
     }
@@ -1170,10 +1191,10 @@ struct Road {
     }
 };
 
-bool parked(const Planet& p, Block& car, const Blocks& blocks) {
-    if (dot(car.axes.y,unit(car.center))<.765) return false;
+bool parked(const Planet& p, Block& car, const Blocks& blocks, bool allowFlooded=false) {
+    if (dot(car.axes.y,unit(car.center))<.70) return false;
     Road road(p,car,blocks);
-    return road.settle(car,car.axes.z) && road.contact(car).length2()<.5;
+    return road.settle(car,car.axes.z) && (allowFlooded || !flooded(p,car)) && road.contact(car).length2()<.5;
 }
 
 void leaveCar(Body& driver, const Block& car, const Planet& p, const Blocks& blocks, int seat) {
@@ -1240,6 +1261,13 @@ CarMotion carMotionFor(const Frame& tangent, const Frame& car) {
             atan2(dot(car.x,cross(car.z,side)),dot(car.x,side))};
 }
 
+bool requestCarRighting(CarMotion& motion) {
+    if (motion.airTicks || !motion.tipTicks || abs(motion.tipTicks)>=CarMotion::righting)
+        return false;
+    motion.tipTicks=motion.tipTicks<0 ? -CarMotion::righting : CarMotion::righting;
+    return true;
+}
+
 // Used on forced exits such as a disconnect in the middle of a jump.
 // Prefer the surface directly below. At a ledge, find the closest patch
 // wide enough for all four tyres without moving through a wall.
@@ -1259,9 +1287,8 @@ bool parkVehicle(Block& car, const Planet& p, const Blocks& blocks) {
             next.center=point;
             next.axes=orient(n,horizontal.x);
             const double drop=below.support(point-n*height,n,.52*car.size);
-            if (drop<-1.e5) continue;
             next.center=point+n*drop;
-            if (parked(p,next,blocks)) {
+            if (parked(p,next,blocks,true)) {
                 car=next;
                 return true;
             }
@@ -1291,14 +1318,14 @@ Vec vehicleSpeed(Vec flat, Vec up, double vertical) {
 }
 
 void rollCar(Body& driver, Block& car, const Planet& p, const Blocks& blocks) {
+    constexpr double pi=3.141592653589793;
     const auto motion=driver.carMotion;
     const int t=abs(motion.tipTicks);
-    const double side=motion.tipTicks>0 ? 1. : -1.;
+    const bool roof=motion.tipTicks<0;
     const Vec up=unit(car.center), front=driver.axes.forward(0.);
-    // A short skid while rolling onto the side, followed by a damped
-    // rock and a gentle automatic righting over the last half second.
-    Vec slide=(driver.velocity-up*dot(up,driver.velocity))*exp(-5.*tick);
-    if (t>48) slide={};
+    // Bodywork scrubs off the initial slide, even with no driver.
+    Vec slide=(driver.velocity-up*dot(up,driver.velocity))*exp(-3.6*tick);
+    if (slide.length2()<.0004) slide={};
     Road road(p,car,blocks);
     auto attempt=[&](Vec shift) {
         Block base=car;
@@ -1308,18 +1335,49 @@ void rollCar(Body& driver, Block& car, const Planet& p, const Blocks& blocks) {
             return false;
         Body next{orient(unit(base.center),driver.axes.x),base.center,shift};
         next.carMotion=carMotionFor(next.axes,base.axes);
-        if (t<120) {
-            const double target=side*1.53+.12*side*sin((t-24)*.27)*exp(-.07*std::max(0,t-24));
-            const double roll=mix(motion.roll,target,1./std::max(1,25-t));
-            next.carMotion.roll=mix(roll,next.carMotion.roll,smooth(85.,120.,t));
-            next.carMotion.tipTicks=motion.tipTicks+int(side);
+        if (t<CarMotion::recovered) {
+            const double level=next.carMotion.roll;
+            double hop=0., target=level, blend;
+            if (t<CarMotion::righting) {
+                // Settle relative to the *road*, so a roof or door rests
+                // flat on a bank rather than balancing on one corner.
+                const int duration=roof ? 32 : 21;
+                const int elapsed=std::max(0,t-duration);
+                const double rock=.14*sin(.32*elapsed)*exp(-.085*elapsed);
+                target+=roof ? pi+rock : std::copysign(.5*pi+rock,motion.roll);
+                blend=1./std::max(1,duration+1-t);
+            } else {
+                // Use the remaining fraction of a smoothstep, requiring
+                // no extra state to reproduce the arc from a POSE packet.
+                constexpr int duration=CarMotion::recovered-CarMotion::righting+1;
+                const int elapsed=t-CarMotion::righting+1;
+                const double before=smooth(0.,duration,elapsed-1);
+                blend=(smooth(0.,duration,elapsed)-before)/(1.-before);
+                const double u=double(elapsed)/duration;
+                hop=.27*car.size*4.*u*(1.-u);
+            }
+            // Follow the short arc across the +/- pi seam on the roof.
+            double delta=std::remainder(target-motion.roll,2.*pi);
+            if (roof && t==1 && fabs(delta)>3.) delta=std::copysign(pi,motion.roll);
+            next.carMotion.roll=std::remainder(motion.roll+blend*delta,2.*pi);
+            next.carMotion.tipTicks=roof ? -t-1 : t+1;
             const Vec normal=base.axes.y;
             const double lift=base.halfExtents().y;
             base.axes=chassis(next);
             base.center=base.center+next.axes.y*((base.support(normal)-lift)/dot(next.axes.y,normal));
+            if (hop>0.) {
+                const Vec contact=base.center;
+                base.center=contact+next.axes.y*hop;
+                if (road.contact(base,true).length2()>.5) base.center=contact;
+            }
             next.foot=base.center;
+            // Continue sliding down a steep bank even on the doors.
+            if (ride.natural) {
+                const double cosine=dot(normal,up);
+                next.velocity=shift+(normal-up*cosine)*(15.5*cosine*tick*smooth(.8,.6,cosine));
+            }
         }
-        if (road.contact(base).length2()>.5) return false;
+        if (road.contact(base,true).length2()>.5) return false;
         car=base;
         driver=next;
         return true;
@@ -1329,17 +1387,22 @@ void rollCar(Body& driver, Block& car, const Planet& p, const Blocks& blocks) {
     emergencyStop(driver,car,p,blocks);
 }
 
-void flyCar(Body& driver, Block& car, const Motion& m, const Planet& p, const Blocks& blocks) {
+void flyCar(Body& driver, Block& car, const Planet& p, const Blocks& blocks) {
     const Vec up=unit(car.center), front=driver.axes.forward(0.);
     auto state=driver.carMotion;
     const double vertical=dot(driver.velocity,up);
     Vec travel=driver.velocity-up*vertical;
-    const double lift=vertical-15.5*tick;
-    state.airTicks=std::min(CarMotion::unsettled,state.airTicks+1);
-    // A modest pitch-down torque as the front wheels unload. Steering
-    // shifts weight in the air but cannot redirect the flight path.
-    state.pitch=std::clamp(state.pitch-.42*tick*std::clamp(dot(travel,front)/6.,-1.,1.),-.74,.74);
-    state.roll=std::clamp(state.roll+(m.strafe*1.25-.35*state.roll)*tick,-1.36,1.36);
+    // Water drag dissipates the splash, then the car settles slowly
+    // under its own weight. A deep lake can take longer than the normal
+    // airborne timeout. The seabed is still the physical landing surface.
+    const bool sinking=immersion(p,car)>.045*car.size;
+    if (sinking) travel=travel*exp(-1.8*tick);
+    const double lift=sinking ? mix(std::max(vertical,-3.),-.95,1.-exp(-6.*tick)) : vertical-15.5*tick;
+    state.airTicks=std::min(CarMotion::unsettled-int(sinking),state.airTicks+1);
+    // Once unloaded, tyres cannot steer, accelerate, brake or bank the
+    // chassis. Only passive nose drop and the takeoff attitude remain.
+    state.pitch=std::clamp(state.pitch-.42*tick*std::clamp(dot(travel,front)/6.,-1.,1.),-1.12,1.12);
+    state.roll*=exp(-.18*tick);
     Road road(p,car,blocks);
     auto advance=[&](Vec flat) {
         Body next=driver;
@@ -1358,30 +1421,53 @@ void flyCar(Body& driver, Block& car, const Motion& m, const Planet& p, const Bl
         // Follow the ballistic arc until both axles clear the lip.
         const double penetration=ride.steep ? ride.center : ride.lift;
         const Vec collision=road.contact(flying,true);
-        const bool touching=penetration>=0. || (dot(collision,up)>.65 && penetration>-.92*car.size);
-        if (touching && impact>=0.) {
+        // A corner of a pitched or banked car can hit a deck well before
+        // the axle centre does. Use the actual chassis projection so a
+        // valid hard landing goes through the suspension and roll logic
+        // instead of the emergency stop intended for wedged vehicles.
+        const double contactReach=(flying.support(landed.axes.y)-car.halfExtents().y)/
+                                  dot(up,landed.axes.y);
+        const bool touching=penetration>=0. || (!ride.steep && dot(collision,up)>.65 &&
+                                                penetration>=-contactReach-.02*car.size);
+        // At a convex break the fitted wheel plane may tilt down faster
+        // than the height at the chassis. Once we cross the actual surface
+        // on descent, land rather than discarding the horizontal velocity.
+        if (touching && (impact>=0. || (ride.natural && lift<=0.))) {
             if (ride.steep || penetration>1.2*car.size || road.contact(landed).length2()>.5)
                 return false;
             CarMotion level=carMotionFor(next.axes,landed.axes);
             const double lean=state.roll-level.roll;
             const double slip=dot(flat,next.axes.x);
             const bool hard=impact>5.8 && fabs(lean)>.82;
-            const bool broadside=impact>10. && (fabs(level.roll)>.43 || fabs(slip)>7.);
+            const bool broadside=(impact>10. && fabs(level.roll)>.43) || (impact>7. && fabs(slip)>7.);
             next.foot=landed.center;
             next.velocity=flat;
             if (hard || broadside) {
-                const double direction=fabs(lean)>.2 ? lean : slip;
-                next.carMotion.tipTicks=direction>0 ? 1 : -1;
+                const bool roof=(impact>15.5 && fabs(lean)>.94) || (impact>10. && fabs(slip)>11.5);
+                next.carMotion.tipTicks=roof ? -1 : 1;
                 next.carMotion.airTicks=0;
-                next.velocity=flat*.44;
+                // For a level car tripped broadside, the outer tyres
+                // catch first and the body tips toward its sideways drift.
+                if (fabs(state.roll)<.08) next.carMotion.roll=std::copysign(.08,fabs(slip)>2. ? slip : level.roll);
+                next.velocity=flat*.62;
                 driver=next;
                 car=landed;
                 rollCar(driver,car,p,blocks);
             } else {
-                // Lose only a small fraction of horizontal speed on a hard
-                // impact. Kill normal speed so the suspension won't rebound.
+                // Carry the approach along the new surface. A firm landing
+                // unloads the springs briefly. Its return speed is below
+                // the threshold for a second bounce even on a hard hit.
+                // On a steep bank the downward momentum also has a
+                // tangential component. Transfer it into a downhill
+                // slide instead of bouncing vertically in place.
+                const double cosine=dot(up,landed.axes.y);
+                const double transfer=ride.natural ? std::max(0.,impact)*smooth(.9,.656,cosine) : 0.;
+                const Vec carried=(flat+(landed.axes.y-up*cosine)*transfer)*(1.-.065*smooth(6.,17.,impact));
+                const double grade=std::max(lift,-dot(carried,landed.axes.y)/cosine);
+                const double rebound=sinking ? 0. : 1.75*smooth(3.5,12.,impact);
                 next.carMotion=level;
-                next.velocity=flat*(1.-.16*smooth(6.,17.,impact));
+                if (rebound>.30) next.carMotion.airTicks=state.airTicks;
+                next.velocity=vehicleSpeed(carried,up,grade+rebound);
                 driver=next;
                 car=landed;
             }
@@ -1412,26 +1498,32 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     if (!automobile(car.finish/2)) return;
     if (driver.carMotion.airTicks==CarMotion::unsettled) return;
     if (driver.carMotion.tipTicks) return rollCar(driver,car,p,blocks);
-    if (driver.carMotion.airTicks) return flyCar(driver,car,m,p,blocks);
+    if (driver.carMotion.airTicks) return flyCar(driver,car,p,blocks);
     const Frame f=driver.axes;
     Vec forward=f.forward(0.);
     const double vertical=dot(driver.velocity,f.y);
     const Vec horizontal=driver.velocity-f.y*vertical;
+    const double depth=immersion(p,car);
+    const double water=smooth(.30*car.size,wadingLimit(car),depth);
+    const double slipRatio=wheelSlip(driver.carMotion.pitch,driver.carMotion.roll);
+    const double slide=slipRatio*slipRatio;
+    const double traction=1.-slide;
     double v=dot(horizontal,forward);
     bool braking=m.forward*v<0;
     if (!m.forward || braking || m.sprint) {
         double drag=m.sprint ? 12.3 : braking ? 15. : .94+.0038*v*v;
-        v=std::copysign(std::max(0.,fabs(v)-drag*tick),v);
+        v=std::copysign(std::max(0.,fabs(v)-drag*traction*tick),v);
     } else {
         double top=m.forward>0 ? 24. : 7.4;
         double thrust=m.forward>0 ? 7.4 : 4.7;
-        v+=m.forward*thrust*(1.-v*v/(top*top))*tick;
+        v+=m.forward*thrust*(1.-v*v/(top*top))*(1.-water)*traction*tick;
     }
     // Bicycle steering follows the direction of travel. Reduce lock as
     // speed rises, preserving a tight turning circle while parking.
     double axle=std::max(1.65,car.halfExtents().z*1.28);
     const double fast=smooth(5.,24.,fabs(v));
     double yaw=m.strafe*tick*v*.83/(axle+(.30+.07*fast)*fabs(v))*(m.sprint ? 1.34 : 1.);
+    yaw*=(1.-water)*traction;
     Vec heading=f.forward(yaw);
     Vec velocity=horizontal+forward*(v-dot(horizontal,forward));
     Vec slip=velocity-heading*dot(heading,velocity);
@@ -1439,13 +1531,32 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     // stopping so the car doesn't creep sideways after a handbrake turn.
     double grip=m.sprint ? 14.-11.2*std::clamp(fabs(v)/5.,0.,1.) : mix(14.,6.7,fast);
     const double speed=velocity.length();
-    velocity=velocity-slip*(1.-exp(-grip*tick));
+    velocity=velocity-slip*(1.-exp(-grip*traction*traction*tick));
     // Rolling tyres redirect much of the side slip into the new heading.
     if (!m.sprint && speed>2. && velocity.length2()>1.)
         velocity=unit(velocity)*std::min(24.,mix(velocity.length(),speed,.69));
+    if (depth>0.) velocity=velocity*exp(-(.45*depth/car.size+1.8*water)*tick);
+    // Below the slip angle keep some torque in reserve at crawling speed.
+    const double rollingSpeed=velocity.length();
+    const double uphill=-dot(velocity,car.axes.y)/std::max(.1,dot(f.y,car.axes.y));
+    if (uphill>.70*rollingSpeed && traction>0.) {
+        const double sand=sample(p,f.y).dune;
+        const double drag=10.5*smooth(.70+.09*sand,1.04,uphill/rollingSpeed)*smooth(.15,1.5,rollingSpeed);
+        velocity=velocity*std::max(0.,1.-drag*traction*tick/rollingSpeed);
+    }
+    // Project gravity onto the bank and integrate the horizontal part.
+    // A cross-slope accelerates sideways even at rest or under throttle.
+    // The wheel plane supplies vertical travel in attempt() below.
+    if (slide>0.) {
+        const double up=dot(car.axes.y,f.y);
+        velocity=velocity+(car.axes.y-f.y*up)*(15.5*up*slide*tick);
+        if (velocity.length2()>24.*24.) velocity=unit(velocity)*24.;
+    }
     if (velocity.length2()<.0004) {
         driver.velocity={};
-        return;
+        // An abandoned car over deep water still has to find the bed.
+        if (!p.ocean || car.center.length()>p.radius+car.halfExtents().y+.02) return;
+        velocity={};
     }
     Road road(p,car,blocks);
     Vec normal;
@@ -1454,28 +1565,31 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
         next.center=driver.foot+travel*tick;
         Road::Ride ride;
         if (!road.settle(next,facing,&ride)) return false;
-        const double rate=-dot(travel,next.axes.y)/dot(f.y,next.axes.y);
+        double rate=-dot(travel,next.axes.y)/dot(f.y,next.axes.y);
         const double speedNow=travel.length();
         const double bump=smooth(.11,.84,ride.rock/car.size)*smooth(4.,13.,speedNow);
-        const bool kick=bump>.035 && ride.lift>0. && !ride.steep;
+        const bool kick=bump>.035 && ride.lift>0. && !ride.steep && !water;
         // At a convex crest the ground falls away faster than gravity can
         // pull the wheels down. Carry the approach velocity over the lip.
         const double lip=ride.steep ? ride.center : ride.lift;
         const bool launch=speedNow>7. && vertical>1.35 && vertical-rate>.53 &&
                           vertical*tick>lip+.005;
-        if ((kick || launch) && lip<.82*car.size) {
+        const bool drop=ride.natural && lip<vertical*tick-.18*car.size;
+        const bool plunge=p.ocean && !ride.supported && ride.center<-.59*car.size &&
+                          car.center.length()<p.radius+car.halfExtents().y+.6*car.size;
+        if (plunge || drop || ((kick || launch) && lip<.82*car.size)) {
             Body airborne{orient(unit(next.center),cross(facing,f.y)),next.center};
             airborne.carMotion=carMotionFor(airborne.axes,car.axes);
             airborne.carMotion.airTicks=1;
             const double impulse=kick ? std::min(9.,(.10+.33*bump)*speedNow) : 0.;
-            double rise=std::max(vertical,impulse);
+            double rise=plunge ? std::min(vertical,0.) : kick ? std::max(vertical,impulse) : vertical;
             if (kick) {
                 auto& state=airborne.carMotion;
                 state.pitch=std::clamp(state.pitch+std::copysign(.029*impulse,v),-.74,.74);
                 state.roll=std::clamp(state.roll+.82*ride.imbalance/car.size,-1.25,1.25);
                 travel=travel*(1.-.076*bump);
             }
-            next.center=driver.foot+travel*tick+f.y*std::max(rise*tick,lip);
+            next.center=driver.foot+travel*tick+f.y*(plunge ? rise*tick : std::max(rise*tick,lip));
             next.axes=chassis(airborne);
             if (road.contact(next,true).length2()<.5) {
                 airborne.foot=next.center;
@@ -1485,13 +1599,45 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
                 return true;
             }
         }
-        if (!ride.supported) return false;
+        if (!ride.supported) {
+            if (ride.natural) normal=unit(next.axes.y-f.y*dot(f.y,next.axes.y));
+            return false;
+        }
         normal=road.contact(next);
         if (normal.length2()>.5) return false;
+        // Carry momentum along the bank as it curves up. Retaining all
+        // horizontal speed here would manufacture a vertical boost at a
+        // cliff's base and let a fast car run up a wall.
+        if (ride.natural && rate>0. && speedNow>1.) {
+            const double cosine=dot(f.y,next.axes.y);
+            const double inward=std::max(0.,rate-vertical)*cosine*smooth(.9,.65,cosine);
+            travel=travel+(next.axes.y-f.y*cosine)*inward;
+            rate-=inward*(1./cosine-cosine);
+            // Above the traction limit only stored momentum can buy
+            // height, even when the tyres straddle a near-vertical edge.
+            if (cosine<.656 && ride.lift>0.) {
+                const double remaining=driver.velocity.length2()-2.*15.5*ride.lift;
+                const double ratio=std::clamp(remaining/(travel.length2()+rate*rate),0.,1.);
+                const double factor=mix(1.,sqrt(ratio),smooth(.656,.55,cosine));
+                travel=travel*factor;
+                rate*=factor;
+            }
+        }
+        // A dropping front axle cannot pull the chassis down faster
+        // than free fall. Carry that bounded descent over the next lip.
+        if (ride.natural) rate=std::max(rate,std::min(0.,vertical)-15.5*tick);
         car=next;
         Vec up=unit(car.center);
         driver={orient(up,cross(facing,up)),car.center,vehicleSpeed(travel-up*dot(travel,up),up,rate)};
         driver.carMotion=carMotionFor(driver.axes,car.axes);
+        // A fast traverse beyond the side stability limit can put
+        // the weight outside the downhill tyres. Use the cross-slope
+        // angle alone so even a steep nose-first descent stays drivable.
+        const double bank=fabs(driver.carMotion.roll);
+        if (ride.natural && !water && bank>.97 && speedNow>14.) {
+            driver.carMotion.tipTicks=driver.velocity.length()>18.5 ? -1 : 1;
+            driver.velocity=driver.velocity*.72;
+        }
         return true;
     };
     if (attempt(velocity,heading)) return;
@@ -1534,11 +1680,11 @@ void land(Body& rider, const Block& boat, const Planet& p, const Blocks& blocks,
     rider.axes=orient(unit(rider.foot),rider.axes.x);
 }
 
-// The same support is resolved from the replicated feet and bench on
+// The same support is resolved from the replicated feet and furniture on
 // every client. Only the pose moves, never the player's collision body.
 BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested) {
     BenchSeat result{};
-    double nearest=.94*.94;
+    double nearest=0.;
     for (auto& b:blocks) {
         if (requested && b.id!=requested) continue;
         if (requested && canoe(b.finish/2) && (b.center-foot).length2()<4.)
@@ -1549,19 +1695,33 @@ BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested) {
             Vec seat=openCar(b.finish/2) ? Vec{.40,-.14,-.05} : Vec{};
             return {b.id, b.axes.world(seat)*b.size, b.axes.z, b.axes.y};
         }
-        if (!bench(b.finish/2) || (b.center-foot).length2()>2.6) continue;
+        int slot=b.finish/2;
+        auto seat=cushion(slot);
+        if (!bench(slot) && !seat) continue;
         if (dot(b.axes.y,unit(foot))<.96) continue;
         Vec local=b.axes.local(foot-b.center), extent=b.halfExtents();
-        if (extent.x<.28 || fabs(local.x)>extent.x+.12) continue;
-        double height=extent.y-local.y;
-        if (height<-.05 || height>.66) continue;
-        double side=local.z<-.01?-1.:1.;
-        Vec contact{std::clamp(local.x,.23-extent.x,extent.x-.23),extent.y,side*.049};
-        auto offset=b.axes.world(contact-local);
-        double distance=offset.length2();
-        if (distance<nearest) {
+        Vec contact;
+        double side=1.;
+        if (seat) {
+            if (extent.x<.135 || extent.z<.115) continue;
+            double span=std::max(0.,std::min(seat->span*b.size,extent.x-.21));
+            contact={std::clamp(local.x,-span,span),seat->height*b.size-extent.y,
+                     std::max(seat->forward*b.size,extent.z-.31)};
+        } else {
+            if (extent.x<.28 || (!requested && fabs(local.x)>extent.x+.12)) continue;
+            side=local.z<-.01?-1.:1.;
+            contact={std::clamp(local.x,.23-extent.x,extent.x-.23),extent.y,side*.049};
+        }
+        Vec delta=contact-local;
+        // A dedicated click has a longer, horizontal reach. Keep /sit
+        // local so a distant chair won't steal an intended ground pose.
+        if (delta.y<-.05 || delta.y>(requested || seat ? 1.07 : .66)) continue;
+        double distance=delta.length2();
+        double across=delta.x*delta.x+delta.z*delta.z;
+        if (requested ? across>seatReach*seatReach : seat ? across>1. : distance>=.94*.94) continue;
+        if (!result.id || distance<nearest) {
             nearest=distance;
-            result={b.id,offset,b.axes.z*side,b.axes.y};
+            result={b.id,b.axes.world(delta),b.axes.z*side,b.axes.y};
         }
     }
     return result;
@@ -1767,13 +1927,12 @@ double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec di
     }
     return reach;
 }
-Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
-        double reach, int material, bool join) {
-    Hit h;
-    Vec o = b.eye(), dir = b.axes.forward(yaw, pitch);
-    double end = reach;
+static const Block* traceSurface(const Planet& p, const Blocks& blocks, Vec o, Vec dir, double& end,
+                                 Vec& normalOut, const Block* preview, bool objectsOnly) {
     const Block* found = nullptr;
-    for (auto& obj : blocks) {
+    const double reach = end;
+    for (const auto& piece : blocks) {
+        const auto& obj = preview && piece.id==preview->id ? *preview : piece;
         if ((obj.center - o).length2() > 2.*(reach*reach+solidRadius2(obj)))
             continue;
         Vec normal;
@@ -1781,11 +1940,11 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         if (t < end) {
             end = t;
             found = &obj;
-            h.normal = normal;
+            normalOut = normal;
         }
     }
+    if (objectsOnly && !found) return nullptr;
     auto above = [&](Vec v) { return v.length() - walkRadius(p, unit(v)); };
-    bool terrain = false;
     for (double t = 0; t < end;) {
         double a = t;
         t = std::min(t + .105, end);
@@ -1797,11 +1956,29 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
                 else
                     t = mid;
             }
-            terrain = true;
             end = t;
-            break;
+            return nullptr;
         }
     }
+    return found;
+}
+Hit pickSurface(const Planet& p, const Blocks& blocks, Vec o, Vec dir, double reach,
+                const Block* preview, bool objectsOnly) {
+    Hit hit;
+    double end=reach;
+    auto found=traceSurface(p,blocks,o,dir,end,hit.normal,preview,objectsOnly);
+    if (found) hit.target=found->id;
+    hit.valid=found || (!objectsOnly && end<reach);
+    hit.point=o+dir*end;
+    return hit;
+}
+Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
+        double reach, int material, bool join) {
+    Hit h;
+    Vec o = b.eye(), dir = b.axes.forward(yaw, pitch);
+    double end = reach;
+    auto found=traceSurface(p,blocks,o,dir,end,h.normal,nullptr,false);
+    bool terrain=!found && end<reach;
     // A canoe placement ray stops on the sea surface, not the seabed.
     if (canoe(material) && p.ocean && o.length()>p.radius) {
         double a=dot(o,dir), discriminant=a*a-(o.length2()-p.radius*p.radius);

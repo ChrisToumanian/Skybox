@@ -4,7 +4,7 @@ from math import cos, sin, pi, sqrt, tau
 from venice_mesh import Mesh
 from manhattan_street import (
     _face, _disc, _rolling, _section, _skin,
-    TYRE, HEAD, TAIL, GLASS, CHROME, WHITE, ONYX, NAVY, SADDLE, AMBER, YELLOW,
+    TYRE, HEAD, TAIL, GLASS, CHROME, WHITE, ONYX, NAVY, HIDE, SADDLE, AMBER, YELLOW,
 )
 
 
@@ -134,34 +134,45 @@ def _body(m):
 def _wheels(m):
     # Dish the split spokes toward the centre of the hub. Wheel tags cover
     # only the moving surfaces, including the polished inner lip.
-    count = 24
+    count = 36
     for z in (-AXLE,AXLE):
         for side in (-1,1):
             start=len(m.faces)
             def pt(angle,r,x):
                 return side*x,RADIUS+r*cos(angle),z+r*sin(angle)
-            profile=((.37,.721),(RADIUS,.756),(RADIUS,.944),(.386,.983),
-                     (.29,.99),(.264,.974))
+            profile=((.37,.721),(RADIUS,.756),(RADIUS,.943),(.404,.965),
+                     (.386,.983),(.355,.993),(.303,.991),(.29,.988),
+                     (.284,.995),(.274,.994),(.264,.974))
             for j, (a,b) in enumerate(zip(profile,profile[1:])):
                 for i in range(count):
                     lo,hi=tau*i/count,tau*(i+1)/count
                     angle=(lo+hi)*.5
                     sign=(side*(a[0]-b[0]),cos(angle)*(b[1]-a[1]),sin(angle)*(b[1]-a[1]))
-                    _face(m,CHROME if j>=4 else TYRE,sign,
+                    _face(m,CHROME if j>=7 else TYRE,sign,
                           pt(lo,*a),pt(hi,*a),pt(hi,*b),pt(lo,*b))
-            for x,r,finish,n in ((.721,.37,TYRE,12),(.957,.278,ONYX,24),
-                                 (.965,.208,NAVY,16),(.988,.079,CHROME,12),(.992,.059,ONYX,10)):
+            for x,r,finish,n in ((.721,.37,TYRE,16),(.939,.278,TYRE,32),
+                                 (.948,.208,NAVY,24),(.952,.148,TYRE,20),
+                                 (.988,.084,CHROME,20),(.992,.069,TYRE,16),
+                                 (.996,.034,CHROME,12),(.998,.026,ONYX,12)):
                 _disc(m,lambda u,v:(side*x,RADIUS+u,z+v),r,finish,
                       (side if x>.8 else -side,0,0),n)
+            # The rotor turns behind the machined face, with a recess
+            # around each lug and a fine dark reveal on the inner blade.
+            for j in range(5):
+                a=j*tau/5
+                _disc(m,lambda u,v:(side*.996,RADIUS+.052*cos(a)+u,z+.052*sin(a)+v),
+                      .009,CHROME,(side,0,0),6)
             for j in range(7):
                 a=j*tau/7
                 for s in (-1,1):
                     def blade(r,x,w):
                         return pt(a+s*w,r,x)
-                    _face(m,CHROME,(side,0,0),blade(.069,.984,.007),blade(.069,.984,.276),
-                          blade(.27,.975,.268),blade(.27,.975,.134))
-                    _face(m,WHITE,(side,0,0),blade(.069,.984,.007),blade(.069,.977,-.01),
-                          blade(.27,.97,.108),blade(.27,.975,.134))
+                    _face(m,CHROME,(side,0,0),blade(.074,.984,.003),blade(.074,.984,.35),
+                          blade(.27,.98,.332),blade(.27,.981,.233))
+                    _face(m,NAVY,(side,0,0),blade(.074,.984,.003),blade(.074,.961,-.01),
+                          blade(.27,.961,.197),blade(.27,.981,.233))
+                    _face(m,CHROME,(side,0,0),blade(.074,.984,.35),blade(.074,.967,.415),
+                          blade(.27,.971,.353),blade(.27,.98,.332))
             _rolling(m,start,RADIUS,z)
 
 
@@ -222,6 +233,13 @@ def _grille(m):
                   _end_point(1,x+b,1.057,e),_end_point(1,x+a,1.057,d))
     for h in (.851,.943):
         _end_band(m,1,(-.365,0,.365),h,h+.009,.027,NAVY)
+    # A small raised enamel badge over the grille, with a machined rim
+    # and a pair of wing facets. Keep it inside the plate's projection.
+    for r,d,mat in ((.079,.044,CHROME),(.069,.048,NAVY),(.053,.05,TYRE)):
+        _disc(m,lambda u,v:_end_point(1,u,.921+v,d),r,mat,(0,0,1),20)
+    for s in (-1,1):
+        _face(m,CHROME,(0,0,1),*(_end_point(1,s*u,y,.052) for u,y in
+              ((0.,.904),(.049,.947),(.013,.933),(0.,.928))))
     # Two distinct optical barrels in a smoked housing, flanked by an
     # amber side repeater and a hooked white daytime running light.
     for s in (-1,1):
@@ -241,12 +259,21 @@ def _grille(m):
         strip((.888,.919,.964,.991,1.),.942,.974,.021,AMBER)
         strip((.857,.919,.964),.893,.904,.018,CHROME)
         strip((.554,.737,.837),.434,.714,.017,TYRE)
-        strip((.582,.737,.808),.455,.692,.021,ONYX)
+        strip((.582,.737,.808),.455,.692,.021,NAVY)
         for h in (.486,.55,.614):
-            strip((.585,.737,.80),h,h+.021,.031,NAVY)
+            lip=(.585,.737,.80)
+            strip(lip,h,h+.028,.031,TYRE)
+            for a,b in zip(lip,lip[1:]):
+                _face(m,CHROME,(s*.3,1,1),_end_point(1,s*a,h+.028,.031),
+                      _end_point(1,s*b,h+.028,.031),_end_point(1,s*b,h+.036,.022),
+                      _end_point(1,s*a,h+.036,.022))
+        strip((.612,.737,.773),.659,.673,.028,WHITE)
         strip((.552,.737,.841),.701,.717,.03,CHROME)
     _end_band(m,1,(-.509,0,.509),.409,.65,.015,TYRE)
     _end_band(m,1,(-.493,0,.493),.425,.639,.02,ONYX)
+    for s in (-1,1):
+        for h in (.454,.495,.536,.577):
+            _end_band(m,1,(s*.276,s*.48),h,h+.016,.026,TYRE)
     _plate(m,1,.537)
     _end_band(m,1,(-.824,-.737,-.41,0,.41,.737,.824),.331,.364,.027,CHROME)
 
@@ -257,6 +284,8 @@ def _hatch(m):
     strip((-.737,0,.737),.89,1.086,.012,ONYX)
     strip((-.595,0,.595),1.027,1.054,.024,TAIL)
     strip((-.45,0,.45),.897,.915,.029,CHROME)
+    for radius,d,mat in ((.049,.029,CHROME),(.039,.033,NAVY)):
+        _disc(m,lambda u,v:_end_point(-1,u,.957+v,d),radius,mat,(0,0,-1),16)
     strip((-.28,0,.28),.805,.829,.025,CHROME)
     _plate(m,-1,.671)
     for s in (-1,1):
@@ -296,8 +325,10 @@ def _upper(m):
         def posts(t):
             return (-END+.22*t,-2.017+.223*t,-1.345-.093*t,REAR_LATCH-.093*t,
                     REAR_HINGE,LATCH,LATCH+.066,HINGE-.47*t,.992-.501*t,1.092-.569*t)
-        for a,b in ((0,.032),(.032,.944),(.944,1)):
-            trims=(TYRE,GLASS,TYRE,GLASS,TYRE,TYRE,GLASS,TYRE,TYRE)
+        # Clear side lights, split at mid-height to retain the convex
+        # bow in the glass and the matching reflection on all three panes.
+        for a,b in ((0,.032),(.032,.49),(.49,.944),(.944,1)):
+            trims=(TYRE,0,TYRE,0,TYRE,TYRE,0,TYRE,TYRE)
             left,right=posts(a),posts(b)
             for i,mat in enumerate(trims):
                 start=len(m.faces)
@@ -328,13 +359,20 @@ def _upper(m):
                     patch=(bonnet(lo,u),bonnet(lo,v),bonnet(hi,v),bonnet(hi,u))
                     # The rear hatch closes to a point against the D-pillar.
                     _face(m,ONYX,(0,1,0),*patch[:3 if patch[2]==patch[3] else 4])
-                for u,v,part in ((0,.054,TYRE),(.054,.929,GLASS),(.929,1.,TYRE)):
+                for u,v,part in ((0,.054,TYRE),(.054,.49,0),(.49,.929,0),(.929,1.,TYRE)):
                     _face(m,part,(0,0,end),_glass(end,lo,u),_glass(end,hi,u),
                           _glass(end,hi,v),_glass(end,lo,v))
                 for t in range(2):
                     _face(m,TYRE if not t else ONYX,(0,1,end),roof(lo,t),roof(hi,t),
                           roof(hi,t+1),roof(lo,t+1))
             if end>0:
+                def wiper(u,t):
+                    x,y,z=_glass(end,s*u,t)
+                    return x,y+.009,z+.012
+                for u,v in ((.053,.25),(.25,.47),(.47,.72)):
+                    a,b=.041+.055*u,.041+.055*v
+                    _face(m,TYRE,(0,1,1),wiper(u,a),wiper(v,b),
+                          wiper(v,b+.021),wiper(u,a+.021))
                 # Fine cut line behind the nose and at each hood return.
                 def seam(u,t):
                     x,y,z=bonnet(s*u,t)
@@ -393,11 +431,16 @@ def _sides(m):
             _face(m,part,(s,0,0),_side_point(s,lo,a,offset),_side_point(s,lo,b,offset),
                   _side_point(s,hi,b,offset),_side_point(s,hi,a,offset))
         # Flushed pull handles and a run of satin trim above the rockers.
+        panel(-.983,.969,.315,.361,.003,TYRE)
         panel(-.952,.936,.328,.346,.004,CHROME)
         for z in (-.947,-.036):
             start=len(m.faces)
             panel(z-.09,z+.117,.973,1.021,.006,TYRE)
-            panel(z-.074,z+.108,.985,1.012,.012,CHROME)
+            m.box((s*1.008,.997,z+.014),(.024,.032,.191),CHROME,bevel=.01)
+            panel(z+.072,z+.079,.991,1.004,.031,TYRE)
+            left,right=(-.978,REAR_HINGE-.016) if z<REAR_HINGE else (LATCH+.011,HINGE-.021)
+            panel(left,right,.494,.518,.006,TYRE)
+            panel(left,right,.512,.52,.008,CHROME)
             _hinged(m,start,s,rear=z<REAR_HINGE)
         for a,b in zip(DOOR_LEVELS,DOOR_LEVELS[1:]):
             for z in (REAR_HINGE,LATCH,HINGE):
@@ -407,6 +450,8 @@ def _sides(m):
                   _side_point(s,b,hi+.005,.003),_side_point(s,b,hi-.005,.003))
         panel(.896,.982,.628,.894,.013,TYRE)
         panel(.927,.948,.648,.871,.018,CHROME)
+        for i in range(5):
+            panel(.95,.977,.677+i*.038,.687+i*.038,.017,NAVY)
         panel(.975,1.164,.934,.962,.008,CHROME)
         panel(2.021,END,.942,.974,.008,AMBER)
         panel(-END,-1.907,1.026,1.068,.008,TAIL)
@@ -446,6 +491,14 @@ def _inside(m):
     m.box((0,1.017,.794),(1.69,.224,.292),TYRE)
     m.box((0,1.05,.644),(1.409,.028,.023),CHROME)
     m.box((0,.607,.184),(.227,.365,.986),ONYX)
+    m.box((.421,1.13,.82),(.482,.124,.208),TYRE,bevel=.049)
+    m.box((0,1.046,.626),(.351,.192,.04),TYRE,bevel=.019)
+    _face(m,GLASS,(0,0,-1),(-.154,.971,.605),(.154,.971,.605),
+          (.154,1.12,.605),(-.154,1.12,.605))
+    m.box((0,.819,.101),(.234,.134,.439),SADDLE,bevel=.039)
+    m.box((0,1.636,.652),(.264,.086,.049),TYRE,bevel=.017)
+    m.box((0,1.706,.66),(.032,.115,.024),TYRE)
+    m.box((0,1.02,-1.735),(1.561,.036,.832),TYRE)
     for s in (-1,1):
         _door_card(m,s,False)
         _door_card(m,s,True)
@@ -456,7 +509,11 @@ def _inside(m):
             m.box((x,.529,z+.061),(.56,.213,.536),TYRE)
             m.box((x,.681,z+.049),(.571,.126,.551),SADDLE,bevel=.037)
             m.box((x,.932,z-.248),(.549,.524,.134),SADDLE,tilt=-.132,bevel=.049)
-            m.box((x,1.279,z-.309),(.269,.179,.152),TYRE,bevel=.041)
+            m.box((x,.931,z-.179),(.346,.392,.065),HIDE,tilt=-.132,bevel=.027)
+            for side in (-1,1):
+                m.box((x+side*.211,.936,z-.171),(.112,.478,.15),SADDLE,tilt=-.132,bevel=.052)
+                m.box((x+.072*side,1.218,z-.281),(.018,.087,.018),CHROME)
+            m.box((x,1.294,z-.294),(.286,.177,.166),SADDLE,tilt=.116,bevel=.053)
     for i in range(14):
         def at(j,r):
             t=j*tau/14

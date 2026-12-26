@@ -2,6 +2,31 @@
 #include "world.hpp"
 
 namespace skybox {
+// Older decor packs identify their models by name rather than slot number.
+// Contact in the baked mesh's local frame: cushion height above the base,
+// forward position (+Z, clear of the backrest), and usable half-span in X.
+// Fixed chairs stay centred. A long seat follows the position of the sitter.
+struct Cushion {
+    const char* name;
+    double height, forward, span;
+};
+inline const Cushion* cushion(int slot) {
+    if (slot<=litTable || slot>=materialCount || assets[slot].kind!=21) return nullptr;
+    static constexpr Cushion shapes[] = {
+        {"Adirondack Chair", .486, .143, 0.},
+        {"Bentwood Chair",   .489, .045, 0.},
+        {"Cane Bar Stool",   .853, .049, 0.},
+        {"Lagoon Chaise",    .449, .794, 0.},
+        {"Linen Sofa",       .546, .286, .99},
+        {"Oasis Divan",      .499, .249, .69}
+    };
+    for (const auto& shape:shapes)
+        if (assets[slot].name==shape.name) return &shape;
+    return nullptr;
+}
+inline bool seating(int slot) { return bench(slot) || cushion(slot); }
+inline constexpr double seatReach=2.65;
+
 inline int vehicleSeats(int slot) {
     if (canoe(slot)) return 3;
     if (automobile(slot)) return openCar(slot) ? 2 : 4;

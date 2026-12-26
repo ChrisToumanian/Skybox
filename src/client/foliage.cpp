@@ -48,8 +48,8 @@ struct Painter {
         if(length<1.) return;
         axis=axis*(1./length);
         P across{-axis.y,axis.x};
-        double bend=.18*sin(a.x*.28+b.y*.12);
-        int margin=int(ceil(width*1.23))+1;
+        double bend=.32*sin(a.x*.28+b.y*.12);
+        int margin=int(ceil(width*1.39))+1;
         int left=std::max(3,int(std::min(a.x,b.x))-margin);
         int right=std::min(252,int(std::max(a.x,b.x))+margin);
         int bottom=std::max(3,int(std::min(a.y,b.y))-margin);
@@ -60,13 +60,16 @@ struct Painter {
             if(t<=0. || t>=1.) continue;
             double profile=4.*t*(1.-t);
             double u=(p.x*across.x+p.y*across.y)-width*bend*profile;
-            double edge=width*profile*(1.16-.36*t)-fabs(u);
+            // Serrations on the long pinnae and a finer broken edge on
+            // broad leaves. The rib stays continuous down to the stem.
+            double teeth = tile==Fern-10 ? .114 : .043;
+            double edge=width*profile*(1.13-.31*t+teeth*sin(53.*t+.37*u))-fabs(u);
             double alpha=std::clamp(edge+.52,0.,1.);
             if(alpha<=0.) continue;
             double rib=1.-smooth(.05,.85,fabs(u));
-            double vane=width>5. ? .05*cos(29.*t-1.14*fabs(u)):0.;
-            double light=tint*(.68+.51*t+.098*std::clamp(u,-1.,1.)+vane)
-                         +.17*rib+.116*(1.-smooth(.16,1.55,edge));
+            double vane=width>5. ? .064*cos(34.*t-.94*fabs(u)):0.;
+            double light=tint*(.64+.57*t+.139*std::clamp(u,-1.,1.)+vane)
+                         +.22*rib+.138*(1.-smooth(.16,1.55,edge));
             int k=2*((y+512*(tile/4))*textureSize+x+256*(tile%4));
             map[k]=uint8_t(mix(map[k],255.,alpha));
             map[k+1]=uint8_t(mix(map[k+1],255.*std::clamp(light,0.,1.),alpha));
@@ -160,31 +163,44 @@ struct Painter {
         }
     }
     void twigs(bool fern) {
-        P root = {128, 3}, tip = {128, 482};
-        stroke(root, tip, 3.6, 1, .52);
+        // Draw the paired leaves from points on the same bowed rachis.
+        // Leave a short length of bare stem at the base, then build up to
+        // the widest part before tapering to a single terminal leaflet.
+        auto rib = [fern](double t) {
+            double x = (fern ? 13. : -21.) * t * (1.-t) + 7.*t*t*sin(5.6*t);
+            return P{128.+x, 3.+466.*t};
+        };
+        for (int i=0;i<16;i++) {
+            double t=i/16.;
+            P a=rib(t), b=rib(t+1./16.);
+            stroke(a,b,4.1-3.*t,3.95-3.*t,.41+.22*t);
+            stroke(a+P{1.,0.},b+P{1.,0.},1.2-.76*t,1.13-.76*t,.78);
+        }
         for (int sign : {-1, 1}) {
-            int count = fern ? 27 : 9;
+            int count = fern ? 24 : 9;
             for (int j = 0; j < count; j++) {
-                double t = .08 + .88 * (j + .6 * rand()) / count;
-                P a = root + (tip - root) * t;
-                double l = (.83 + .17 * rand()) * (1. - t * t);
+                double t = (fern ? .16 : .065) + (fern ? .83 : .857) * (j + .48 * rand() + .22 * sign) / count;
+                P a = rib(t);
+                double l = (.77 + .23 * rand()) * (1. - t * t);
                 if (fern) {
-                    P b = a + P{sign * 114., 37. + 60. * t} * l;
-                    leaf(a, b, 8.7 * l + 1., .47 + .29 * rand() + .13 * t);
+                    l *= .46+.54*smooth(.145,.36,t);
+                    P b = a + P{sign * 129., 15.+123.*t+21.*rand()} * l;
+                    leaf(a, b, 10.3 * l + 1.8, .43 + .26 * rand() + .19 * t);
                 } else {
                     // Fill the end of each twig with a fan of overlapping leaf pairs.
                     double spread = .89 + .105 * rand();
-                    P b = a + P{sign * 95. * spread, 107.} * sqrt(l);
+                    P b = a + P{sign * 85. * spread, 90.} * sqrt(l);
                     stroke(a, b, 2.7, .72, .38);
                     for (int i = 0; i < 9; i++) {
                         P c = a + (b - a) * ((i + rand() * .71) * .114);
                         double angle = (i % 2 ? .32 : 1.51) + rand() * .79;
-                        P end = c + P{sign * cos(angle), sin(angle)} * (23. + rand() * 26.);
-                        leaf(c, end, 6.4 + rand() * 5., .29 + .52 * rand() + .14 * t);
+                        P end = c + P{sign * cos(angle), sin(angle)} * (27. + rand() * 25.);
+                        leaf(c, end, 6.7 + rand() * 6., .29 + .42 * rand() + .14 * t + .013 * i);
                     }
                 }
             }
         }
+        leaf(rib(.96),{126.,503.},fern ? 5.7 : 11.3,.75);
     }
 };
 } // namespace

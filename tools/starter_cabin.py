@@ -4,6 +4,7 @@ from random import Random
 
 from venice_mesh import Mesh
 from venice_cafe import add, blossom, lathe, leaf, sweep
+from starter_villa import pad, pin
 
 
 def _stud(m,x,y,z,r=.016,part=11):
@@ -81,6 +82,11 @@ def pendant():
     m.profile(0,0,[(.463,.073),(.486,.077),(.499,.051),(.527,.053),(.548,.033),
                    (.558,.021),(.794,.016),(.839,.081),(.868,.081),(.868,0)],7,16,True)
     lathe(m,[(.501,.054),(.511,.058),(.521,.055)],11)
+    lathe(m,[(.201,.146),(.206,.15),(.218,.15),(.222,.146)],11,18)
+    lathe(m,[(.788,.018),(.806,.041),(.813,.041)],11)
+    for i in range(6):
+        a=tau*i/6
+        pin(m,(.148*cos(a),.212,.148*sin(a)),(cos(a),0,sin(a)),.009)
     return m
 
 
@@ -139,12 +145,25 @@ def chair():
         m.box((s*.325,.316,.275),(.063,.632,.101),10,bevel=.008)
         m.beam((s*.303,.145,-.246),(s*.303,.704,-.393),.056,.048,9,.006)
         m.box((s*.35,.626,.012),(.134,.051,.84),10,tilt=.038,bevel=.015)
+        # Raised through-tenons and leather cuffs wrap the end grain of
+        # each arm. A tapered brace carries the load to the front upright.
+        m.box((s*.325,.43,.279),(.077,.099,.111),9,bevel=.008)
+        m.beam((s*.316,.427,.297),(s*.318,.306,.129),.041,.05,6,.006)
+        m.box((s*.35,.613,.37),(.123,.058,.049),9,tilt=.038,bevel=.008)
+        pin(m,(s*.35,.642,.371),(0,1,0),.012)
+        pin(m,(s*.364,.427,.279),(s,0,0),.015)
+        m.box((s*.325,.047,.275),(.071,.036,.105),9,bevel=.004)
         m.beam((s*.327,.483,.281),(s*.327,.603,.414),.048,.033,6,.003)
         for h in (.358,.552):
             _stud(m,.322*s,h,.326,.011)
     # Carry the rear seat edge and the fan of back slats on the same
     # stretcher, mortised into both sloping runners.
     m.box((0,.243,-.164),(.624,.163,.102),6,bevel=.007)
+    m.box((0,.351,.326),(.608,.103,.056),6,bevel=.009)
+    m.box((0,.129,.26),(.614,.055,.043),10,bevel=.006)
+    for s in (-1,1):
+        m.beam((s*.304,.167,.268),(s*.169,.312,.314),.044,.049,9,.005)
+        _stud(m,s*.254,.352,.354,.014)
     for i in range(7):
         m.box((0,.338+i*.014,-.161+i*.087),(.584,.038,.08),10 if i%3 else 6,
               tilt=-.152,bevel=.007)
@@ -156,8 +175,10 @@ def chair():
         _stud(m,i*.078,.701,-.323+.004*i*i,.008)
     m.box((0,.685,-.374),(.724,.084,.052),9,tilt=-.334,bevel=.007)
     # Soft seat pad and piping contrast with the warm stained timber.
-    m.box((0,.439,.063),(.535,.087,.437),8,tilt=-.154,bevel=.034)
-    m.box((0,.451,.061),(.541,.011,.441),40,tilt=-.154,bevel=.005)
+    pad(m,(0,.439,.063),(.535,.087,.437),20,tilt=-.154,welt=40)
+    for s in (-1,1):
+        x=s*.215
+        sweep(m,[(x,.394,-.111),(x,.427,-.156),(x,.45,-.22)],.009,20)
     return m
 
 
@@ -178,11 +199,18 @@ def drum():
     lathe(m,[(0,0),(0,.213),(.21,.235),(.442,.209)],9,18)
     for y,r in ((.042,.227),(.216,.254),(.396,.232)):
         lathe(m,[(y-.021,r-.006),(y-.016,r+.004),(y+.018,r+.004),(y+.022,r-.004)],7,24)
-        _stud(m,0,y,r+.002,.012)
+        for i in range(6):
+            t=(i+.5)*tau/6
+            pin(m,(r*cos(t),y,r*sin(t)),(cos(t),0,sin(t)),.009)
     lathe(m,[(.439,0),(.439,.301),(.452,.315),(.473,.315),(.48,.303),(.48,0)],9,28)
     for i in range(-4,5):
-        m.box((0,.49,i*.069),(2*sqrt(.317**2-(abs(i)*.069+.019)**2),.038,.066),
+        m.box((0,.49,i*.069),(2*sqrt(.317**2-(abs(i)*.069+.019)**2),.038 if i%2==0 else .033,.066),
               10 if i%3 else 6,bevel=.006)
+    # Exposed end grain of dowels, inset into the wider breadboards.
+    for i in (-3,-1,1,3):
+        for s in (-1,1):
+            x=s*sqrt(.262**2-(i*.069)**2)
+            lathe(m,[(.505,.012),(.507,.012),(.509,.009),(.509,0)],9,8,x,i*.069)
     return m
 
 
@@ -190,20 +218,27 @@ def coffee():
     m=Mesh()
     # Tapered speckled-enamel pot with an arched bail and two open cups.
     x,z=-.052,-.075
-    m.profile(x,z,[(0,0),(0,.097),(.012,.102),(.038,.103),(.184,.086),
-                   (.205,.072),(.216,.072)],20,24,True)
+    # Unwrap each enameled body as a single strip. Resetting the glaze
+    # for each angular facet repeats the same row of pinpricks around it.
+    lathe(m,[(0,0),(0,.097),(.012,.102),(.038,.103),(.184,.086),
+             (.205,.072),(.216,.072)],31,24,x,z)
     lathe(m,[(.208,.073),(.215,.08),(.221,.08),(.222,.068),(.244,.046),
              (.25,0)],7,24,x,z)
     m.profile(x,z,[(.246,.016),(.261,.018),(.27,.026),(.282,.023),(.285,0)],10,12,True)
     sweep(m,[(x-.091*cos(i*pi/14),.174+.172*sin(i*pi/14),z) for i in range(15)],.006,7,8)
+    lathe(m,[(.034,.102),(.038,.103),(.043,.102)],11,24,x,z)
+    lathe(m,[(.181,.087),(.186,.09),(.19,.084)],24,24,x,z)
+    for s in (-1,1):
+        pin(m,(x+s*.09,.176,z),(s,0,0),.012)
     sweep(m,[(x-.068,.116,z),(x-.12,.156,z),(x-.15,.205,z),(x-.174,.211,z)],
-          [.041,.03,.023,.022],20,12)
+          [.041,.03,.023,.022],31,12)
     sweep(m,[(x-.165,.21,z),(x-.176,.212,z)],.023,7,12,True)
-    for x,z,c,d in ((-.105,.093,21,-1),(.111,.042,40,1)):
-        m.profile(x,z,[(0,0),(0,.046),(.007,.05),(.104,.051),(.105,.046),(.079,.046)],
-                  c,16,True)
+    for x,z,c,d in ((-.105,.093,12,-1),(.111,.042,24,1)):
+        lathe(m,[(0,0),(0,.046),(.007,.05),(.104,.051),(.105,.046),(.079,.046)],
+              c,16,x,z)
         lathe(m,[(.098,.052),(.105,.053),(.108,.05),(.106,.046),(.102,.045)],7,16,x,z)
         lathe(m,[(.086,.047),(.086,0)],15,16,x,z)
+        lathe(m,[(.017,.05),(.021,.052),(.024,.05)],11,16,x,z)
         sweep(m,[(x+d*(.046+.038*sin(i*pi/10)),.054+.032*cos(i*pi/10),z)
                  for i in range(11)],.007,c,7)
     return m
@@ -214,6 +249,9 @@ def skis():
     for x in (-.446,.446):
         m.box((x,.413,-.08),(.078,.826,.074),9,bevel=.008)
         m.box((x,.054,0),(.106,.106,.462),6,bevel=.008)
+        m.beam((x,.089,.144),(x,.315,-.07),.045,.053,10,.006)
+        for y in (.095,.762):
+            _stud(m,x,y,.006,.018)
     for y in (.095,.762):
         m.box((0,y,-.024),(.995,.13,.056),10,bevel=.008)
         for i in range(-2,3):
@@ -282,6 +320,9 @@ def sled():
         sweep(m,[(a,y-.021,z) for a,y,z in rail[:8]],.011,45,6,True)
         for z in (-.484,.014,.368):
             m.beam((x,.045,z-.036),(x,.231,z),.034,.044,21,.004)
+            pin(m,(x,.209,z),(1 if x>0 else -1,0,0),.014)
+        m.beam((x,.055,-.498),(x,.204,-.274),.018,.031,9,.003)
+        m.beam((x,.055,.328),(x,.204,.114),.018,.031,9,.003)
     for i in range(-2,3):
         m.box((i*.095,.244,-.091),(.087,.034,1.098),10 if i%2 else 6,bevel=.008)
         for z in (-.47,.368):
@@ -379,9 +420,9 @@ descriptions = {
     'pendant': 'A copper shade shelters a warm six-sided lantern for porch beams and high eaves.',
     'windowbox': 'A cedar trough with iron straps, red alpine blossoms and cream flowers.',
     'runner': 'A fringed red wool rug with a repeating cream and green diamond weave.',
-    'chair': 'A wooden deck chair with broad armrests, a fan-shaped back and a piped green cushion.',
+    'chair': 'A wooden deck chair with broad armrests, a fan-shaped back and a piped teal cushion.',
     'drum': 'A low round table built from barrel staves and dark iron hoops.',
-    'coffee': 'A teal enamel coffee pot with an arched handle and two full cups.',
+    'coffee': 'An evergreen enamel coffee pot with an arched handle and two full cups.',
     'skis': 'A freestanding timber rack with two pairs of curved red and blue touring skis.',
     'logs': 'A low iron rack of cut firewood with brass caps and visible end grain.',
     'sled': 'A wooden toboggan with curved ash runners, red braces and a loop of tow rope.',

@@ -345,10 +345,112 @@ class Server {
     // on an isolated platform when the driver disconnects. Keep the backup
     // until the platform clears, even after removing the driver's Peer.
     std::unordered_map<uint32_t,Block> pendingParking;
+    // The controls belong to the driver. The velocity and the suspension
+    // state belong to the vehicle, even between drivers.
+    void advanceHull(Body& body, Block* mount, Block& backup, const Motion& m) {
+        const auto prior=*mount;
+        const Body driver=body;
+        drive(body,*mount,m,world.planet,world.blocks);
+        if ((body.carMotion.airTicks || body.carMotion.tipTicks) && !driver.carMotion.airTicks && !driver.carMotion.tipTicks &&
+            boardable(world.planet,prior,world.blocks))
+            backup=prior;
+        if (body.carMotion.airTicks==CarMotion::unsettled &&
+            recoverVehicle(*mount,backup,world.blocks)) {
+            body={orient(unit(mount->center),cross(mount->axes.z,unit(mount->center))),mount->center};
+            body.carMotion=carMotionFor(body.axes,mount->axes);
+        }
+        // A pedestrian can stop a car without being damaged or
+        // shoved through a wall. Allow an existing overlap to clear.
+        if (world.planet.avatars && automobile(mount->finish/2)) {
+            for (auto& other : players) {
+                if (!other.ready || other.sync || other.flying || other.vehicleId ||
+                    !mount->overlaps(other.body.foot)) continue;
+                if (driver.carMotion.airTicks || driver.carMotion.tipTicks) {
+                    // Never rewind gravity or hold the car forever above
+                    // a walker. Once it settles, use the same wall-aware
+                    // clearance as a passenger stepping out beside it.
+                    if (!(body.carMotion.airTicks || body.carMotion.tipTicks)) {
+                        const int side=dot(other.body.foot-mount->center,mount->axes.x)<0. ? 1 : 0;
+                        land(other.body,*mount,world.planet,world.blocks,side);
+                        other.pushed=other.checkFloor=true;
+                    }
+                    continue;
+                }
+                if (prior.overlaps(other.body.foot)) continue;
+                *mount=prior;
+                body=driver;
+                body.velocity={};
+                break;
+            }
+        }
+    }
+    struct Coast {
+        Body body;
+        Block backup;
+        Clock::time_point sent;
+    };
+    std::unordered_map<uint32_t,Coast> coasting;
+    double coastSteps=0;
+    static bool moving(const Body& body) {
+        return body.velocity.length2()>0. || body.carMotion.airTicks || body.carMotion.tipTicks;
+    }
+    void advanceCoasting(double steps) {
+        if (coasting.empty()) { coastSteps=0; return; }
+        coastSteps+=std::min(steps,12.);
+        const int count=int(coastSteps);
+        if (!count) return;
+        coastSteps-=count;
+        const auto now=Clock::now();
+        for (auto it=coasting.begin();it!=coasting.end();) {
+            auto* mount=hull(world.blocks,it->first);
+            if (!mount || !(automobile(mount->finish/2) || canoe(mount->finish/2))) {
+                it=coasting.erase(it);
+                continue;
+            }
+            auto& coast=it->second;
+            auto& body=coast.body;
+            for (int i=0;i<count;++i) {
+                advanceHull(body,mount,coast.backup,{});
+                if (!moving(body) || body.carMotion.airTicks==CarMotion::unsettled) break;
+            }
+            const bool active=moving(body) && body.carMotion.airTicks!=CarMotion::unsettled;
+            if (!active && automobile(mount->finish/2) && !flooded(world.planet,*mount) &&
+                !boardable(world.planet,*mount,world.blocks)) {
+                if (recoverVehicle(*mount,coast.backup,world.blocks)) {
+                    body={orient(unit(mount->center),cross(mount->axes.z,unit(mount->center))),mount->center};
+                    body.carMotion=carMotionFor(body.axes,mount->axes);
+                } else pendingParking[mount->id]=coast.backup;
+            }
+            vehiclesDirty=true;
+            if (active && now-coast.sent<std::chrono::milliseconds(65)) { ++it; continue; }
+            coast.sent=now;
+            world.regions.update(*mount);
+            for (auto& other:players) {
+                if (other.vehicleId==mount->id) {
+                    other.body=body;
+                    other.groundedCar=coast.backup;
+                    other.pushed=true;
+                }
+                if (other.ready) other.stream.change(other.net,other.body.foot,*mount,true);
+            }
+            if (active) ++it;
+            else it=coasting.erase(it);
+        }
+    }
     // A crash or server restart must not leave a car suspended above
     // a crest. Project only unsettled cars in the copy being serialized.
     bool writePlacements(const Blocks& poses,uint32_t next) {
         Blocks parked;
+        for (const auto& entry : coasting) {
+            // Canoes always float. Grounded cars are already safe to save.
+            auto live=std::find_if(poses.begin(),poses.end(),[&](const Block& b){return b.id==entry.first;});
+            if (live==poses.end() || !automobile(live->finish/2) ||
+                (!entry.second.body.carMotion.airTicks && !entry.second.body.carMotion.tipTicks &&
+                 (flooded(world.planet,*live) || boardable(world.planet,*live,poses)))) continue;
+            if (parked.empty()) parked=poses;
+            if (auto* car=hull(parked,entry.first))
+                if (!recoverVehicle(*car,entry.second.backup,parked)) return false;
+        }
         for (const auto& [id,backup] : pendingParking) {
             if (parked.empty()) parked=poses;
             auto* car=hull(parked,id);
@@ -356,7 +458,12 @@ class Server {
                 return false;
         }
         for (const auto& driver : players) {
-            if (!driver.inFlight() || driver.vehicleSeat) continue;
+            if (!driver.inCar || driver.vehicleSeat) continue;
+            // A moving chassis can follow a bank too steep to park on.
+            // Find a safe pose only in the copy, never snap a sliding driver.
+            auto mount=std::find_if(poses.begin(),poses.end(),[&](const Block& b){return b.id==driver.vehicleId;});
+            if (mount==poses.end() || (!driver.inFlight() && (flooded(world.planet,*mount) ||
+                boardable(world.planet,*mount,poses)))) continue;
             if (parked.empty()) parked=poses;
             if (auto* car=hull(parked,driver.vehicleId))
                 if (!recoverVehicle(*car,driver,parked)) return false;
@@ -388,6 +495,7 @@ class Server {
         return true;
     }
     bool occupiedVehicle(uint32_t id,int seat=-1) const {
+        if (coasting.count(id)) return true;
         return id && std::any_of(players.begin(),players.end(),
             [&](const Peer& peer){return peer.vehicleId==id && (seat<0 || seat==peer.vehicleSeat);});
     }
@@ -395,9 +503,10 @@ class Server {
         // A bridge can be edited while occupied, provided the wheels can
         // still settle. Never strand a driver over a deleted stretch of road.
         for (const auto& peer : players) {
-            if (!peer.vehicleId || peer.inFlight()) continue;
+            if (!peer.vehicleId || peer.inFlight() || coasting.count(peer.vehicleId)) continue;
             auto* car = hull(world.blocks, peer.vehicleId);
-            if (car && automobile(car->finish/2) && !boardable(world.planet, *car, changed))
+            if (car && automobile(car->finish/2) && !flooded(world.planet,*car) &&
+                !boardable(world.planet,*car,changed) && boardable(world.planet,*car,world.blocks))
                 return false;
         }
         return true;
@@ -407,7 +516,12 @@ class Server {
         if (auto* mount=hull(world.blocks,p.vehicleId)) {
             // The driver uses POSE during motion, but also needs the last
             // exact transform before dismounting or teleporting elsewhere.
-            if (final && p.inFlight()) {
+            if (final && (moving(p.body) || (p.inCar &&
+                          wheelSlip(p.body.carMotion.pitch,p.body.carMotion.roll)>.15))) {
+                coasting[mount->id]={p.body,p.groundedCar,Clock::now()};
+                p.vehicleMoved=vehiclesDirty=true;
+            } else if (final && p.inCar && !flooded(world.planet,*mount) &&
+                       !boardable(world.planet,*mount,world.blocks)) {
                 if (!recoverVehicle(*mount,p,world.blocks)) {
                     pendingParking[mount->id]=p.groundedCar;
                     vehiclesDirty=true;
@@ -423,7 +537,6 @@ class Server {
                 for (auto& rider:players)
                     if (rider.vehicleId==p.vehicleId && rider.vehicleSeat) {
                         rider.body=p.body;
-                        rider.body.velocity={};
                         rider.pushed=true;
                     }
             }
@@ -440,7 +553,22 @@ class Server {
         if (!p.vehicleId) return result;
         if (auto* mount=hull(world.blocks,p.vehicleId)) {
             Block atRest=*mount;
-            if (p.inFlight() && !recoverVehicle(atRest,p,world.blocks)) {
+            if (p.inCar && immersion(world.planet,atRest)>0.) {
+                // Prefer a clear swim exit next to the actual seat, even
+                // mid-descent. Don't project the vehicle to the seabed.
+                const Vec half=atRest.halfExtents(), seat=seatOffset(atRest,p.vehicleSeat);
+                const double side=seat.x<0 ? -1. : 1.;
+                for (double dx : {side,-side}) {
+                    const Vec door=atRest.center+atRest.axes.z*seat.z+atRest.axes.x*(dx*(half.x+.55));
+                    const Vec radial=unit(door);
+                    const double h=std::max(door.length()-.64,walkRadius(world.planet,radial)+.015);
+                    const Vec foot=radial*h;
+                    if (h>door.length()+.86 || std::any_of(world.blocks.begin(),world.blocks.end(),
+                        [&](const Block& b){return b.overlaps(foot) ||
+                            (b.id!=atRest.id && b.overlaps(foot-atRest.axes.x*(dx*.36)));})) continue;
+                    return {orient(radial,result.axes.x),foot};
+                }
+            } else if (p.inFlight() && !recoverVehicle(atRest,p,world.blocks)) {
                 const Vec up=unit(atRest.center);
                 result={orient(up,result.axes.x),up*std::max(world.planet.radius,walkRadius(world.planet,up))};
                 return result;
@@ -634,7 +762,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -682,7 +810,7 @@ class Server {
         p.action=p.last;
         auto it=std::find_if(world.blocks.begin(),world.blocks.end(),[id](const Block& b){return b.id==id;});
         if (it==world.blocks.end() || !hasDoor(*it) || !assets[it->finish/2].ready || doorOpen(*it)==wantOpen) return;
-        auto hit=aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,3.5);
+        auto hit=aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,actionReach);
         if (hit.target!=id || !doorHit(*it,hit.point)) return;
         for (const auto& player:players)
             if (player.ready && !player.sync && doorBlocked(*it,player.body.foot)) return;
@@ -697,13 +825,15 @@ class Server {
         for (auto& peer:players)
             if (peer.ready) peer.stream.change(peer.net,peer.body.foot,*it);
     }
-    void act(Peer& p, int key, double yaw, double pitch, int material, unsigned paint, bool join, uint32_t powerTarget = 0) {
+    void act(Peer& p, int key, double yaw, double pitch, int material, unsigned paint, bool join,
+             uint32_t expectedTarget = 0) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return;
         p.action = Clock::now();
         Hit h = aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
                     key == 0 ? cfg.range(material) : std::max(7., cfg.reach), key==0 ? material : 0, join);
-        if (!h.valid || occupiedVehicle(h.target))
+        // An edit in flight may expose another object along the same ray.
+        if (!h.valid || (expectedTarget && h.target != expectedTarget) || occupiedVehicle(h.target))
             return;
         for (auto& other : players)
             if (other.ready && h.preview.overlaps(other.body.foot))
@@ -712,8 +842,8 @@ class Server {
             for (auto& o : world.blocks)
                 if (o.id == h.target)
                     material = o.finish / 2;
-        if (powerTarget && (h.target != powerTarget || !display(material) ||
-                            (h.point - p.body.eye()).length2() > 9.)) return;
+        if (key == 2 && expectedTarget && (!display(material) ||
+            (h.point - p.body.eye()).length2() > actionReach*actionReach)) return;
         if (key != 0 && (h.point - p.body.eye()).length() > cfg.range(material))
             return;
         if (key == 0 && ((material == 4 && cfg.triangles.empty()) ||
@@ -923,6 +1053,8 @@ class Server {
                 return fail("Check world.yaml for changes or write errors.");
             world = std::move(candidate);
             pendingParking.clear();
+            coasting.clear();
+            coastSteps=0;
             cfg.planet.seed = next;
             ++transition;
             if (!transition)
@@ -1042,40 +1174,7 @@ class Server {
         if (!mount) { leaveVehicle(p); return; }
         if (p.vehicleSeat) return;
         const auto prior=*mount;
-        const Body driver=p.body;
-        drive(p.body,*mount,m,world.planet,world.blocks);
-        if (p.inFlight() && !driver.carMotion.airTicks && !driver.carMotion.tipTicks &&
-            boardable(world.planet,prior,world.blocks))
-            p.groundedCar=prior;
-        if (p.inCar && p.body.carMotion.airTicks==CarMotion::unsettled &&
-            recoverVehicle(*mount,p,world.blocks)) {
-            p.body={orient(unit(mount->center),cross(mount->axes.z,unit(mount->center))),mount->center};
-            p.body.carMotion=carMotionFor(p.body.axes,mount->axes);
-        }
-        // A pedestrian can stop a car without being damaged or
-        // shoved through a wall. Allow an existing overlap to clear.
-        if (world.planet.avatars && automobile(mount->finish/2)) {
-            for (auto& other : players) {
-                if (!other.ready || other.sync || other.flying || other.vehicleId ||
-                    !mount->overlaps(other.body.foot)) continue;
-                if (driver.carMotion.airTicks || driver.carMotion.tipTicks) {
-                    // Never rewind gravity or hold the car forever above
-                    // a walker. Once it settles, use the same wall-aware
-                    // clearance as a passenger stepping out beside it.
-                    if (!p.inFlight()) {
-                        const int side=dot(other.body.foot-mount->center,mount->axes.x)<0. ? 1 : 0;
-                        land(other.body,*mount,world.planet,world.blocks,side);
-                        other.pushed=other.checkFloor=true;
-                    }
-                    continue;
-                }
-                if (prior.overlaps(other.body.foot)) continue;
-                *mount=prior;
-                p.body=driver;
-                p.body.velocity={};
-                break;
-            }
-        }
+        advanceHull(p.body,mount,p.groundedCar,m);
         if ((prior.center-mount->center).length2()>1.e-14 ||
             (prior.axes.x-mount->axes.x).length2()>1.e-14 ||
             (prior.axes.y-mount->axes.y).length2()>1.e-14)
@@ -1244,13 +1343,14 @@ class Server {
             int seat=0;
             if (!(s>>id>>yaw>>pitch) || !id || !(fabs(yaw)<=3.142 && fabs(pitch)<=1.571)) return false;
             if (!(s>>std::ws).eof() && (!(s>>seat) || !(s>>std::ws).eof())) return false;
-            if (p.vehicleId || p.flying || p.last-p.action<std::chrono::milliseconds(60)) return true;
+            if (p.vehicleId || p.last-p.action<std::chrono::milliseconds(60)) return true;
             p.action=p.last;
             auto* mount=hull(world.blocks,id);
             if (!mount || seat<0 || seat>=vehicleSeats(mount->finish/2) || occupiedVehicle(id,seat) || !assets[mount->finish/2].ready ||
                 !mount->withinReach(p.body.eye(),vehicleReach) ||
                 aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,vehicleReach).target!=id ||
                 !boardable(world.planet,*mount,world.blocks)) return true;
+            if (p.flying) { p.flying=false; permissions(p); }
             Vec up=unit(mount->center);
             p.body={orient(up,cross(mount->axes.z,up)),mount->center};
             p.inCar=automobile(mount->finish/2);
@@ -1268,6 +1368,13 @@ class Server {
             p.yaw=p.pitch=p.stride=0.;
             p.checkFloor=false;
             moved=true;
+            return true;
+        }
+        if (kind=="RIGHT_CAR") {
+            // Use the normal collision-tested end of the rollover. A driver
+            // cannot use this to steer in midair, move a level car or fly.
+            auto& motion=p.body.carMotion;
+            if (p.inCar && !p.vehicleSeat && requestCarRighting(motion)) p.pushed=true;
             return true;
         }
         if (kind=="LIGHTS" || kind=="HORN") {
@@ -1290,7 +1397,10 @@ class Server {
             return true;
         }
         if (kind == "ASHORE") {
-            if (p.inFlight()) return true;
+            if (p.inFlight()) {
+                const auto* car=hull(world.blocks,p.vehicleId);
+                if (!car || immersion(world.planet,*car)<=0.) return true;
+            }
             if (auto* mount=hull(world.blocks,p.vehicleId);
                 mount && automobile(mount->finish/2) &&
                 (dismountedPosition(p).foot-p.body.foot).length2()<1.e-8)
@@ -1310,6 +1420,11 @@ class Server {
             }
             // Never fall back to a neighboring bench on a stale click.
             if (requested && hull(world.blocks,requested)) return true;
+            if (p.flying && requested && nearbySeat(p.body.foot,world.blocks,requested).id) {
+                p.flying=false;
+                p.body.velocity={};
+                permissions(p);
+            }
             p.posture=p.flying || p.body.swimming(world.planet) ? 0 : pose;
             p.seatId=p.posture==1 ? nearbySeat(p.body.foot,world.blocks,requested).id : 0;
             if (requested && !p.seatId) p.stand();
@@ -1490,10 +1605,17 @@ class Server {
                 return false;
             unsigned paint = 0;
             bool join = false;
+            uint32_t expectedTarget = 0;
             s >> std::ws;
             if (!s.eof()) {
-                if (key != 0) return false;
-                if (material == 2) {
+                if (key == 1) {
+                    std::string option;
+                    int64_t id;
+                    if (!(s >> option >> id) || option != "TARGET" || id <= 0 || id > UINT32_MAX)
+                        return false;
+                    expectedTarget = uint32_t(id);
+                } else if (key != 0) return false;
+                else if (material == 2) {
                     unsigned wood;
                     if (!(s >> wood) || wood >= woodCount) return false;
                     paint = woodPaint(wood);
@@ -1513,7 +1635,7 @@ class Server {
                 s >> std::ws;
                 if (!s.eof()) return false;
             }
-            act(p, key, yaw, pitch, material, paint, join);
+            act(p, key, yaw, pitch, material, paint, join, expectedTarget);
             return true;
         }
         return false;
@@ -1534,7 +1656,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.9.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.10.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1566,6 +1688,7 @@ public:
             }
             double steps = std::chrono::duration<double>(now - previous).count() / tick;
             previous = now;
+            advanceCoasting(steps);
             sockaddr_in address{};
             int size = sizeof address;
             SOCKET s = accept(listener.sock, (sockaddr*)&address, &size);
@@ -1674,7 +1797,8 @@ public:
                 if (ok && p.ready && !p.sync && !moved && !p.vehicleSeat) {
                     // After a brief input gap a rolling car coasts to a stop.
                     // Keep the same budget as client movement for catch-up.
-                    while (p.inCar && (p.inFlight() || p.body.velocity.length2()>0.) &&
+                    while (p.inCar && (p.inFlight() || p.body.velocity.length2()>0. ||
+                           wheelSlip(p.body.carMotion.pitch,p.body.carMotion.roll)>.15) &&
                            p.idle>=(p.inFlight() ? 7. : 11.) && p.credit>=1.) {
                         --p.idle;
                         --p.credit;

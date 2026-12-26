@@ -3,6 +3,7 @@
 #include "forms.hpp"
 #include "plants.hpp"
 #include "textures.hpp"
+#include "wheels.hpp"
 #include <chrono>
 
 namespace skybox {
@@ -541,7 +542,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     bool migrated=false;
     for (auto i=drivers.begin(); i!=drivers.end();) {
         auto seated=[&](const Visitor& who){return who.driving && who.seatId==i->first;};
-        if (v.carDoors.count(i->first) || v.vehicleLights.count(i->first) || seated(v.self) ||
+        if (clock<i->second.coastUntil || v.carDoors.count(i->first) || v.vehicleLights.count(i->first) || seated(v.self) ||
             std::any_of(v.visitors.begin(),v.visitors.end(),seated))
             ++i;
         else { i=drivers.erase(i); migrated=true; }
@@ -595,7 +596,49 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                 automaticHeadlights(dot(solar,unit(boat.center)));
         afloat.push_back(instance);
     }
-    if (afloat != boatCache || lastDoors!=v.carDoors) {
+    // Derive tyre spray from the same rendered transforms for local and
+    // remote drivers. Low-pass the impulses of sparse network snapshots.
+    std::array<const Block*,8> sprayCars{};
+    size_t sprayCount=0;
+    if (planet.ocean) for (const auto& item : afloat) {
+        const auto& car=item.block;
+        if (!automobile(car.finish/2) || sprayCount==sprayCars.size() ||
+            (car.center-v.eye()).length2()>40.*40.) continue;
+        auto& speed=drivers.at(car.id).sprayVelocity;
+        const double level=car.center.length()-planet.radius;
+        if (dt<0. || dt>.25 || level< -1.5*car.size || level>3.*car.size) {
+            speed={};
+            continue;
+        }
+        auto prev=std::find_if(boatCache.begin(),boatCache.end(),
+            [&](const auto& last) {return last.block.id==car.id;});
+        if (prev==boatCache.end()) continue;
+        const Vec delta=car.center-prev->block.center;
+        if (dt>0.) {
+            const double gain=1.-exp(-dt*13.);
+            speed=delta.length2()>25. ? Vec{} : speed*(1.-gain)+delta*(gain/dt);
+        }
+        if (speed.length2()>.35) sprayCars[sprayCount++]=&item.block;
+    }
+    // A slipping tyre can turn forward even as the chassis slides backwards.
+    // Only the driver has throttle input. Replicas still roll from actual travel.
+    const auto& motion=v.body.carMotion;
+    const double slip=v.throttle && !motion.airTicks && !motion.tipTicks && dt>0. && dt<.25
+        ? wheelSlip(motion.pitch,motion.roll) : 0.;
+    // Use actual steering input for the local driver. Curvature alone
+    // cannot tell us where the front wheels point when stopped or sliding.
+    const uint32_t driver=v.self.driving && !v.self.vehicleSeat ? v.self.seatId : 0;
+    bool steeringChanged=false;
+    if (auto it=drivers.find(driver); it!=drivers.end() && dt>0.) {
+        double& lock=it->second.steer;
+        const double desiredLock=frontLock(v.steeringInput,dot(v.body.velocity,v.body.axes.forward(0.)));
+        if (desiredLock!=lock) {
+            lock=mix(lock,desiredLock,1.-exp(-15.*dt));
+            if (fabs(lock-desiredLock)<.001) lock=desiredLock;
+            steeringChanged=true;
+        }
+    }
+    if (afloat != boatCache || lastDoors!=v.carDoors || slip>0. || steeringChanged) {
         lastDoors=v.carDoors;
         Mesh hulls, glass;
         for (const auto& i : afloat) {
@@ -605,11 +648,17 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             for (const auto& prev : boatCache) if (prev.block.id==car.id) {
                 Vec delta=car.center-prev.block.center;
                 double travel=dot(delta,car.axes.z);
-                if (fabs(travel)<5.) wheels.distance+=travel;
-                if (fabs(travel)>.001) {
-                    double yaw=dot(car.axes.z,prev.block.axes.x);
-                    double angle=atan(car.halfExtents().z*1.28*yaw/travel);
-                    wheels.steer=mix(wheels.steer,std::clamp(angle,-.54,.54),.45);
+                if (fabs(travel)<5.) {
+                    double spin=travel;
+                    if (slip>0. && car.id==v.self.seatId && !flooded(planet,car)) {
+                        const double tread=v.throttle*(v.throttle>0 ? 9. : 5.)*dt*car.size;
+                        if (v.throttle*(tread-travel)>0.) spin=mix(travel,tread,slip);
+                    }
+                    wheels.distance+=spin;
+                }
+                if (car.id!=driver && fabs(travel)>.001) {
+                    const double lock=rollingLock(prev.block.axes,car.axes,travel,car.halfExtents().z*1.28);
+                    wheels.steer=mix(wheels.steer,lock,.45);
                 }
                 break;
             }
@@ -877,9 +926,10 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         Vec r=car.halfExtents();
         Vec centerPoint=chart.toLocal(car.center-car.axes.y*r.y);
         scene.set(("carBase"+slot).c_str(),centerPoint);
-        auto forward=chart.axes.local(car.axes.z);
-        scene.set(("carLong"+slot).c_str(),Vec{forward.x,forward.z,1./r.z});
-        scene.set(("carSide"+slot).c_str(),Vec{1./r.x,1.-smooth(256.,484.,footprints[i].first),car.size});
+        scene.set(("carLong"+slot).c_str(),chart.axes.local(car.axes.z)/r.z);
+        scene.set(("carSide"+slot).c_str(),chart.axes.local(car.axes.x)/r.x);
+        scene.set(("carUp"+slot).c_str(),chart.axes.local(car.axes.y)/car.size);
+        scene.set(("carFade"+slot).c_str(),1.-smooth(256.,484.,footprints[i].first));
     }
     // Illuminate the road from the same interpolated chassis pose used
     // to draw each driver. Limit the per-pixel cost for busy intersections.
@@ -910,6 +960,10 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     for (const auto& item:boatCache)
         if (automobile(item.block.finish/2) && editing.id!=item.block.id)
             tracks.follow(item.block,planet,blocks,v.body.foot,clock);
+    if (!v.studio && !state.flying && v.body.velocity.length2()<.001)
+        tracks.walk(v.self,planet,blocks,v.body.foot,clock);
+    for (const auto& peer : v.visitors)
+        tracks.walk(peer,planet,blocks,v.body.foot,clock);
     tracks.bind(scene,chart,v.body.foot,clock);
     texture(6,travelerShadow.depth);
     scene.set("travelerMap",6);
@@ -1006,7 +1060,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // when the pixel behind it is sky. Compare against resolved scene
     // depth after aerial perspective, then blend at output resolution.
     double level = v.eye().length() - planet.radius;
-    if (!v.studio && (rain > .01 || (planet.ocean && level < .25))) {
+    if (!v.studio && (rain > .01 || sprayCount || (planet.ocean && level < .25))) {
         particles.use();
         project(particles, v, aspect);
         texture(6, shelter.depth);
@@ -1037,6 +1091,16 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         if (planet.ocean && level < .25) {
             particles.set("water", 1);
             glDrawArrays(GL_TRIANGLES, 0, 6 * 5940);
+        }
+        for (size_t i=0;i<sprayCount;++i) {
+            const auto& car=*sprayCars[i];
+            const Vec r=car.halfExtents();
+            particles.set("water",2);
+            particles.set("tyreOrigin",chart.toLocal(car.center-car.axes.y*r.y));
+            particles.set("tyreSide",chart.axes.local(car.axes.x)*(.78*r.x));
+            particles.set("tyreAxle",chart.axes.local(car.axes.z)*(.63*r.z));
+            particles.set("tyreSpeed",chart.axes.local(drivers.at(car.id).sprayVelocity));
+            glDrawArrays(GL_TRIANGLES,0,6*4*256);
         }
     }
     if (!channels.indices.empty() && (!planet.ocean || level>0)) {

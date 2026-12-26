@@ -21,22 +21,44 @@ using namespace Gdiplus;
 
 namespace skybox {
 namespace {
-enum class CursorGlyph { Wheel, Paddle, Seat, PowerOn, PowerOff, OpenDoor, CloseDoor, Count };
+
 
 // Draw the interaction beside a physical pointer tip. The dark outside stroke
-// keeps the white marks legible over both sunlit stone and shadowed interiors.
-void paintCursor(Graphics& g, CursorGlyph glyph, float scale) {
+// keeps the marks legible over both sunlit stone and shadowed interiors.
+void paintCursor(Graphics& g, CursorGlyph glyph, float scale, bool pointer=true) {
     const Color light(255,251,252,254), edge(255,22,26,33);
-    g.Clear(Color(0,0,0,0));
+    const Color ink=glyph==CursorGlyph::Edit ? Color(255,125,239,226) :
+                    glyph==CursorGlyph::Trash ? Color(255,255,124,94) : light;
+    if (pointer) g.Clear(Color(0,0,0,0));
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.ScaleTransform(scale,scale);
     auto saved=g.Save();
     g.TranslateTransform(20.5f,20.5f);
     if (glyph==CursorGlyph::Paddle) g.RotateTransform(41);
     for (bool outline : {true,false}) {
-        Pen stroke(outline ? edge : light,outline ? 4.8f : 2.2f);
+        Pen stroke(outline ? edge : ink,outline ? 4.8f : 2.2f);
         stroke.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
-        if (glyph==CursorGlyph::Wheel) {
+        if (glyph==CursorGlyph::Edit) {
+            stroke.SetLineJoin(LineJoinRound);
+            for (float x : {-1.f,1.f}) for (float y : {-1.f,1.f}) {
+                const PointF corner[]={{3.f*x,7.f*y},{7.f*x,7.f*y},{7.f*x,3.f*y}};
+                g.DrawLines(&stroke,corner,3);
+            }
+        } else if (glyph==CursorGlyph::Trash) {
+            stroke.SetLineJoin(LineJoinRound);
+            const PointF handle[]={{-3,-5},{-3,-9},{3,-9},{3,-5}};
+            g.DrawLines(&stroke,handle,4);
+            g.DrawLine(&stroke,-8.f,-5.f,8.f,-5.f);
+            const PointF bin[]={{-6,-1},{6,-1},{5,8},{-5,8}};
+            SolidBrush fill(outline ? edge : ink);
+            g.FillPolygon(&fill,bin,4);
+            g.DrawPolygon(&stroke,bin,4);
+            if (!outline) {
+                Pen slit(edge,1.8f);
+                slit.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+                for (float x : {-2.f,2.f}) g.DrawLine(&slit,x,1.f,x,6.f);
+            }
+        } else if (glyph==CursorGlyph::Wheel) {
             g.DrawEllipse(&stroke,-8.5f,-8.5f,17.f,17.f);
             g.DrawLine(&stroke,0.f,1.f,0.f,8.5f);
             for (float side : {-1.f,1.f})
@@ -79,6 +101,7 @@ void paintCursor(Graphics& g, CursorGlyph glyph, float scale) {
         g.DrawLine(&slash,-7.f,8.f,7.f,-7.f);
     }
     g.Restore(saved);
+    if (!pointer) return;
     const PointF arrow[]={{1.25f,1.25f},{2,15},{5.5f,11.5f},{8,16.5f},
                           {10.5f,15.3f},{8,10},{13,10}};
     Pen outline(edge,2.6f);
@@ -306,8 +329,8 @@ struct Layout {
                 return {left + 4 + 42 * (id - Control), H - 52, 40, 34};
             if (a.page == Page::Edit && a.mode == EditTool::stretchMode &&
                 id >= SizeField && id < SizeField + a.edit.sizeHandles()) {
-                if (a.edit.uniform()) return {W * .5f + 12, 29, 146, 27};
-                return {W * .5f - 91 + 116 * (id - SizeField), 29, 111, 27};
+                if (a.edit.uniform()) return {W * .5f - 73, 29, 146, 27};
+                return {W * .5f - 171 + 116 * (id - SizeField), 29, 111, 27};
             }
             if (a.showPalette()) {
                 float cell = a.woodPalette() ? 54.f : 30.f, width = cell * a.colors();
@@ -744,7 +767,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.9.0", W - L - 36, H - 43, 13, ivory,
+        label("0.10.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -959,6 +982,15 @@ struct Paint : Layout {
             g.DrawBezier(&lamp,-1.f,-7.f,13.f,-7.f,13.f,7.f,-1.f,7.f);
             line(-1,-7,-1,7,ivory,2);
             for (float dy : {-5.f,0.f,5.f}) line(-10,dy,-4.5f,dy,ivory,1.8f);
+        } else if (slot==2) {
+            // Upright car under a rollover arrow.
+            Pen arc(Color(ivory),1.9f);
+            g.DrawArc(&arc,-9.f,-10.f,18.f,17.f,197.f,141.f);
+            line(-9,-4,-10,-8,ivory,1.8f);
+            line(-9,-4,-5,-5,ivory,1.8f);
+            poly({{-8,4},{-5,2},{-3,-2},{3,-2},{5,2},{8,4},{8,7},{-8,7}},ivory);
+            poly({{-3,2},{-2,0},{2,0},{3,2}},0xff2a2a33);
+            for (float dx : {-5.f,5.f}) line(dx,6,dx,9,ivory,2.6f);
         } else {
             circle(-8,0,3.3f,ivory);
             poly({{-6,-1.6f},{-3,-1.6f},{3,-6},{3,6},{-3,1.6f},{-6,1.6f}},ivory);
@@ -983,7 +1015,7 @@ struct Paint : Layout {
             label(std::to_string(i+1),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
             if (over && !a.dragging()) {
                 if (a.inVehicle) {
-                    tip(r.X+20,r.Y,i==count-1 ? "Exit vehicle" : i==1 ? "Horn" :
+                    tip(r.X+20,r.Y,i==count-1 ? "Exit vehicle" : i==1 ? "Horn" : i==2 ? "Right vehicle" :
                         a.headlights ? "Turn headlights off" : "Turn headlights on");
                 } else {
                     std::string name = item ? itemName(a,item) : "Assign from backpack";
@@ -1343,11 +1375,6 @@ struct Paint : Layout {
                 }
             }
         }
-        if (a.page == Page::Build && !a.message.empty()) {
-            float width = std::min(W - 32, 34 + float(a.message.size()) * 7.8f);
-            box({W * .5f - width / 2, 25, width, 35}, 9, 0xbb17151d);
-            label(a.message, W * .5f, 42, 14, ivory, L"Segoe UI Semibold", true);
-        }
     }
     void dragged(const UiState& a) {
         if (a.dragging()) {
@@ -1423,14 +1450,7 @@ struct Paint : Layout {
                 circle(x, y, 4, dark);
             }
         }
-        float cx = W * .5f;
-        float half = stretch ? (e.uniform() ? 165.f : 260.f) : 222.f;
-        box({cx - half, 23, half * 2, 39}, 10, 0xde191824);
-        std::string title = materialName(e.source.finish / 2);
         if (stretch) {
-            if (title.size()>18) title = title.substr(0,16)+"...";
-            label(e.valid ? title : "Position blocked", cx-half+84, 42, 14, e.valid ? ivory : gold,
-                  L"Segoe UI Semibold", true);
             for (int i = 0; i < e.sizeHandles(); ++i) {
                 auto r = rect(SizeField+i, a);
                 bool typing = e.dimension == i;
@@ -1445,15 +1465,6 @@ struct Paint : Layout {
             }
             return;
         }
-        if (e.preview.furniture())
-            title +=
-                "    " + keyName(a.physical('R')) + (display(e.preview.finish / 2) ? "  TV" : "  Glow") + (e.preview.finish % 2 ? " off" : " on");
-        label(e.valid ? title : "Position blocked", cx - 109, 42, 15, e.valid ? ivory : gold,
-              L"Segoe UI Semibold", true);
-        label("Turn  " + std::to_string(int(round(e.rotation * 57.29578))) + " deg",
-              cx + 54, 42, 14, active(3) ? ivory : gold, L"Segoe UI Semibold", true);
-        label("Tilt  " + std::to_string(int(round(e.tilt * 57.29578))) + " deg",
-              cx + 163, 42, 14, active(5) ? ivory : teal, L"Segoe UI Semibold", true);
     }
     void homeIcon(float x, float y) {
         constexpr DWORD tint=0xffffe5ac;
@@ -1748,10 +1759,16 @@ struct Paint : Layout {
         if (a.firstPerson && !a.menu() && !a.chatting) {
             circle(x, y, 3.05f, 0x7b231920);
             circle(x, y, 1.95f, ivory);
+            if (a.crosshairAction!=CursorGlyph::Count && !a.help) {
+                auto state=g.Save();
+                g.TranslateTransform(x+4.f,y-17.f);
+                paintCursor(g,a.crosshairAction,.83f,false);
+                g.Restore(state);
+            }
         }
 
         if (a.help) {
-            const float height = a.inVehicle ? (a.drivingCar ? 276.f : a.passenger ? 176.f : 216.f) : 536.f;
+            const float height = a.inVehicle ? (a.drivingCar ? 296.f : a.passenger ? 176.f : 216.f) : 536.f;
             surface({25, 25, 337, height});
             label("Controls", 45, 51, 17, ivory, L"Segoe UI Semibold");
             int row = 0;
@@ -1772,6 +1789,7 @@ struct Paint : Layout {
                     hint(keyName(a.physical('S')),"Brake, press again to reverse");
                     hint("1","Toggle headlights");
                     hint("2","Horn");
+                    hint("3","Right vehicle");
                 }
                 hint(std::to_string(a.vehicleActions()),"Exit vehicle");
                 hint(keyName(a.physical('M')),"Map");
@@ -1789,11 +1807,6 @@ struct Paint : Layout {
             hint("Wheel", "Zoom / first person");
             hint("Enter", "World chat");
             hint("F1 / F2", "Help / Photo");
-        }
-        if (!a.message.empty()) {
-            float width = std::min(W - 32, 34 + float(a.message.size()) * 7.8f);
-            box({x - width / 2, 25, width, 35}, 9, 0xbb17151d);
-            label(a.message, x, 42, 14, ivory, L"Segoe UI Semibold", true);
         }
     }
 };
@@ -2008,15 +2021,19 @@ Ui::~Ui() {
     brand.reset();
     GdiplusShutdown(gdip);
 }
-HCURSOR Ui::actionCursor(int slot, bool powered, bool passenger, bool isDoor) {
+CursorGlyph interactionGlyph(int slot, bool powered, bool passenger, bool isDoor) {
     CursorGlyph glyph;
-    if (slot<0 || slot>=materialCount) return LoadCursor(nullptr,IDC_ARROW);
+    if (slot<0 || slot>=materialCount) return CursorGlyph::Count;
     if (isDoor) glyph=powered ? CursorGlyph::CloseDoor : CursorGlyph::OpenDoor;
     else if (automobile(slot)) glyph=passenger ? CursorGlyph::Seat : CursorGlyph::Wheel;
     else if (canoe(slot)) glyph=passenger ? CursorGlyph::Seat : CursorGlyph::Paddle;
-    else if (bench(slot)) glyph=CursorGlyph::Seat;
+    else if (seating(slot)) glyph=CursorGlyph::Seat;
     else if (display(slot)) glyph=powered ? CursorGlyph::PowerOff : CursorGlyph::PowerOn;
-    else return LoadCursor(nullptr,IDC_HAND);
+    else return CursorGlyph::Count;
+    return glyph;
+}
+HCURSOR Ui::actionCursor(CursorGlyph glyph) {
+    if (glyph==CursorGlyph::Count) return nullptr;
     auto& cursor=brand->cursors[size_t(glyph)];
     if (!cursor) cursor=makeCursor(glyph);
     return cursor ? cursor : LoadCursor(nullptr,IDC_HAND);
@@ -2027,7 +2044,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
-        << a.toolsOpen << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
+        << a.toolsOpen << int(a.crosshairAction) << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
     for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld;
     for (auto& l : a.labels)
@@ -2262,10 +2279,20 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 }
-void Ui::screenshot(int w, int h, const fs::path& path) {
+void Ui::screenshot(int w, int h, const fs::path& path, HCURSOR cursor, int x, int y) {
     std::vector<unsigned char> bytes(size_t(w) * h * 4);
     glReadPixels(0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, bytes.data());
     Bitmap bitmap(w, h, -w * 4, PixelFormat32bppRGB, bytes.data() + size_t(h - 1) * w * 4);
+    // Windows composites the hardware pointer after OpenGL. Only include
+    // it when the input probe explicitly requests a cursor capture.
+    if (cursor) {
+        Graphics g(&bitmap);
+        HDC dc=g.GetHDC();
+        const int side=std::clamp(GetSystemMetrics(SM_CXCURSOR),32,128);
+        const int tip=MulDiv(side,1,32);
+        DrawIconEx(dc,x-tip,y-tip,cursor,side,side,0,nullptr,DI_NORMAL);
+        g.ReleaseHDC(dc);
+    }
     const CLSID png = {0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e}};
     if (bitmap.Save(path.c_str(), &png) != Ok)
         throw std::runtime_error("Could not write PNG");

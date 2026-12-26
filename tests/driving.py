@@ -99,28 +99,38 @@ def run(source, path, index):
         assert math.dist(tuple(map(float, start[5:8])), tuple(map(float, turn[5:8]))) > .025
         coast = drive(12)
         assert math.dist(position(turn), position(coast)) > .3
-        stop = drive(50, brake=1)
-        assert math.hypot(*map(float, stop[8:11])) < .5
-        back = drive(50, forward=-1)
-        assert math.dist(position(stop), position(back)) > .25
+        stop = drive(55, brake=1)
+        assert math.hypot(*map(float, stop[8:11])) < .001
         a.send("ASHORE")
         parked = a.read("BLOCK")
-        assert math.dist(position(parked), position(back)) < .001
+        assert math.dist(position(parked), position(stop)) < .001
         exit_pose = a.read("POSE")
         assert len(exit_pose) == 13 and math.dist(position(exit_pose), position(parked)) > .8
         updates = [r for r in sync(b) if r[0] == "BLOCK"]
         assert 2 <= len(updates) < a.seq and updates[-1] == parked
 
-        # Reclaim the same seat, then switch to flight without an explicit exit.
+        # Reclaim the same seat, reverse and switch to flight without ASHORE.
         a.foot, a.east = position(exit_pose), tuple(map(float, exit_pose[5:8]))
         a.send(f"BOARD {car[1]} {a.aim_at(parked)}")
         assert a.read("POSE")[13] == car[1]
+        back = drive(24, forward=-1)
+        assert math.dist(position(stop), position(back)) > .25
         a.send("FLY")
-        assert a.read("BLOCK") == parked
+        assert math.dist(position(a.read("BLOCK")), position(back)) < .001
         assert a.read("FLIGHT")[2] == "1"
         assert len(a.read("POSE")) == 13
+        sync(b)
+        time.sleep(2.5)
+        track = [r for r in sync(b) if r[:2] == ["BLOCK", car[1]]]
+        assert len(track) > 6, track
+        parked = track[-1]
+        # Continue reversing for another ~1.8 m after the pilot leaves.
+        assert 1.3 < math.dist(position(parked), position(back)) < 2.2, parked
+        assert math.dist(position(parked), position(stop)) > 1.6, parked
+        assert [r for r in sync(a) if r[0] == "BLOCK"][-1] == parked
         # Give the coalesced checkpoint time to land before terminating the process.
         time.sleep(3.2)
+        assert not any(r[0] == "BLOCK" for r in sync(b)), "car never stopped"
     with host(path, port, "Watcher") as (a, b):
         for client in (a, b):
             assert parked in client.blocks

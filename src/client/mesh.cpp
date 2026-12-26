@@ -339,14 +339,32 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 if (type == 1 && d < 31.)
                     contact(m, center, at, w * 1.46 + .14, .387);
                 Frame axes = northFrame(n);
-                auto point = [&](Vec v) { return at + chart.axes.local(axes.world(v)); };
                 double mineral = std::max(s.moisture,1.-smooth(.29,.394,s.heat));
                 double snow = (1.-smooth(.30,.39,s.heat))*smooth(47.,94.,s.height-155.*s.heat);
-                scenery::stone({}, w * fade, rng, mineral, [&](Vec a, Vec b, Vec c, Vec mat) {
-                    m.triangle(point(a), point(b), point(c), mat);
-                    if (snow>0.) for (size_t k=m.vertices.size()-3;k<m.vertices.size();k++)
-                        m.vertices[k].uv.x=float(snow);
-                });
+                auto stone = [&](Vec center, double radius) {
+                    if (radius<1.e-5) return;
+                    // The contact mesh keeps its split planes. A worn normal
+                    // rounds the shoulders, with more erosion on cobbles
+                    // and granite than on freshly fractured rock.
+                    int kind=scenery::rockType(rng);
+                    double profile=kind ? scenery::outcrops[kind-1].height : .52;
+                    double wear=kind==2 || kind==7 ? .79 : kind==6 || kind==10 ? .61 : .42;
+                    double roundness=mix(.69,wear,smooth(.09,.24,radius));
+                    double height=std::max(.14,profile)*radius;
+                    scenery::stone({},radius,rng,mineral,[&](Vec a,Vec b,Vec c,Vec mat) {
+                        Vec plane=unit(cross(b-a,c-a));
+                        auto first=uint32_t(m.vertices.size());
+                        for (Vec v:{a,b,c}) {
+                            double level=v.y/height;
+                            Vec radial=unit({v.x,radius*(level-.17)*1.8,v.z});
+                            Vec normal=unit(plane*(1.-roundness)+radial*roundness);
+                            m.vertices.push_back({center+chart.axes.local(axes.world(v)),
+                                chart.axes.local(axes.world(normal)),mat,{snow,level,radius}});
+                        }
+                        m.indices.insert(m.indices.end(),{first,first+1,first+2});
+                    });
+                };
+                stone(at,w*fade);
                 // Small chips accumulate around the parent stone. Sample
                 // their own surface to keep them seated on the downhill side.
                 if (type==1 && d<26. && w>.35) {
@@ -356,9 +374,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         Vec axis=unit(pt+(axes.x*cos(angle)+axes.z*sin(angle))*extent);
                         Vec base=chart.toLocal(surface(p,axis));
                         double size=(.024+.087*rng.get())*(1.-smooth(18.,26.,d));
-                        scenery::stone({},size,rng,mineral,[&](Vec a,Vec b,Vec c,Vec mat) {
-                            m.triangle(base+a,base+b,base+c,mat);
-                        });
+                        stone(base,size);
                     }
                 }
             }

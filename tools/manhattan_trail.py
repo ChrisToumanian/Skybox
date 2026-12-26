@@ -32,7 +32,7 @@ def _wheel(m, point, normal):
     The same radial section is used by the spare and the four driven wheels.
     Local Z is the outward normal, zero on the face of the tyre.
     """
-    count = 20
+    count = 32
 
     def polar(t, r, d):
         return point(r*cos(t), r*sin(t), d)
@@ -48,9 +48,11 @@ def _wheel(m, point, normal):
             outer = ring
 
     profile(((.349,-.259,TYRE), (.392,-.224,TYRE), (.392,-.056,TYRE),
-             (.358,-.009,TYRE), (.291,.002,TYRE), (.218,-.024,TYRE),
-             (.215,-.012,CHROME), (.194,-.009,CHROME)))
-    for r, d, finish, n in ((.193,-.015,ONYX,20), (.351,-.258,TYRE,16),
+             (.374,-.022,TYRE), (.358,-.009,TYRE), (.291,.002,TYRE),
+             (.248,-.002,TYRE), (.218,-.024,TYRE), (.215,-.003,CHROME),
+             (.203,.001,CHROME), (.193,-.014,CHROME)))
+    for r, d, finish, n in ((.195,-.043,TYRE,24), (.351,-.258,TYRE,16),
+                             (.159,-.038,ONYX,20),
                              (.073,.008,CHROME,12), (.043,.012,ONYX,10)):
         _disc(m, lambda u, v: point(u,v,d), r, finish,
               normal if d>-.2 else tuple(-x for x in normal), n)
@@ -61,24 +63,30 @@ def _wheel(m, point, normal):
                   polar(t+s*.188,.203,-.013), polar(t,.206,-.005))
         _face(m, TYRE, normal, *(polar(t+dt,r,.013) for dt,r in
                                  ((-.125,.056),(0,.047),(.125,.056),(0,.067))))
+        for angle in (t,t+tau/12):
+            _disc(m,lambda u,v:point(.209*cos(angle)+u,.209*sin(angle)+v,.003),
+                  .006,TYRE,normal,6)
     # Raised chevron tread rolls past the outer sidewall. Each lug drops
     # back towards the shoulder and disappears into the tyre casing.
     for j in range(count):
-        t = j*tau/count+.09
-        l = polar(t-.09,.407,-.07)
+        t = j*tau/count+.05
+        l = polar(t-.05,.407,-.07)
         r = polar(t+.079,.407,-.07)
-        a = polar(t-.107,.34,-.004)
-        b = polar(t+.035,.34,-.004)
+        a = polar(t-.074,.34,-.004)
+        b = polar(t+.041,.34,-.004)
         n = sub(polar(t,1.,0.), point(0,0,0))
+        mid = polar(t-.011,.401,-.15)
         _face(m,TYRE,n,a,l,r,b)
-        _face(m,TYRE,n,l,polar(t-.023,.395,-.238),polar(t+.146,.395,-.238),r)
+        _face(m,TYRE,n,l,mid,polar(t+.116,.401,-.15),r)
+        _face(m,TYRE,n,mid,polar(t-.05,.395,-.238),polar(t+.079,.395,-.238),
+              polar(t+.116,.401,-.15))
         _face(m,TYRE,n,r,polar(t+.078,.387,-.065),b)
 
 
 def _wing(m, s, z):
     """Roll a formed wheel flare back over the tyre to meet the shoulder."""
     prev = None
-    steps = 12
+    steps = 22
     for i in range(steps+1):
         angle = (i/steps-.5)*3.39
         y, dz = cos(angle), sin(angle)
@@ -140,6 +148,9 @@ def _body(m):
         # Deep rocker sill, steps with ribs and aluminium tread edging.
         m.box((s*.777,.39,.033),(.124,.109,1.493),SAGE)
         m.box((s*.901,.334,.041),(.229,.077,1.46),TYRE,bevel=.019)
+        _tube(m,(s*.999,.291,-.546),(s*.999,.291,.622),.027,ONYX,10)
+        for z in (-.549,.625):
+            _tube(m,(s*.999,.291,z),(s*.769,.29,z),.027,ONYX,8)
         _side(m,s*1.016,.041,.346,1.27,.013,CHROME)
         for j in range(6):
             m.box((s*.937,.374,-.36+.16*j),(.12,.009,.052),ONYX)
@@ -164,8 +175,10 @@ def _door(m,s):
     m.box((s*.676,.867,-.027),(.111,.07,.39),SADDLE)
     _side(m,s*.864,.052,.672,1.033,.019,WHITE)
     _side(m,s*.864,.052,.703,1.033,.014,AMBER)
+    _side(m,s*.858,.044,.552,1.004,.061,TYRE)
+    _side(m,s*.859,.044,.573,.975,.009,CHROME)
     m.box((s*.868,.946,-.337),(.026,.088,.226),TYRE,bevel=.01)
-    m.box((s*.894,.959,-.337),(.036,.032,.207),CHROME)
+    m.box((s*.894,.959,-.337),(.036,.032,.207),CHROME,bevel=.009)
     for y in (.574,.924):
         m.box((s*.865,y,.564),(.027,.058,.105),ONYX)
         _side(m,s*.88,.557,y,.038,.023,CHROME)
@@ -311,7 +324,7 @@ def _bucket(m,x):
     """Round off the bolsters, then roll the leather over the shoulders."""
     def cushion(sections, panel=False, closed_base=False):
         rings = []
-        count = 12
+        count = 16
         def rounded(v):
             return copysign(abs(v)**.65,v)
         for y,w,z,d in sections:

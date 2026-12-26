@@ -112,6 +112,10 @@ def tree():
             b=a+tau/36-.008
             for y,r,h,s in ((.43,1.04,.49,1.04),(.49,1.04,.51,1.02),(.51,1.02,.51,.797)):
                 m.quad(disk(r,a,y),disk(s,a,h),disk(s,b,h),disk(r,b,y),1 if i%4 else 23)
+    # Cap the exposed inner edge so the soil is enclosed when looking
+    # down between the leaves. The front of each coping ends in a drip.
+    lathe(m,[(.433,1.024),(.418,1.017),(.406,.996)],23,36)
+    lathe(m,[(.506,.798),(.475,.807),(.329,.822)],25,36)
     # Low brush under the spreading crown.
     for i in range(23):
         a=i*tau/23
@@ -168,6 +172,13 @@ def tree():
         crown(twig,.64)
     crown(trunk[-1],.84)
     crown((.1,4.83,-.34),.72)
+    # A few curled leaves caught between the capstones. Keep this seeded
+    # independently of the crown so changing it cannot move the branches.
+    fallen=Random(251)
+    for i in range(13):
+        t=fallen.uniform(0,tau)
+        p=disk(fallen.uniform(.87,.959),t,.513)
+        leaf(m,p,t+pi*.5,fallen.uniform(.044,.113),.007,.029,37+i%3)
     return m
 
 def table():
@@ -196,6 +207,13 @@ def table():
     for i in range(n):
         face=rows[-1][i-1],(0,.77,0),rows[-1][i]
         m.tri(*face,40,uv=[(x,z) for x,y,z in face])
+    # Turn the hem back over itself so there is a real fabric edge, even
+    # when looking up the skirt. Follow the existing fold stations.
+    for k in range(n):
+        a,b=rows[0][k-1],rows[0][k]
+        def fold(p):
+            return p[0]*.978,p[1]+.007,p[2]*.978
+        m.quad(a,b,fold(b),fold(a),24)
     # Two gold-rimmed porcelain services with matching saucers and handles.
     for s in (-1,1):
         x,z=.31*s,.08*s
@@ -206,12 +224,29 @@ def table():
         lathe(m,[(.875,.071),(.884,.071),(.887,.067),(.886,.062)],11,24,x,z)
         lathe(m,[(.87,.062),(.87,.054)],10,20,x,z)
         lathe(m,[(.87,.054),(.87,0)],27,20,x,z)
+        # A pale spiral of steamed milk on the coffee. Several tapered
+        # arcs sit just inside the darker meniscus and porcelain lip.
+        for i in range(24):
+            def foam(j,f):
+                t=j/24
+                a=t*tau*1.44+s
+                r=.006+.039*t+f*.006*sin(pi*t)
+                return x+r*cos(a),.871,z+r*sin(a)
+            m.quad(foam(i,-1),foam(i,1),foam(i+1,1),foam(i+1,-1),23)
         sweep(m,[(x+s*(.062+.047*sin(t*pi/10)),.84+.029*cos(t*pi/10),z) for t in range(11)],.008,26)
         # Folded linen, a gilt napkin band and a silver demitasse spoon.
         m.box((x*.85,.779,z-s*.197),(.192,.016,.082),34,yaw=.24,bevel=.007)
-        m.box((x*.85,.787,z-s*.197),(.031,.012,.09),11,yaw=.24,bevel=.004)
+        m.box((x*.85,.789,z-s*.197),(.181,.011,.063),24,yaw=.24,bevel=.004)
+        m.box((x*.85,.789,z-s*.197),(.032,.022,.09),11,yaw=.24,bevel=.005)
         m.box((x-s*.015,.794,z+s*.092),(.127,.007,.012),45,yaw=-.18,bevel=.003)
         lathe(m,[(.788,.006),(.795,.018),(.797,.016),(.791,0)],45,12,x-s*.086,z+s*.08)
+    # A leather-bound bill wallet with a folded ivory insert and brass
+    # catch. Leave both place settings clear of the little centre vase.
+    m.box((-.042,.778,.34),(.142,.015,.198),27,yaw=-.154,bevel=.005)
+    m.box((-.042,.787,.34),(.128,.008,.178),24,yaw=-.154,bevel=.003)
+    m.box((-.043,.795,.34),(.141,.012,.198),9,yaw=-.154,bevel=.004)
+    m.box((.014,.802,.347),(.051,.009,.039),10,yaw=-.154,bevel=.004)
+    lathe(m,[(.806,.008),(.809,.007),(.811,0)],11,8,.004,.346)
     lathe(m,[(.77,.033),(.778,.037),(.796,.05),(.817,.054),(.834,.052),
              (.866,.028),(.89,.025),(.895,.033)],5,20,0,-.04)
     lathe(m,[(.89,.026),(.894,.034),(.899,.031)],11,16,0,-.04)
@@ -231,7 +266,9 @@ def chair():
                      (s*.149,.444,d*.148)],[.013,.016,.019,.025],27,8)
             lathe(m,[(0,.015),(.035,.017),(.041,.015)],11,8,s*.178,d*.176)
     sweep(m,[disk(.221,i*tau/24,.205) for i in range(25)],.011,9)
-    lathe(m,[(.394,0),(.394,.201),(.4,.224),(.449,.224),(.46,.209)],9,32)
+    lathe(m,[(.394,0),(.394,.201),(.4,.218),(.409,.224),(.441,.224),
+             (.449,.221),(.46,.209)],9,32)
+    lathe(m,[(.407,.223),(.412,.225),(.418,.224)],27,32)
     lathe(m,[(.443,.225),(.45,.225)],11,32)
     lathe(m,[(.45,.213),(.464,.211),(.477,.2),(.486,.159),(.494,.063),
              (.489,.026),(.482,.016),(.482,0)],20,32)
@@ -249,6 +286,24 @@ def chair():
         sweep(m,[(s*.171,.51,-.177),(s*.189,.564,-.192)],.023,11,8)
         sweep(m,[(s*.068,.818,-.248),(s*.044,.837,-.259),(s*.032,.891,-.258),
                  (0,.909,-.26)],.012,10,7)
+        # Knee braces carry the seat load into the splayed legs.
+        for d in (-1,1):
+            sweep(m,[(s*.155,.308,d*.142),(s*.118,.359,d*.175),
+                     (s*.068,.394,d*.191)],[.012,.014,.012],9,6)
+    # Upholstered back sling. Follow the curve of the inner hoop and
+    # roll the edges into brass piping. The centre bows away from the rider.
+    def sling(u,v):
+        return .125*u,.685+.047*v+.013*(1.-u*u),-.218-.013*v-.018*(1.-u*u)
+    for j in range(8):
+        a,b=j*.25-1.,j*.25-.75
+        for v,w in ((-1.,-.81),(-.81,.81),(.81,1.)):
+            face=sling(a,v),sling(b,v),sling(b,w),sling(a,w)
+            m.quad(*face,20,uv=[(x,y) for x,y,z in face])
+    for s in (-1,1):
+        sweep(m,[sling(i*.25-1.,s) for i in range(9)],.0045,11,6)
+        for v in (-.62,.62):
+            x,y,z=sling(.77*s,v)
+            sweep(m,[(x,y,z-.004),(x,y,z+.006),(x,y,z+.009)],[.007,.007,.003],11,7,True)
     m.box((0,.874,-.238),(.039,.039,.029),11,roll=pi/4,bevel=.006)
     return m
 
@@ -267,11 +322,16 @@ def lattice():
     m.box((0,.542,0),(1.99,.024,.511),27)
     for x in (-1.,1.):
         m.box((x,1.28,-.205),(.098,1.54,.098),27)
+        for dx in (-.025,.025):
+            m.box((x+dx,1.276,-.153),(.011,1.252,.01),10,through='y')
         for y in (.63,1.92,2.015):
-            m.box((x,y,-.205),(.14,.04,.14),10)
+            m.box((x,y,-.205),(.14,.04,.14),10,bevel=.007)
+            m.box((x,y-.021,-.205),(.112,.009,.112),5,through='y')
         lathe(m,[(2.05,.033),(2.099,.061),(2.174,0)],11,8,x,-.205)
     m.box((0,1.967,-.21),(2.03,.104,.09),9)
     m.box((0,2.018,-.21),(2.21,.043,.142),10,bevel=.01)
+    for j in range(-8,9):
+        m.box((j*.107,1.965,-.158),(.053,.048,.023),10)
     # Interwoven diagonal strips with half-lap reveals at crossings.
     for s in (-1,1):
         for i in range(-8,8):
@@ -335,6 +395,11 @@ def lantern():
         def p(u,y,r):
             return add((0,0,z),disk(r,u*pi/3,y))
         sweep(m,[p(i,.167,.101),p(i,.559,.188)],.009,7,6)
+        # Clipped corners and a second glazed tier below the canopy.
+        def rail(u,h):
+            return p(u,h,.097+.089*(h-.179)/.371)
+        sweep(m,[rail(i,.46),rail(i+1,.46)],.005,6,5)
+        sweep(m,[rail(i,.289),rail(i+.5,.222),rail(i+1,.289)],.005,7,5)
         # Amber kite-shaped corner ornaments.
         m.tri(p(i-.20,.538,.169),p(i,.487,.174),p(i,.55,.191),11)
         m.tri(p(i,.55,.191),p(i,.487,.174),p(i+.20,.538,.169),11)
@@ -355,6 +420,10 @@ def shade():
     lathe(m,[(1.49,.036),(1.492,.042),(1.58,.045)],9,12)
     lathe(m,[(1.479,.036),(1.491,.045),(1.499,.044)],11,12)
     lathe(m,[(2.66,.062),(2.738,.057),(2.771,.051)],6,12)
+    # Winding collar and folded crank, clear of the canvas struts.
+    lathe(m,[(1.282,.032),(1.295,.047),(1.378,.047),(1.39,.033)],6,12)
+    sweep(m,[(.027,1.33,0),(.072,1.33,0),(.083,1.244,0),(.116,1.244,0)],.009,11,7)
+    sweep(m,[(.104,1.244,0),(.139,1.244,0)],[.017,.014],9,8,True)
     # Tension along the ribs, fabric sags between them. The valance hangs
     # vertically, with a scalloped bottom edge and a sewn contrast binding.
     n=12
@@ -391,6 +460,8 @@ def cafe():
         x=.364*s
         m.box((x,.901,.024),(.111,.306,.048),7,bevel=.014)
         m.box((x,.924,.064),(.056,.156,.042),6,bevel=.009)
+        for h in (.787,1.015):
+            sweep(m,[(x,h,.046),(x,h,.058),(x,h,.064)],[.011,.011,.005],11,8,True)
         sweep(m,[(x,.806,.049),(x,.946,.169),(x,1.012,.279),(x,1.006,.393),
                  (x,.978,.423),(x,.938,.387),(x,.973,.365)],.017,7)
         sweep(m,[(x,.704,.371),(x,.972,.384)],.014,11)
@@ -474,6 +545,16 @@ def fountain():
     lathe(m,[(.219,.396),(.483,.368),(.507,.339),(.531,.292),(.556,.275),
              (.577,.214),(.671,.168),(.861,.154),(.95,.244),(1.025,.357)],1,24)
     lathe(m,[(.519,.326),(.537,.326),(.55,.301)],11,24)
+    # Folded acanthus leaves around the slender pedestal. The high point
+    # of the leaf runs down the spine and catches grazing light.
+    for i in range(12):
+        a=i*tau/12
+        ribs=[(.211,.589,.104),(.174,.702,.192),(.185,.805,.165),
+              (.232,.892,.068),(.208,.921,.004)]
+        for (r,y,w),(q,h,v) in zip(ribs,ribs[1:]):
+            for sign in (-1,1):
+                face=(disk(r+.016,a,y),disk(q+.016,a,h),disk(q,a+sign*v,h),disk(r,a+sign*w,y))
+                m.quad(*(face if sign>0 else face[::-1]),5 if sign<0 else 6)
     lathe(m,[(.929,.224),(.985,.346),(1.04,.464),(1.115,.618),(1.179,.696),
              (1.224,.731),(1.271,.746),(1.288,.705),(1.168,.486),(1.13,.132)],5,48)
     for i in range(16):
@@ -507,6 +588,13 @@ def fountain():
             sweep(m,path,[.023,.021,.019,.017,.015,.013,.012,.011,.012,.015,.021],36,6)
             x,y,z=path[-1]
             lathe(m,[(y-.004,.069),(y+.012,.048),(y+.018,.019),(y+.012,.013)],26,10,x,z)
+            # A ring of tiny droplets breaks the regular arc just as it
+            # strikes the surface. Keep each splash radius inside the rim.
+            for k in range(3):
+                t=i*1.93+k*2.4
+                u,v=x+.046*cos(t),z+.046*sin(t)
+                height=y+.032+.021*(.5+.5*cos(3.*t))
+                lathe(m,[(height-.011,0),(height,.008),(height+.012,0)],26,5,u,v)
             for k in range(7):
                 a=(k+.91)*tau/9+i
                 b=a+.54
