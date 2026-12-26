@@ -1913,7 +1913,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.12.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.12.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;

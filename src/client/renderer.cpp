@@ -1210,9 +1210,15 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     if (v.studio) {
         glClearColor(1,1,1,1);
         glClear(GL_COLOR_BUFFER_BIT);
-    } else terrain[active].draw();
+    }
+    // At a busy venue the crowd and deck cover much of the frame. Fill
+    // depth from the foreground first so hidden terrain skips stage lighting.
+    const bool crowdFirst=!v.studio && !concert.fixtures.empty() && !concert.bears.empty();
+    if (!v.studio && !crowdFirst) terrain[active].draw();
+    if (crowdFirst) people.draw();
     drawObjects(Clip::camera(v,chart,aspect));
-    if (drawPeople) {
+    if (crowdFirst) terrain[active].draw();
+    if (drawPeople && !crowdFirst) {
         if (v.studio && v.studioMask) {
             // Write solid black at exactly the shaded fragments, independent
             // of fabric color or highlights. Use the normal resolve pass.

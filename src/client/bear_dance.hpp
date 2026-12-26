@@ -7,9 +7,42 @@ inline Vec twist(Vec v,double a) {return {v.x*cos(a)+v.z*sin(a),v.y,v.z*cos(a)-v
 inline Vec lean(Vec v,double a) {return {v.x*cos(a)+v.y*sin(a),v.y*cos(a)-v.x*sin(a),v.z};}
 inline double random(int i){double v=sin(174.13*i+49.314)*1348.794;return v-floor(v);}
 
+// These influences depend on the bind mesh alone. Share one set across
+// the crowd instead of rebuilding the rig for every vertex of every dancer.
+struct Weights {
+    float hind,paw,inner,low,bend,tummy,back,belly;
+    uint32_t rest;
+};
+inline const std::vector<Weights>& rig(int lod,const wildlifeArt::Skin& art) {
+    static std::array<std::vector<Weights>,3> rigs;
+    auto& weights=rigs[lod];
+    if (!weights.empty()) return weights;
+    weights.reserve(art.points.size());
+    for(const auto& v:art.points) {
+        const double x=v.p.x,h=v.p.y,z=v.p.z,ax=std::abs(x);
+        const double fore=smooth(-.132,.074,z);
+        const double hind=mix(smooth(-.206,-.455,z)*smooth(.872,.379,h),1.-fore,1.-smooth(.30,.414,h));
+        const double paw=mix(smooth(.105,.305,ax)*smooth(-.115,.068,z)*smooth(.822,.347,h),
+                             fore,1.-smooth(.314,.414,h));
+        auto val=[](double a){return uint32_t(255.*std::clamp(a,0.,1.));};
+        const uint32_t rest=val(.5+.81*x/1.36)|(val(.94*h/1.36)<<8)|(val(.5+.326*z/1.36)<<16);
+        weights.push_back({float(hind),float(paw),float(smooth(.0,.123,ax)),float(1.-smooth(.05,.75,h)),
+            float(1.-smooth(.23,.505,h)),
+            float(smooth(.78,.405,h)*smooth(-.645,-.357,z)*smooth(.32,.07,z)*smooth(.401,.17,ax)),
+            float(.145*smooth(.705,.33,h)*smooth(-.52,-.26,z)),float(.083*smooth(-.16,.264,z)),rest});
+    }
+    return weights;
+}
+inline Frame rotation(double elevation,double roll=0.,double yaw=0.) {
+    auto spin=[&](Vec v){return twist(lean(pitch(v,elevation),roll),yaw);};
+    return {spin({1,0,0}),spin({0,1,0}),spin({0,0,1})};
+}
+
 inline void pose(Mesh& mesh,Vec origin,Vec forward,Vec up,double scale,double dist,double beat,int id,
                  double stand,double settle,double lead,double offset) {
-    const auto& art=wildlifeArt::skin(0,dist<12 ? 0:dist<34?1:2);
+    const int lod=dist<4.8 ? 0 : dist<16. ? 1 : 2;
+    const auto& art=wildlifeArt::skin(0,lod);
+    const auto* weights=rig(lod,art).data();
     const Vec right=unit(cross(forward,up));
     auto world=[&](Vec p){return right*p.x+up*p.y+forward*p.z;};
     const double b=beat+offset,tt=b*.48;
@@ -58,72 +91,73 @@ inline void pose(Mesh& mesh,Vec origin,Vec forward,Vec up,double scale,double di
     double hipY=.795-.463*sit-.045*stand+hop+.013*still*cos(3.31*tt+rr);
     Vec hip{.128*groove,hipY+jump,-.464+.465*stand+.147*sit};
     const Vec base{0.,.795,-.464};
-    auto torso=[&](Vec v){return twist(lean(pitch(v,spine),sway),turn);};
+    // Build the joint transforms once per pose. Only the elbow and
+    // inside of the shoulder have a variable local rotation.
+    const Frame torso=rotation(spine,sway,turn),head=rotation(nod,tilt,glance+turn*.55);
+    const Frame hindLeg=rotation(sit*1.213),hindNormal=rotation(sit*1.27);
+    Frame arm[2],forearm[2];
+    Vec joint[2],armRoot[2];
     const Vec neck{0.,.969,.244}, shoulder{.313,.665,.184};
-    const Vec headRoot=hip+torso(neck-base);
+    const Vec headRoot=hip+torso.world(neck-base);
+    for(int i=0;i<2;++i) {
+        joint[i]={i?shoulder.x:-shoulder.x,shoulder.y,shoulder.z};
+        armRoot[i]=hip+torso.world(joint[i]-base);
+        arm[i]=rotation(arms[i],0.,spread[i]+turn*.69);
+        forearm[i]=rotation(elbow[i]);
+    }
     const Vec jaw=Vec{0.,.157*stand+.044*sit,.133*stand+.041*sit};
     double color=lead?.84:random(id+5);
     Float3 pigment{5.23+.45*color,.146+.19*color,.096+.091*color};
     auto first=uint32_t(mesh.vertices.size());
     mesh.vertices.resize(first+art.points.size());
     auto* out=mesh.vertices.data()+first;
-    for(auto& v:art.points){
-        Vec p=v.p,n=v.n;
-        double x=p.x,h=p.y,z=p.z;
-        int i=x>0.;
-        double side=i?1.:-1.;
-        double hw=v.head/255.;
-        double fore=smooth(-.132,.074,z);
-        
-        double hind=smooth(-.206,-.455,z)*smooth(.872,.379,h);
-        hind=mix(hind,1.-fore,1.-smooth(.30,.414,h));
-        double ax=std::abs(x);
-        double paw=smooth(.105,.305,ax)*smooth(-.115,.068,z)*smooth(.822,.347,h);
-        paw=mix(paw,fore,1.-smooth(.314,.414,h));
-        double inner=smooth(.0,.123,abs(x));
-        Vec body=hip+torso(p-base);
-        body.z-=.145*stand*smooth(.705,.33,h)*smooth(-.52,-.26,z);
-        body.y+=.083*stand*smooth(-.16,.264,z);
-        Vec normal=torso(n);
-        if(hw>0.) {
+    for(const auto& v:art.points){
+        const auto& w=*weights++;
+        const Vec p=v.p,n=v.n;
+        const double x=p.x;
+        const int i=x>0.;
+        const double side=i?1.:-1.;
+        Vec body=hip+torso.world(p-base);
+        body.z-=stand*w.back;
+        body.y+=stand*w.belly;
+        Vec normal=torso.world(n);
+        if(v.head) {
             // Counter-rotate the head so the nose still points to the crowd.
-            auto head=[&](Vec q){return twist(lean(pitch(q,nod),tilt),glance+turn*.55);};
-            Vec hn=headRoot+head(p-neck)+jaw;
+            const double hw=v.head/255.;
+            Vec hn=headRoot+head.world(p-neck)+jaw;
             body=body+(hn-body)*hw;
-            normal=normal+(head(n)-normal)*hw;
+            normal=normal+(head.world(n)-normal)*hw;
         }
-        if(hind>0.) {
-            double low=1.-smooth(.05,.75,h);
-            
-            Vec q=p-base;
-            Vec back=hip+pitch(q,sit*1.213);
-            back.x+=low*(.118*side*inner*(sit+stand)-hip.x);
-            back.y+=low*((kicks[i]+.045-hop)*stand-.071*sit);
-            back.z+=low*(kickZ[i]-.018*stand);
-            body=body+(back-body)*hind;
-            normal=normal+(pitch(n,sit*1.27)-normal)*hind;
+        if(w.hind>0.) {
+            Vec back=hip+hindLeg.world(p-base);
+            back.x+=w.low*(.118*side*w.inner*(sit+stand)-hip.x);
+            back.y+=w.low*((kicks[i]+.045-hop)*stand-.071*sit);
+            back.z+=w.low*(kickZ[i]-.018*stand);
+            body=body+(back-body)*w.hind;
+            normal=normal+(hindNormal.world(n)-normal)*w.hind;
         }
-        if(paw>0.) {
-            Vec joint{side*shoulder.x,shoulder.y,shoulder.z};
-            Vec elbowPos{side*.324,.358,.174};
-            double bend=(1.-smooth(.23,.505,h))*elbow[i];
-            auto arm=[&](Vec q){return twist(pitch(q,arms[i]),spread[i]*inner+turn*.69);};
-            Vec r=elbowPos+pitch(p-elbowPos,bend);
-            Vec front=hip+torso(joint-base)+arm(r-joint);
-            front.x+=side*.108*stand*inner;
-            body=body+(front-body)*paw;
-            normal=normal+(arm(pitch(n,bend))-normal)*paw;
+        if(w.paw>0.) {
+            Vec r=p,rn=n;
+            if (w.bend>0.) {
+                const Vec pivot{side*.324,.358,.174};
+                const Frame bend=w.bend==1.f ? forearm[i] : rotation(w.bend*elbow[i]);
+                r=pivot+bend.world(p-pivot);
+                rn=bend.world(n);
+            }
+            const Frame lift=w.inner==1.f ? arm[i] : rotation(arms[i],0.,spread[i]*w.inner+turn*.69);
+            Vec front=armRoot[i]+lift.world(r-joint[i]);
+            front.x+=side*.108*stand*w.inner;
+            body=body+(front-body)*w.paw;
+            normal=normal+(lift.world(rn)-normal)*w.paw;
         }
         // Smooth folded underside of coat where the original quadruped texture meets.
-        double tummy=stand*smooth(.78,.405,h)*smooth(-.645,-.357,z)*smooth(.32,.07,z)*smooth(.401,.17,ax);
+        const double tummy=stand*w.tummy;
         if(tummy>.001){
             Vec soft=unit(Vec{x*2.7,(body.y-hip.y-.40)*1.3,1.});
             normal=unit(normal+(soft-normal)*(.915*tummy));
             body.z+=tummy*(.052-.84*x*x);
         }
-        auto val=[](double a){return uint32_t(255.*std::clamp(a,0.,1.));};
-        uint32_t rest=val(.5+.81*x/1.36)|(val(.94*h/1.36)<<8)|(val(.5+.326*z/1.36)<<16);
-        *out++={origin+world(body)*scale,world(normal),pigment,{v.u,v.v,-10.},rest};
+        *out++={origin+world(body)*scale,world(normal),pigment,{v.u,v.v,-10.},w.rest};
     }
     size_t start=mesh.indices.size();
     mesh.indices.resize(start+art.triangles.size());

@@ -12,28 +12,40 @@ vec3 ledSurface(float code,vec2 st){
     int ch=data/64;
     int role=data-ch*64;
     float best=1024.,t=mod(phase*2.,64.),power=1.;
+    vec2 floorPos=st;
     for(int i=0;i<deskCount;++i){
         float distance2=dot(pos-deskPos[i],pos-deskPos[i]);
         if(distance2<best && int(deskState[i].x)==ch){
             best=distance2;t=deskState[i].z;power=deskState[i].y;
+            floorPos=pos.xz-deskPos[i].xz;
         }
     }
     if(power<.5)return vec3(.026,.031,.048);
     float beat=.5+.5*cos(t*6.283185);
-    vec3 col=showColor(t*.7854+st.x*2.);
-    if(role==31 || role==38) {
-        vec2 q=st-.5;
-        float edge=max(abs(q.x),abs(q.y));
-        float w=sin(length(q)*16.-t*3.14159);
-        return showColor(w+t*.7854)*(.48+.31*w+.35*beat+.72*smoothstep(.415,.466,edge));
+    if(role==31 || role==38 || role==39) {
+        // Sweep one colour field across the whole floor. Only the inset
+        // glass rim uses tile coordinates, including on the raised pads.
+        vec2 q=abs(st-.5);
+        float edge=max(q.x,q.y);
+        float inset=smoothstep(.392,.487,edge);
+        float wave=dot(floorPos,vec2(.57,.36))+.36*sin(floorPos.y-t*.785398);
+        float hue=t*.392699+wave+(role==31 ? 0. : .94);
+        vec3 glass=showColor(hue);
+        float pulse=.5+.5*cos(wave*1.65-t*1.570796);
+        float gain=role==31 ? .31+.30*pulse : .48+.24*pulse;
+        return mix(vec3(.026,.034,.082),glass,gain+.10*beat)+inset*(glass*.33+.074);
     }
+    vec3 col=showColor(t*.7854+st.x*2.);
     if(role>=35 && role<=37) {
         vec2 grid=vec2(104.,52.);
         vec2 p=(floor(st*grid)+.5)/grid;
         vec2 q=p-.5;
         float r=length(q*vec2(1.77,1.));
         float a=atan(q.y,q.x+.0001);
+        // Resolve subpixel LEDs to their mean brightness at a distance.
+        vec2 footprint=fwidth(st)*grid;
         float dots=1.-smoothstep(.29,.49,length(fract(st*grid)-.5));
+        dots=mix(dots,.48,smoothstep(.26,.85,max(footprint.x,footprint.y)));
         float alpha;
         if(role==35){
             float meter=.18+.51*(.5+.5*sin(floor(p.x*22.)*.86+t*1.571))+.23*beat;
@@ -65,11 +77,11 @@ vec3 stageLighting(vec3 ray,float depth,vec3 n,vec3 base){
                 vec3 mist=ray*clamp(along,0.,depth)-rel;
                 mist.y*=3.1;
                 float density=max(0.,1.-dot(mist,mist)/(16.*scale*scale));
-                sum+=density*density*vec3(.17,.15,.22)*(.78+.22*sin(mist.x*4.+mist.z*2.+phase0));
+                if(density>0.)sum+=density*density*vec3(.17,.15,.22)*(.78+.22*sin(mist.x*4.+mist.z*2.+phase0));
             }else if(dot(offset,offset)<196.*scale*scale){
                 vec3 v=normalize(offset+vec3(.0001));
                 vec2 p=vec2(atan(v.z,v.x)*5.093+phase0,sin(v.y*2.)*13.+phase0*.4);
-                sum+=vec3(.57,.75,1.)*(1.-smoothstep(.036,.158,length(fract(p)-.5)))*
+                sum+=vec3(.57,.75,1.)*(1.-.58*climate.x)*(1.-smoothstep(.036,.158,length(fract(p)-.5)))*
                     (1.-smoothstep(3.,14.,length(offset)/scale));
             }
             continue;

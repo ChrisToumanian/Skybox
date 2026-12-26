@@ -154,6 +154,22 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
             localSky(at);
             renderer->reset(planet,view.body,blocks);
             draw();
+            // Measure steady-state rendering separately from world loading and PNG encoding.
+            if (fs::exists(folder/"timing.probe")) {
+                std::ofstream results(folder/(name+".timing.txt"));
+                for (int batch=-1;batch<6;++batch) {
+                    glFinish();
+                    const auto start=Clock::now();
+                    for (int i=0;i<30;++i) {
+                        view.seconds=1.22+((batch+1)*30+i)/60.;
+                        draw();
+                    }
+                    glFinish();
+                    if (batch>=0) results<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()/30.<<'\n';
+                }
+                view.seconds=1.22;
+                draw();
+            }
             capture(name);
         }
         return;
