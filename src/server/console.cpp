@@ -343,11 +343,19 @@ void Console::show() { window->show(); }
 std::string Console::input() { return window->read(); }
 std::string Console::command() {
     auto cmd = input();
+    // Preserve the spelling of the account name. Only verbs ignore case.
+    const size_t start = !cmd.empty() && cmd.front()=='/' ? 1 : 0;
+    if (_strnicmp(cmd.c_str()+start,"admin",5)==0 &&
+        (cmd.size()==start+5 || cmd[start+5]==' '))
+        return "admin"+cmd.substr(start+5);
     CharLowerBuffA(cmd.data(),DWORD(cmd.size()));
     if (cmd.empty() || cmd=="status" || cmd=="players" || cmd=="clock pause" || cmd=="clock resume" ||
         cmd=="restart" || cmd=="quit")
         return cmd;
-    if (cmd=="help") log("status    players    clock pause    clock resume    restart    quit    hide    help");
+    if (cmd=="help") {
+        log("status    players    clock pause    clock resume    restart    quit    hide    help");
+        log("/admin list    /admin set Name    /admin remove Name");
+    }
     else if (cmd=="hide") window->send("!hide");
     else log("Unknown command. Type help for commands.");
     return {};

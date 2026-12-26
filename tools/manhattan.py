@@ -1,6 +1,6 @@
 """Author the four city collections and the editable Manhattan study.
 
-Run with a fresh 0.11.0 build that includes the city shader. Output goes to
+Run with a fresh 0.11.1 build that includes the city shader. Output goes to
 build/manhattan. Only use --install on an unused preview installation.
 """
 from pathlib import Path

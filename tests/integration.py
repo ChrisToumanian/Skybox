@@ -23,6 +23,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.admin_capable = self.world[-1] == "ADMIN"
+        if self.admin_capable:
+            self.world.pop()
         self.analog_capable = self.world[-1] == "ANALOG"
         if self.analog_capable:
             self.world.pop()
@@ -484,7 +487,15 @@ def check(source, path):
             with subprocess.Popen([exe, "--probe", str(port), dest]) as result:
                 try:
                     deadline = time.monotonic() + 70
+                    chat_sent = False
                     while result.poll() is None and time.monotonic() < deadline:
+                        if not chat_sent and (client / "engine" / "ready-for-chat").exists():
+                            a.send("CHAT Heading up to the lookout?")
+                            while (row := b.read())[0] != "CHAT":
+                                pass
+                            assert row[1] == "Scout"
+                            b.send("CHAT Sure, let\u2019s take the forest trail.")
+                            chat_sent = True
                         if (client / "engine" / "ready-for-pack").exists():
                             sample = Path(__file__).resolve().parents[1] / "examples" / "Celadon-Vase.skypack"
                             shutil.copyfile(sample, path / "assets" / sample.name)

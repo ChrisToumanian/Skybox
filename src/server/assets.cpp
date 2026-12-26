@@ -114,6 +114,12 @@ void AssetHost::permissions() {
 std::string AssetHost::adminNames() {
     return run("host.admins()");
 }
+bool AssetHost::updateAdmin(const std::string& username, bool grant) {
+    // validName permits only ASCII letters, digits, underscores and hyphens.
+    if (!validName(username))
+        return false;
+    return run("host.update_admin('" + username + "'," + (grant ? "True" : "False") + ")") == "ok";
+}
 std::string AssetHost::action(uint32_t player, int key, size_t count, const Hit& h, int material,
                             int glow) {
     // Only typed numbers produced by the server are allowed into this call.

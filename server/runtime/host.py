@@ -47,35 +47,110 @@ def settings(path, schema, defaults=None, content=None):
     return values
 
 
+_player_name = re.compile(r"[A-Za-z0-9_-]{1,16}")
+
+
+def _admin_list(lines):
+    """Parse the single list, retaining line numbers and quoting for edits."""
+    rows = [(i, row) for i, line in enumerate(lines) if (row := line.partition("#")[0].strip())]
+    if not rows:
+        return None, "", []
+    header, key = rows[0]
+    if not key.startswith("admins:"):
+        raise ValueError("Expected admins:")
+    inline = key[7:].strip()
+    if inline:
+        if len(rows) != 1 or not inline.startswith("[") or not inline.endswith("]"):
+            raise ValueError("Expected a single list")
+        items = [item.strip() for item in inline[1:-1].split(",")]
+        if not items[-1]:  # Empty list or trailing comma.
+            items.pop()
+        tokens = [(header, item) for item in items]
+    else:
+        if any(not row.startswith("- ") for _, row in rows[1:]):
+            raise ValueError("Expected list items")
+        tokens = [(i, row[2:].strip()) for i, row in rows[1:]]
+    entries = []
+    for i, token in tokens:
+        name = token[1:-1] if len(token) >= 2 and token[0] in "'\"" and token[-1] == token[0] else token
+        if not _player_name.fullmatch(name):
+            raise ValueError("Invalid admin name")
+        entries.append((i, token, name))
+    return header, inline, entries
+
+
 def admins():
     """Read a single YAML string list. Empty or malformed files grant no access."""
     path = root.parent / "admins.yaml"
     try:
         if not path.exists():
-            path.write_text("admins: []\n", encoding="utf-8")
-        rows = [line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8-sig").splitlines()]
-        lines = [row for row in rows if row]
-        if not lines or not lines[0].startswith("admins:"):
-            return ""
-        value = lines[0][7:].strip()
-        if value:
-            if len(lines) != 1 or not value.startswith("[") or not value.endswith("]"):
-                return ""
-            names = [name.strip() for name in value[1:-1].split(",") if name.strip()]
-        else:
-            if any(not row.startswith("- ") for row in lines[1:]):
-                return ""
-            names = [row[2:].strip() for row in lines[1:]]
-        result = []
-        for name in names:
-            if len(name) >= 2 and name[0] in "'\"" and name[-1] == name[0]:
-                name = name[1:-1]
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", name):
-                return ""
-            result.append(name)
-        return " ".join(result)
-    except (OSError, UnicodeError):
+            with path.open("x", encoding="utf-8") as file:
+                file.write("admins: []\n")
+        _, _, entries = _admin_list(path.read_text(encoding="utf-8-sig").splitlines())
+        return " ".join(name for _, _, name in entries)
+    except (OSError, ValueError):
         return ""
+
+
+def _edit_admins(text, username, grant):
+    lines = text.splitlines(keepends=True)
+    header, inline, entries = _admin_list(lines)
+    if grant == any(name == username for _, _, name in entries):
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if header is None:
+        if text and not text.endswith(("\r", "\n")):
+            text += newline
+        return text + f'admins: ["{username}"]' + newline
+    if inline:
+        items = [token for _, token, name in entries if name != username]
+        if grant:
+            items.append(f'"{username}"')
+        lines[header] = lines[header].replace(inline, "[" + ", ".join(items) + "]", 1)
+    elif grant:
+        last = entries[-1][0] if entries else header
+        indent = lines[last][:len(lines[last]) - len(lines[last].lstrip())]
+        if not entries:
+            indent += "  "
+        if not lines[last].endswith(("\r", "\n")):
+            lines[last] += newline
+        lines.insert(last + 1, f'{indent}- "{username}"' + newline)
+    else:
+        for i, _, name in entries:
+            if name == username:
+                # Retain a trailing comment as its own line.
+                lines[i] = re.sub(r"^([ \t]*)-[^#]*", r"\1", lines[i]) if "#" in lines[i] else ""
+        if all(name == username for _, _, name in entries):
+            lines[header] = lines[header].replace("admins:", "admins: []", 1)
+    return "".join(lines)
+
+
+def update_admin(username, grant):
+    """Replace the list atomically, leaving malformed or externally edited files alone."""
+    if not _player_name.fullmatch(username):
+        return "failed"
+    path = root.parent / "admins.yaml"
+    temporary = None
+    try:
+        raw = path.read_bytes()
+        encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+        text = raw.decode(encoding)
+        updated = _edit_admins(text, username, grant)
+        if updated == text:
+            return "ok"
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            temporary = pathlib.Path(file.name)
+            file.write(updated.encode(encoding))
+        if path.read_bytes() != raw:
+            return "changed"
+        temporary.replace(path)
+        return "ok"
+    except (OSError, ValueError) as exc:
+        objects.messages.append(f"Could not update admins.yaml: {exc}")
+        return "failed"
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
 
 
 def world(name_only=False):

@@ -1341,12 +1341,14 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     cameraDepth(false);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     ActiveTexture(texture0);
-    if (state.page == Page::Play && state.showTags && planet.avatars && !v.visitors.empty())
+    if (state.page == Page::Play && planet.avatars &&
+        ((state.showTags && !v.visitors.empty()) || !state.speech.empty() || !ui.bubbles.empty()))
     {
         Body camera = v.body;
         // The view pivot drops when seated and follows the scaled hull.
         camera.foot = camera.foot + (v.eye()-camera.eye());
-        ui.drawTags(w, h, camera, v.yaw, v.pitch, v.visitors, tags);
+        ui.drawTags(w, h, camera, v.yaw, v.pitch, v.visitors, thirdPerson ? &v.self : nullptr,
+                    state, tags);
     }
     ui.draw(w, h, state, blocks);
     overlay.use();

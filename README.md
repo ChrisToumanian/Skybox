@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.11.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.11.1 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.11.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.11.1-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.11.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.11.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.11.1-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.11.1`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -111,6 +111,8 @@ Walking into another player nudges them slightly. Keep moving to slide around th
 
 Press **Enter** to open chat, type a message and press **Enter** again to send it to everyone. Use the wheel over the chat window to read up to 200 messages. **Esc** closes the draft. Joining and leaving produce short notices such as “Chris joined”. The server logs public messages, limited to 180 UTF-16 units.
 
+Player names float above each traveler without a background. Messages shorter than 100 characters also appear briefly in a bubble above the speaker. You can see your own bubble in third person. Longer messages stay in the chat pane. Each new message replaces the last bubble from that player.
+
 Press **/** to start a command. Commands and replies are private. Admin commands appear in red-orange.
 
 | Command | Action |
@@ -121,6 +123,9 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 | `/set tp Desert Lookout` | Create a public map marker at your feet. Use the same name again to move it (admin). |
 | `/tp Desert Lookout` | Travel to a named marker. Spaces work without quotes. |
 | `/tp Spawn` | Return to the shared spawn once it has been set. |
+| `/admin list` | List administrators privately (admin only) |
+| `/admin set Chris` | Grant administrator access to Chris (admin only) |
+| `/admin remove Chris` | Revoke administrator access from Chris (admin only) |
 | `/clear` | Clear local chat history |
 | `/disconnect` | Return to the connection screen |
 | `/quit` | Close this client |
@@ -173,7 +178,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.11.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.11.1\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -343,7 +348,7 @@ The mask is a plain ASCII file at the archive root with 32 lines of eight hexade
 | R in Building | Switch TV power, toggle table glow, change a finish or cycle wood colors |
 | Enter / Esc while editing | Save and end selection |
 | Y with permission | Toggle flight. Space rises and Shift descends. |
-| F1 | Toggle controls |
+| F1 | Show or hide controls in Play, Build or Edit. The Building column lists tools and Shift shortcuts. |
 | F2 | Save a PNG in `engine/photos` |
 | F11 | Toggle borderless fullscreen |
 | Esc | Close an open panel or toggle the menu. Keep the current bar. |
@@ -494,6 +499,10 @@ The server records timestamps in local time for joins, departures, world chat, e
 
 ### Admins and Environment
 
+To appoint the first administrator, type `/admin set Chris` in the **server console**, replacing Chris with the exact username. Existing administrators can also run `/admin list`, `/admin set Name` and `/admin remove Name` in game chat. Replies are private. Changes take effect immediately for connected players and persist in `admins.yaml` after a restart. The console can restore access even if the last administrator steps down.
+
+**Use admin privileges on trusted servers.** Skybox identifies players by username without verifying ownership. Someone who joins with an absent administrator’s exact name gets their privileges.
+
 `admins.yaml` starts with `admins: []`. Set it to `admins: ["PlayerOne", "PlayerTwo"]` or use a list like this one.
 
 ```yaml
@@ -531,7 +540,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | walk_mps | 4.4 | Walk speed in metres per second |
 | sprint_mps | 6.4 | Sprint speed in metres per second |
 | ocean | true | Generate the coastal world. False or a missing key restores 0.1 desert terrain and its save. |
-| day_minutes | 45 | Real minutes per day. Zero freezes the sun. |
+| day_minutes | 45 | Real minutes per day. Zero starts with a fixed sun. Setting the time in Environment starts a running day at the configured length, or 45 minutes if zero. |
 | start_hour | 6.75 | Prime meridian hour at server start, from 0 to 24 |
 | weather | 0 | 0 local weather, 1 clear, 2 rain, 3 thunderstorm, 4 fog, 5 blowing dust |
 | avatars | true | Share nearby travelers within 180 metres |
@@ -609,16 +618,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.11.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.11.1`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py` and `tools/starters.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.11.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.11.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.11.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py` and `tools/starters.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.1 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.11.1 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.11.1 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.1 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.11.1 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.11.0"
+$package = ".\dist\Skybox-0.11.1"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package

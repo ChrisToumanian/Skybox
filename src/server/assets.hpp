@@ -12,6 +12,7 @@ struct AssetHost {
     AssetHost();
     ~AssetHost();
     std::string adminNames();
+    bool updateAdmin(const std::string& username, bool grant);
     void permissions();
     std::string scanAssets();
     std::string diagnostics();

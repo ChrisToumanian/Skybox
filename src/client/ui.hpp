@@ -6,6 +6,7 @@
 #include "wardrobe.hpp"
 #include "seating.hpp"
 #include <utility>
+#include <map>
 namespace skybox {
 enum class CursorGlyph { Wheel, Paddle, Seat, PowerOn, PowerOff, OpenDoor, CloseDoor, Edit, Trash, Count };
 CursorGlyph interactionGlyph(int slot, bool powered, bool passenger, bool isDoor);
@@ -104,6 +105,13 @@ struct UiState {
         bool adminCommand=false;
     };
     std::vector<ChatLine> chat;
+    // One live line per speaker, independent of scrollback and the chat panel.
+    struct Speech {
+        std::wstring text;
+        double until;
+    };
+    std::map<std::string, Speech> speech;
+    double chatTime = 0;
     std::wstring chatInput;
     bool chatting = false, chatVisible = false;
     unsigned chatRevision = 0;
@@ -324,8 +332,16 @@ struct Ui {
     GLuint texture = 0, tagAtlas = 0;
     std::vector<std::string> tagNames;
     std::vector<int> tagWidths;
+    struct Bubble {
+        GLuint texture = 0;
+        int width = 0, height = 0;
+        std::wstring text;
+        void render(const std::wstring& line);
+    };
+    std::map<std::string, Bubble> bubbles;
     void drawTags(int w, int h, const Body& camera, double yaw, double pitch,
-                  const std::vector<Visitor>& people, gl::Program& shader);
+                  const std::vector<Visitor>& people, const Visitor* self,
+                  const UiState& state, gl::Program& shader);
     std::future<cartography::RegionImage> pendingMap, pendingDetail;
     cartography::RegionImage atlas, detail;
     Planet mapPlanet{};

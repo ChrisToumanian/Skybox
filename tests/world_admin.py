@@ -13,6 +13,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from integration import host, Client, edit_pack
 
 
+def local_hour(env, foot, elapsed):
+    # ENV carries the reference hour at world time zero. A new weather
+    # front's START timestamp is the exact world time of the same command.
+    longitude = math.atan2(foot[2], foot[0])
+    return (float(env[1]) + elapsed * .4 / float(env[2]) - longitude * 12 / math.pi) % 24
+
+
 def transition(client, seed):
     msg = client.read("PLANET")
     assert msg[2] == str(seed)
@@ -60,35 +67,44 @@ def check(stage, folder):
             b.read("WORLD_ERROR")
         b.send("TELEPORT .9 .4")
         b.read("NOTE")
-        a.send("ENV 1440 1 7")
-        a.read("WORLD_ERROR")
-        time.sleep(.3)
+        for cmd in ("ENV 1440 1 7", "ENV 840 2 3"):
+            a.send(cmd)
+            a.read("WORLD_ERROR")
+            time.sleep(.3)
+        # Older clients send 1 in the legacy pause field. The configured
+        # day length still applies when setting the clock or changing weather.
         a.send("ENV 1110 1 3")
         env = a.read("ENV")
-        assert env == b.read("ENV") and env[2:5] == ["0","0","1"] and env[8:10] == ["3","START"] and float(env[10]) > 0
-        lon = math.atan2(a.foot[2], a.foot[0])
-        assert abs((float(env[1])-lon*12/math.pi)%24-18.5) < .001
+        assert env == b.read("ENV") and env[2:5] == ["23", "0", "1"]
+        assert env[8:10] == ["3", "START"] and float(env[10]) > 0
+        assert abs(local_hour(env, a.foot, float(env[10])) - 18.5) < .001
         assert math.dist([x/math.hypot(*a.foot) for x in a.foot], list(map(float,env[5:8])))<.0001
         a.read("WORLD_OK")
         with contextlib.closing(Client(port, "Late")) as late:
             assert late.environment == env and late.world[2:5] == env[1:4]
         time.sleep(.3)
         a.send("ENV -1 1 2")
-        rain=a.read("ENV")
-        assert rain == b.read("ENV") and rain[1]==env[1] and rain[8]=="2" and float(rain[10]) > float(env[10])
+        rain = a.read("ENV")
+        assert rain == b.read("ENV") and rain[1:4] == env[1:4]
+        assert rain[8:10] == ["2", "START"] and float(rain[10]) > float(env[10])
         a.read("WORLD_OK")
         time.sleep(.3)
         a.send("ENV 840 1 -1")
-        clock=a.read("ENV")
-        assert clock==b.read("ENV") and clock[4:]==rain[4:]
+        clock = a.read("ENV")
+        assert clock == b.read("ENV") and clock[2:] == rain[2:]
         a.read("WORLD_OK")
         time.sleep(.3)
         a.send("ENV -1 0 0")
-        assert a.read("ENV") == b.read("ENV")
+        clear = a.read("ENV")
+        assert clear == b.read("ENV") and clear[1:4] == clock[1:4] and clear[4] == "0"
         a.read("WORLD_OK")
         with contextlib.closing(Client(port, "Later")) as late:
-            assert late.world[3:5] == ["23", "0"]
-        print("PASS: non-admin denial, clock freeze, resume, original day length, weather and later joins")
+            assert late.world[2:5] == clock[1:4]
+            # A clock-only command keeps the rain's earlier timestamp. The
+            # requested 14:00 must fall between that event and the late join.
+            assert local_hour(clock, a.foot, float(rain[10])) < 14
+            assert local_hour(clock, a.foot, float(late.world[6])) > 14
+        print("PASS: non-admin denial, running 23-minute days, weather-only changes and later joins")
         yaml.write_text(yaml.read_text().replace("allow_flight: false", "allow_flight: true"))
         assert b.read("FLIGHT")[1:] == ["0","0","1","0"]
         a.read("FLIGHT")
@@ -212,6 +228,18 @@ def check(stage, folder):
         assert math.dist(here,end)>1.5
         print("PASS: two clients slide past each other and receive the small server-side shove")
     print("PASS: rejected corrupt world, two-client transition, stale command filtering, restored save and seed")
+
+    yaml.write_text(yaml.read_text().replace("day_minutes: 23", "day_minutes: 0"))
+    admins.write_text("admins: [Scout]\n")
+    with host(folder, port, "Dune") as (a, b):
+        assert a.world[3] == b.world[3] == "0"
+        a.send("ENV 390 1 2")
+        env = a.read("ENV")
+        assert env == b.read("ENV") and env[2] == "45"
+        assert env[8:10] == ["2", "START"]
+        assert abs(local_hour(env, a.foot, float(env[10])) - 6.5) < .001
+        a.read("WORLD_OK")
+        print("PASS: setting time starts a 45-minute day on a world configured with day_minutes: 0")
 
 
 if __name__ == "__main__":

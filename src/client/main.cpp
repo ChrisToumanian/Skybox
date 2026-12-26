@@ -198,7 +198,7 @@ class Game {
     }
     View view;
     WildlifeView wildlife;
-    bool wildCapable=false,analogCapable=false;
+    bool wildCapable=false,analogCapable=false,adminCapable=false;
     Vec previousFoot;
     UiState ui;
     Visuals visuals;
@@ -811,6 +811,7 @@ class Game {
             sequence = 0;
             pending.clear();
             nearby.clear();
+            ui.speech.clear();
             clearRegion();
             view = {};
             landmarks.clear();
@@ -892,6 +893,7 @@ class Game {
             canUndo = bool(data >> capability) && capability == "UNDO_DELETE";
             wildCapable = bool(data >> capability) && capability == "WILD";
             analogCapable = bool(data >> capability) && capability == "ANALOG";
+            adminCapable = bool(data >> capability) && capability == "ADMIN";
             planet.foliageRules.clear();
             bearing.reset();
             ui.travelPins.clear();
@@ -943,6 +945,7 @@ class Game {
             std::string name,action;
             if (!(data >> name >> action) || !validName(name) || (action!="joined" && action!="left"))
                 return false;
+            if (action == "left") ui.speech.erase(name);
             std::string noticeText=name+" "+action;
             chatLine(L"",std::wstring(noticeText.begin(),noticeText.end()));
         } else if (key == "CHAT") {
@@ -951,6 +954,14 @@ class Game {
             std::getline(data, text);
             auto body = chatText(text);
             if (body.empty()) return false;
+            // chatText has validated UTF-8. Count code points, so an
+            // emoji encoded as a surrogate pair uses just one character.
+            auto length = std::count_if(body.begin(), body.end(),
+                                        [](wchar_t c) { return !IS_LOW_SURROGATE(c); });
+            if (length < 100)
+                ui.speech[sender] = {body, now() + 4.5 + .035 * length};
+            else
+                ui.speech.erase(sender);
             chatLine({sender.begin(),sender.end()},std::move(body));
         } else if (key == "NOTE") {
             const auto note=line.substr(5,80);
@@ -1075,6 +1086,7 @@ class Game {
             finishMiddleWalk();
             pending.clear();
             nearby.clear();
+            ui.speech.clear();
             view.visitors.clear();
             orbit = view.yaw = 0;
             view.self = {};
@@ -1458,7 +1470,12 @@ class Game {
     }
     void simulate(double dt) {
         syncCursor();
-        ui.chatVisible = now() < chatUntil;
+        ui.chatTime = now();
+        ui.chatVisible = ui.chatTime < chatUntil;
+        for (auto it = ui.speech.begin(); it != ui.speech.end();) {
+            if (it->second.until <= ui.chatTime) it = ui.speech.erase(it);
+            else ++it;
+        }
         view.seconds = now() - epoch;
         view.self.clock = view.seconds;
         pad=gamepad.poll(!testing && boatId && ui.page==Page::Play && !ui.chatting && !ui.menu() &&
@@ -2238,6 +2255,7 @@ class Game {
     }
     void panel(Page page) {
         clearInput();
+        ui.help = false;
         ui.page = page;
         ui.hover = hitButton(win.w, win.h, ui.mx, ui.my, ui);
         if (page == Page::Map) {
@@ -2396,7 +2414,7 @@ class Game {
         if (!net || !ui.admin || !ui.inWorld || pendingEnvironment || now() < nextAdmin) return;
         auto& d = ui.world;
         if (worldDirty()) {
-            net->sendLine("ENV", d.changed ? d.minute : -1, planet.dayMinutes == 0, d.weatherChanged ? d.weather : -1);
+            net->sendLine("ENV", d.changed ? d.minute : -1, !d.changed && planet.dayMinutes == 0, d.weatherChanged ? d.weather : -1);
             d.changed = d.weatherChanged = false;
             pendingEnvironment = true;
         } else if (d.waiting && !d.sent) {
@@ -2760,6 +2778,23 @@ class Game {
             else if (text == L"/sleep") rest(2);
             else if (text == L"/kneel") rest(3);
             else if (text == L"/disconnect") menu();
+            else if (text == L"/admin" || text.rfind(L"/admin ",0) == 0) {
+                if (!ui.admin)
+                    chatLine(L"",L"Administrator access required.",true);
+                else if (!adminCapable)
+                    chatLine(L"",L"This server doesn't support /admin.",true);
+                else if (net) {
+                    std::string args;
+                    for (size_t i = 6; i < original.size(); ++i) {
+                        if (original[i] > 127) {
+                            chatLine(L"",L"Use letters A-Z, numbers, underscores or hyphens in a username.",true);
+                            return;
+                        }
+                        args += char(original[i]);
+                    }
+                    net->sendLine("ADMIN",args);
+                }
+            }
             else if (text==L"/tp" || text.rfind(L"/tp ",0)==0 ||
                      text==L"/set tp" || text.rfind(L"/set tp ",0)==0) {
                 const bool set=text[1]==L's';
@@ -2789,6 +2824,7 @@ class Game {
             }
             else if (text == L"/clear") {
                 ui.chat.clear();
+                ui.speech.clear();
                 ++ui.chatRevision;
             } else if (text == L"/help") {
                 chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/disconnect   Leave world      /quit   Exit Skybox");
@@ -2802,6 +2838,8 @@ class Game {
                     chatLine(L"",names);
                 }
                 chatLine(L"", L"/setspawn   Set the starting point for new players   (admin)",true);
+                if (ui.admin && adminCapable)
+                    chatLine(L"", L"/admin list     /admin set Name     /admin remove Name",true);
             } else if (text == L"/setspawn") {
                 if (!ui.admin) chatLine(L"", L"/setspawn requires administrator access.",true);
                 else if (!spawnCommand && net && !ui.world.waiting) {
@@ -2832,6 +2870,12 @@ class Game {
         }
     }
     void keyDown(int key) {
+        if (ui.scene() && !ui.chatting && (key == VK_F1 || (ui.help && key == VK_ESCAPE))) {
+            finishMiddleWalk();
+            ui.help = !ui.help;
+            pointer(ui.mx,ui.my);
+            return;
+        }
         if (ui.buildMode() && key==VK_SHIFT) {
             editShift(true);
             return;
@@ -2864,6 +2908,7 @@ class Game {
         if (ui.page == Page::Play && key == VK_RETURN) {
             clearInput();
             ui.chatting = true;
+            ui.help = false;
             ui.playerOpen = ui.backpackOpen = false;
             syncCursor();
             return;
@@ -2888,7 +2933,7 @@ class Game {
         }
         if (ui.scene() || ui.page == Page::Map)
             key = ui.logical(key);
-        if (ui.page == Page::Play && (key == 'W' || key == 'S' || key == VK_F1))
+        if (ui.page == Page::Play && (key == 'W' || key == 'S'))
             finishMiddleWalk();
         if (key == VK_F11) {
             win.fullscreen();
@@ -3023,9 +3068,6 @@ class Game {
         switch (key) {
         case VK_ESCAPE:
             panel(Page::Paused);
-            break;
-        case VK_F1:
-            ui.help = !ui.help;
             break;
         case VK_F2:
             snap = true;
@@ -3976,6 +4018,51 @@ class Game {
             view.visitors[1].name != "Juniper")
             throw std::runtime_error("Visitor usernames missing");
         capture("players");
+        if (fs::exists(home() / "test-live")) {
+            const auto lines = ui.chat.size();
+            const double previousUntil = chatUntil;
+            std::ofstream(home() / "ready-for-chat") << "ready";
+            waitFor([&] { return ui.chat.size() >= lines + 2; });
+            if (ui.chat[lines].sender != L"Scout" || ui.chat[lines].body != L"Heading up to the lookout?" ||
+                ui.chat[lines+1].sender != L"Juniper" ||
+                ui.chat[lines+1].body != L"Sure, let\u2019s take the forest trail.")
+                throw std::runtime_error("Missing conversation in chat");
+            capture("talking");
+            const auto& bubbles = renderer->ui.bubbles;
+            for (size_t i = 0; i < view.visitors.size(); ++i) {
+                const auto& name = view.visitors[i].name;
+                auto it = bubbles.find(name);
+                if (it == bubbles.end() || !it->second.texture ||
+                    it->second.text != ui.chat[lines+i].body)
+                    throw std::runtime_error("Missing speech bubble for " + name);
+            }
+
+            // Use the same packet handler without waiting for the server's chat cooldown.
+            // 98 letters and a tree are 99 code points, but 100 UTF-16 units.
+            const auto packet = "CHAT Scout " + std::string(98, 'x') + u8"\U0001F332";
+            const auto body = std::wstring(98, L'x') + L"\U0001F332";
+            if (!receive(packet) || !ui.speech.count("Scout") || ui.speech.at("Scout").text != body)
+                throw std::runtime_error("99-character speech did not replace Scout's bubble");
+            capture("talking-long");
+            if (!receive(packet + "!") || ui.chat.back().body != body + L"!" ||
+                ui.speech.count("Scout") || !ui.speech.count("Juniper"))
+                throw std::runtime_error("100-character message should appear only in chat");
+            if (!receive("CHAT " + sessionName + " I'll meet you there.")) throw std::runtime_error("Local speech");
+            capture("talking-local");
+            if (!bubbles.count(sessionName) || bubbles.count("Scout"))
+                throw std::runtime_error("Local speech or retired texture");
+            ui.speech.clear();
+            ui.chat.resize(lines);
+            chatUntil = previousUntil;
+            ui.chatVisible = now() < chatUntil;
+            ++ui.chatRevision;
+            report << "PASS: two live speech bubbles and the Unicode length limit" << std::endl;
+        }
+        keyDown(VK_F1);
+        if (!ui.help) throw std::runtime_error("F1 did not show controls");
+        capture("controls");
+        keyDown(VK_F1);
+        if (ui.help) throw std::runtime_error("F1 did not hide controls");
         dispatch(WM_MOUSEWHEEL, MAKEWPARAM(0,-3*WHEEL_DELTA), 0);
         updateCamera(.5);
         if (zoom < 1 || dot(view.self.forward,view.body.axes.forward(view.yaw,view.pitch)) < .9999)
@@ -4238,6 +4325,12 @@ class Game {
         if (!ui.tool || ui.material != 2) throw std::runtime_error("Item shortcut");
         keyDown('E');
         if (ui.menu() || !ui.buildMode()) throw std::runtime_error("E hid build controls");
+        keyDown(VK_F1);
+        if (!ui.help || canPoint()) throw std::runtime_error("Missing build help or click through");
+        capture("build-help");
+        keyDown(VK_ESCAPE);
+        if (ui.help || !ui.buildMode() || !ui.tool || ui.material != 2)
+            throw std::runtime_error("Build help changed the selected item");
         keyDown('E');
         mouseClick(BuildingTab);
         if (!ui.catalog() || canPoint()) throw std::runtime_error("Inventory input leaked");
@@ -5207,7 +5300,9 @@ class Game {
         character(0x2600);
         keyDown(VK_RETURN);
         waitFor([&] { return !ui.chat.empty() && !ui.chat.back().sender.empty(); });
-        if (ui.chat.back().body != L"Meet at the pier?\u2600") throw std::runtime_error("Chat echo");
+        if (ui.chat.back().body != L"Meet at the pier?\u2600" || !ui.speech.count(sessionName) ||
+            ui.speech.at(sessionName).text != ui.chat.back().body)
+            throw std::runtime_error("Chat echo or local speech bubble");
         auto beforeHelp=ui.chat.size();
         character('/');
         for (char c : std::string("help")) character(c);
@@ -5217,12 +5312,17 @@ class Game {
         capture("chat");
         keyDown(VK_ESCAPE);
         const bool listsDestinations=ui.canTeleport && !landmarks.empty();
-        if (ui.chat.size()!=beforeHelp+4+listsDestinations ||
+        if (ui.chat.size()!=beforeHelp+4+listsDestinations+(ui.admin && adminCapable) ||
             (listsDestinations && ui.chat[beforeHelp+3].body.find(L"/go ")!=0) ||
             ui.chat[beforeHelp+1].body.find(L"/tp ")!=0 ||
             ui.chat[beforeHelp+2].body.find(L"/set tp ")!=0 || !ui.chat[beforeHelp+2].adminCommand ||
             !ui.chat.back().adminCommand || ui.chatting || ui.page!=Page::Play)
             throw std::runtime_error("Command help or chat cancel");
+        for (char c : std::string("/admin list")) character(c);
+        keyDown(VK_RETURN);
+        waitFor([&] { return ui.chat.back().body.find(L"Admins: ")==0; });
+        if (!ui.chat.back().adminCommand || ui.chat.back().body.find(L"Ranger_8")==std::wstring::npos)
+            throw std::runtime_error("Private admin list");
         Sleep(300);
         for (char c : std::string("/setspawn")) character(c);
         keyDown(VK_RETURN);

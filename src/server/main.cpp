@@ -807,7 +807,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -1235,9 +1235,56 @@ class Server {
             fail("Could not load this seed. Check the server console.");
         }
     }
+    // The host console is trusted, including when the list starts empty.
+    // In-game calls arrive here only after administer checks live permissions.
+    void adminCommand(std::istringstream& input, Peer* caller = nullptr) {
+        auto reply = [&](const std::string& text) {
+            if (caller) caller->net.sendLine("NOTE", text);
+            else console.log(text);
+        };
+        std::string action, name, extra;
+        input >> action;
+        if (!caller) refreshAdmins();
+        if (_stricmp(action.c_str(),"list")==0 && !(input >> extra)) {
+            std::vector<std::string> names(admins.begin(), admins.end());
+            std::sort(names.begin(), names.end());
+            if (names.empty()) return reply("Admins: none");
+            std::string line;
+            for (const auto& entry : names) {
+                // Older clients display at most 80 characters of each NOTE.
+                if (line.size() + 2 + entry.size() > 78) {
+                    reply(line);
+                    line.clear();
+                }
+                line += (line.empty() ? "Admins: " : ", ") + entry;
+            }
+            return reply(line);
+        }
+        bool grant = _stricmp(action.c_str(),"set")==0;
+        if ((!grant && _stricmp(action.c_str(),"remove")!=0) ||
+            !(input >> name) || !validName(name) || input >> extra)
+            return reply("Usage: /admin list, /admin set Name, /admin remove Name");
+        if (grant) {
+            for (const auto& peer : players) {
+                if (!peer.ready || _stricmp(peer.label.c_str(),name.c_str())!=0) continue;
+                if (peer.name.empty()) return reply("Guests must choose a username first.");
+                if (peer.name != name) return reply("Names are case-sensitive. Use " + peer.name + ".");
+            }
+        }
+        if (admins.count(name) == size_t(grant))
+            return reply(name + (grant ? " is already an admin." : " is not an admin."));
+        if (!cfg.updateAdmin(name,grant))
+            return reply("Could not update admins.yaml. Check the file and try again.");
+        refreshAdmins();
+        if (admins.count(name) != size_t(grant))
+            return reply("Check admins.yaml. The change could not be verified.");
+        std::string result = std::string(grant ? "Added admin " : "Removed admin ") + name + ".";
+        if (caller) console.log(caller->label + " / " + result);
+        reply(result);
+    }
     void administer(Peer& p, std::istringstream& input, const std::string& command) {
         const bool pin = command=="SETTP";
-        const char* failure = pin ? "NOTE" : "WORLD_ERROR";
+        const char* failure = (pin || command=="ADMIN") ? "NOTE" : "WORLD_ERROR";
         if (Clock::now() - p.management < std::chrono::milliseconds(250)) {
             p.net.sendLine(failure, "Wait a moment before applying more changes.");
             return;
@@ -1249,6 +1296,7 @@ class Server {
             p.net.sendLine(failure, "Administrator access required.");
             return;
         }
+        if (command == "ADMIN") return adminCommand(input, &p);
         std::string extra;
         if (command == "SETSPAWN" || pin) {
             Body site=dismountedPosition(p);
@@ -1307,8 +1355,11 @@ class Server {
         double hour = minute < 0 ? localHour(planet,elapsed,p.body.foot) : minute/60.;
         // The clock describes the sun over the prime meridian. A time entered
         // by the host is solar time at the host's server-verified position.
-        if (minute >= 0 || (planet.dayMinutes == 0) != bool(paused)) {
-            planet.dayMinutes = paused ? 0. : normalDay;
+        // Older clients send the previous pause flag with every edit.
+        // A time selection always resumes the day. Weather alone never
+        // changes the clock, even for hosts using the console to pause.
+        if (minute >= 0) {
+            planet.dayMinutes = normalDay;
             planet.hour = 0.;
             planet.hour = wrapHour(hour-localHour(planet,elapsed,p.body.foot));
         }
@@ -1318,7 +1369,7 @@ class Server {
         p.net.sendLine("WORLD_OK");
         console.log(p.label + " set time to " + std::to_string(int(hour)) +
                     (int(hour*60)%60 < 10 ? ":0" : ":") + std::to_string(int(hour*60)%60) +
-                    (paused ? " (frozen)" : " (running)") + ", local weather " + std::to_string(weatherChoice(planet,world.fronts,p.body.foot,elapsed)) + ".");
+                    (planet.dayMinutes == 0 ? " (frozen)" : " (running)") + ", local weather " + std::to_string(weatherChoice(planet,world.fronts,p.body.foot,elapsed)) + ".");
     }
     void vehicleTick(Peer& p,Block* mount,const Motion& m) {
         if (!mount) { leaveVehicle(p); return; }
@@ -1401,7 +1452,7 @@ class Server {
                     other.net.sendLine("CHAT", p.label, text);
             return true;
         }
-        if (kind == "ENV" || kind == "REGENERATE" || kind == "SETSPAWN" || kind == "SETTP") {
+        if (kind == "ADMIN" || kind == "ENV" || kind == "REGENERATE" || kind == "SETSPAWN" || kind == "SETTP") {
             administer(p, s, kind);
             if (p.sync) moved = false;
             return true;
@@ -1849,7 +1900,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.11.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.11.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1857,6 +1908,9 @@ public:
             auto cmd = console.command();
             if (cmd == "status" || cmd == "players") {
                 status();
+            } else if (cmd == "admin" || cmd.rfind("admin ",0)==0) {
+                std::istringstream input(cmd.substr(5));
+                adminCommand(input);
             } else if (cmd == "clock pause" || cmd == "clock resume") {
                 auto& p = world.planet;
                 const double t = seconds(), current = hourAt(p,t);

@@ -243,8 +243,15 @@ struct Layout {
         Y = H * .69f;
     }
     static constexpr float swatchStep = 26, paletteSide = 3*swatchStep+12, columnPitch = 66;
-    float settingsTop(const UiState& a) const {
-        return H * .5f - (a.keyPage ? 186.f : 164.f);
+    static constexpr float guideWidth = 368;
+    RectF settingsPanel(const UiState& a) const {
+        const float width = 456 + (a.keyPage && !a.controllerPage ? guideWidth : 0);
+        const float height = a.keyPage ? 432.f : 388.f;
+        return {(W - width) * .5f, (H - height) * .5f, width, height};
+    }
+    static RectF helpPanel(const UiState& a) {
+        if (!a.inVehicle) return {25, 25, 337 + guideWidth, 524};
+        return {25, 25, 337, a.drivingCar ? 296.f : a.passenger ? 176.f : 216.f};
     }
     // Span whole inventory columns so no partial neighbor or cut-off
     // label peeks out from behind the expanded tile.
@@ -406,7 +413,8 @@ struct Layout {
             return {};
         }
         if (a.page == Page::Settings) {
-            float x = W * .5f - 196, y = settingsTop(a);
+            const auto panel = settingsPanel(a);
+            float x = panel.X + 32, y = panel.Y + 30;
             if (id == KeyPanel)
                 return {x + 251, y + 1, 141, 35};
             if (a.keyPage && id != ApplySettings && id != CancelSettings) {
@@ -717,11 +725,70 @@ struct Paint : Layout {
         line(x, y + 187, x + 392, y + 187, 0x35ffffff, 1);
         label("To reverse, stop, release LT and press it again.", x, y + 207, 14, muted);
     }
+    void buildingGuide(const KeySet& keys, RectF panel, bool compact) {
+        const float divider = panel.GetRight() - guideWidth, x = divider + 24;
+        const float inset = compact ? 30.f : 18.f;
+        const float title = panel.Y + (compact ? 47.f : 26.f);
+        const float step = compact ? 17.f : 20.f, size = compact ? 13.f : 14.f;
+        line(divider, panel.Y + inset, divider, panel.GetBottom() - inset, 0x35ffffff, 1);
+        label("Building", x, title, compact ? 24.f : 17.f, ivory, L"Segoe UI Semibold");
+
+        // Settings previews pending rebindings. The editor's Shift and Ctrl
+        // modifiers, unlike Play's Sprint and Dive actions, are fixed keys.
+        auto binding = [&](int logical) {
+            for (size_t i = 0; i < defaultKeys.size(); ++i)
+                if (defaultKeys[i] == logical) return keyName(keys[i]);
+            return keyName(logical);
+        };
+        float y = title + 31;
+        auto hint = [&](const std::string& key, const char* text) {
+            label(key, x, y, size, accent, L"Segoe UI Semibold");
+            label(text, x + 110, y, size, muted);
+            y += step;
+        };
+        hint(binding(VK_TAB), "Switch between Play and Build");
+        hint(binding('E'), "Pick an item from the backpack");
+        hint("1", "Use the attached item");
+        hint("Left click", "Place an item or select an object");
+        hint("Ctrl + click", "Join matching pieces");
+        hint("Right click", "Remove an object or plant");
+        hint("Right drag", "Turn without removing");
+
+        const float gap = compact ? 6.f : 10.f;
+        const float rule = y + (gap - step) * .5f;
+        line(x, rule, panel.GetRight() - inset, rule, 0x25ffffff, 1);
+        y += gap;
+        if (compact) {
+            hint("2 / 3 / 4", "Select / Move / Rotate");
+            hint("5 / 6", "Paint / Stretch");
+        } else {
+            hint("2", "Select an object to edit");
+            hint("3", "Move with arrows or the center");
+            hint("4", "Rotate with the Turn or Tilt ring");
+            hint("5", "Paint with a swatch");
+            hint("6", "Stretch a face or scale a prop");
+        }
+        hint("Wheel on bar", "Cycle through tools");
+        hint(binding('R'), "Change finish, glow or power");
+        hint("Size field", "Enter a size in cm or %");
+        hint("Enter / Esc", "Save and deselect");
+        hint("Ctrl + Z", "Undo an edit or removal");
+
+        y += gap;
+        label("HOLD SHIFT", x, y, 12, ivory, L"Segoe UI Semibold");
+        line(x + 86, y, panel.GetRight() - inset, y, 0x25ffffff, 1);
+        y += step;
+        hint("Mouse wheel", "Turn preview by 15 degrees");
+        hint("Move", "Snap to 10 cm steps");
+        hint("Rotate", "Snap to 15-degree steps");
+        hint("Stretch", "Scale evenly from the base");
+    }
     void settings(const UiState& a) {
         SolidBrush shade(Color(77, 19, 15, 34));
         g.FillRectangle(&shade, 0.f, 0.f, W, H);
-        float x = W * .5f - 196, y = settingsTop(a);
-        surface({x - 32, y - 30, 456, a.keyPage ? 432.f : 388.f});
+        const auto panel = settingsPanel(a);
+        float x = panel.X + 32, y = panel.Y + 30;
+        surface(panel);
         label(a.keyPage ? "Controls" : "Settings", x, y + 17, 24, ivory, L"Segoe UI Semibold");
         bool reconnect = a.inWorld && a.draft != a.player;
         auto r = rect(KeyPanel, a);
@@ -756,6 +823,7 @@ struct Paint : Layout {
             r = rect(Defaults, a);
             keycap(r,a.hover == Defaults);
             label("Defaults", r.X + 49, r.Y + 17, 13, ivory, L"Segoe UI Semibold", true);
+            buildingGuide(a.draftKeys, panel, true);
         } else {
             label("USERNAME", x + 1, y + 71, 12, accent, L"Segoe UI Semibold");
             label(std::to_string(a.draft.size()) + " / 16", x + 343, y + 71, 12, muted, L"Consolas");
@@ -810,7 +878,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.11.0", W - L - 36, H - 43, 13, ivory,
+        label("0.11.1", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1790,7 +1858,9 @@ struct Paint : Layout {
             return true;
         };
         if (a.chatting) {
-            bool admin=_wcsicmp(a.chatInput.c_str(),L"/setspawn")==0 ||
+            bool admin=_wcsicmp(a.chatInput.c_str(),L"/admin")==0 ||
+                       _wcsnicmp(a.chatInput.c_str(),L"/admin ",7)==0 ||
+                       _wcsicmp(a.chatInput.c_str(),L"/setspawn")==0 ||
                        _wcsicmp(a.chatInput.c_str(),L"/set tp")==0 ||
                        _wcsnicmp(a.chatInput.c_str(),L"/set tp ",8)==0;
             row(L">  "+a.chatInput+L"|",admin?0xffff7545:ivory);
@@ -1824,48 +1894,68 @@ struct Paint : Layout {
                 g.Restore(state);
             }
         }
-
-        if (a.help) {
-            const float height = a.inVehicle ? (a.drivingCar ? 296.f : a.passenger ? 176.f : 216.f) : 536.f;
-            surface({25, 25, 337, height});
-            label("Controls", 45, 51, 17, ivory, L"Segoe UI Semibold");
-            int row = 0;
-            auto hint = [&](std::string key, std::string text) {
-                float h = 82 + row++ * 20.f;
-                label(key, 45, h, 14, accent, L"Segoe UI Semibold");
-                label(text, 154, h, 14, muted);
+    }
+    void help(const UiState& a) {
+        const auto panel = helpPanel(a);
+        surface(panel);
+        const float x = panel.X + 20;
+        label("Controls", x, panel.Y + 26, 17, ivory, L"Segoe UI Semibold");
+        float y = panel.Y + 57;
+        auto hint = [&](const std::string& key, const char* text) {
+            label(key, x, y, 14, accent, L"Segoe UI Semibold");
+            label(text, x + 109, y, 14, muted);
+            y += 20;
+        };
+        auto bound = [&](int key, const char* text) { hint(keyName(a.physical(key)), text); };
+        auto separate = [&] {
+            line(x, y - 5, panel.X + 317, y - 5, 0x25ffffff, 1);
+            y += 10;
+        };
+        if (a.inVehicle) {
+            auto pair = [&](int first,int second) {
+                return keyName(a.physical(first))+" / "+keyName(a.physical(second));
             };
-            if (a.inVehicle) {
-                auto pair = [&](int first,int second) {
-                    return keyName(a.physical(first))+" / "+keyName(a.physical(second));
-                };
-                if (!a.passenger) {
-                    hint(pair('W','S'),a.drivingCar ? "Drive / reverse" : "Paddle / reverse");
-                    hint(pair('A','D'),"Steer");
-                }
-                if (a.drivingCar) {
-                    hint(keyName(a.physical('S')),"Brake, press again to reverse");
-                    hint("1","Toggle headlights");
-                    hint("2","Horn");
-                    hint("3","Right vehicle");
-                }
-                hint(std::to_string(a.vehicleActions()),"Exit vehicle");
-                hint(keyName(a.physical('M')),"Map");
-                hint("Left / right drag","Look around");
-            } else {
-                for (int i = 0; i < int(a.bindings.size()); ++i)
-                    hint(keyName(a.bindings[i]), actions[i]);
-                hint("1 - 0", "Actions");
-                hint("1 / 2 - 6", "Place item / build tools");
-                hint("Left / right drag", "Orbit / turn");
-                hint("Middle mouse", "Tap to run, hold and steer");
-                hint("Left click", "Use a door, seat or object");
-                hint("Right click", "Remove while building");
+            if (!a.passenger) {
+                hint(pair('W','S'),a.drivingCar ? "Drive / reverse" : "Paddle / reverse");
+                hint(pair('A','D'),"Steer");
             }
+            if (a.drivingCar) {
+                bound('S',"Brake, press again to reverse");
+                hint("1","Toggle headlights");
+                hint("2","Horn");
+                hint("3","Right vehicle");
+            }
+            hint(std::to_string(a.vehicleActions()),"Exit vehicle");
+            bound('M',"Map");
+            hint("Left / right drag","Look around");
             hint("Wheel", "Zoom / first person");
-            hint("Enter", "World chat");
-            hint("F1 / F2", "Help / Photo");
+        } else {
+            buildingGuide(a.bindings, panel, false);
+            bound('W', "Forward");
+            bound('S', "Back");
+            bound('A', "Left");
+            bound('D', "Right");
+            bound(VK_SPACE, "Jump / rise");
+            bound(VK_SHIFT, "Sprint / descend in flight");
+            bound(VK_CONTROL, "Dive");
+            separate();
+            bound('E', "Backpack");
+            bound('P', "Player gear");
+            bound('F', "Use equipped accessory");
+            bound('M', "Map");
+            bound('V', "Show / hide players");
+            bound('Y', "Fly with permission");
+            hint("1 - 0", "Actions in Play");
+            hint("Left click", "Use a door, seat or object");
+            hint("Left / right drag", "Orbit / turn");
+            hint("Middle mouse", "Tap to run, hold and steer");
+            hint("Wheel", "Zoom / first person");
+            separate();
+            hint("Esc", "Close panel / open menu");
+            hint("F11", "Toggle fullscreen");
         }
+        hint("Enter", "World chat");
+        hint("F1 / F2", "Help / Photo");
     }
 };
 void upload(Bitmap& bitmap, int w, int h) {
@@ -1928,6 +2018,10 @@ void Ui::prepareMap(const Planet& p) {
     pendingMap = std::async(std::launch::async, cartography::make, p, .5, .5, 1.);
 }
 int hitButton(int w, int h, int x, int y, const UiState& a) {
+    if (a.help && a.scene()) {
+        const float scale = float(uiScale(w, h));
+        if (Layout::helpPanel(a).Contains(x / scale, y / scale)) return DockBody;
+    }
     const bool dock = overDock(a,w,h,x,y);
     Layout m(w, h, dock || a.environment());
     auto hit = [&](int id) { return m.rect(id, a).Contains(x / m.s, y / m.s); };
@@ -2076,6 +2170,7 @@ void Ui::loadIcon(int slot, const std::string& png) {
         icon=std::move(copy);
 }
 Ui::~Ui() {
+    for (auto& entry : bubbles) glDeleteTextures(1, &entry.second.texture);
     glDeleteTextures(1, &tagAtlas);
     glDeleteTextures(1, &texture);
     brand.reset();
@@ -2231,21 +2326,73 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
             g.Restore(saved);
         }
         paint.dragged(a);
+        if (a.help && a.scene()) paint.help(a);
     }
     upload(bitmap, w, h);
+}
+// Keep speech separate from the name atlas. A new message from one
+// player should only rasterize that player's words, even in a crowd.
+void Ui::Bubble::render(const std::wstring& line) {
+    if (text == line) return;
+    Font font(L"Segoe UI", 14.f, FontStyleRegular, UnitPixel);
+    StringFormat fmt(StringFormat::GenericDefault());
+    fmt.SetAlignment(StringAlignmentCenter);
+    fmt.SetLineAlignment(StringAlignmentCenter);
+    // Use the same wrapping rectangle for measuring and drawing. This
+    // also lets GDI+ break a long word without splitting a surrogate pair.
+    constexpr float wrap = 252.f;
+    RectF bounds;
+    {
+        Bitmap scratch(1, 1, PixelFormat32bppPARGB);
+        Graphics g(&scratch);
+        Paint measure(2720, 1710, g);
+        g.MeasureString(line.c_str(), int(line.size()), &font,
+                        RectF(0, 0, wrap, 600.f), &fmt, &bounds);
+    }
+    width = std::max(40, int(ceilf(bounds.Width)) + 24);
+    height = int(ceilf(bounds.Height)) + 18;
+    Bitmap bitmap(width*2, height*2, PixelFormat32bppPARGB);
+    {
+        Graphics g(&bitmap);
+        g.Clear(Color(0, 0, 0, 0));
+        Paint paint(2720, 1710, g);
+        float x = width*.5f, bottom = float(height) - 7.f;
+        paint.box({1, 1, float(width)-2, bottom-1}, 9, 0xd91c1c27, 0x68ffeed7, 1);
+        paint.poly({{x-4, bottom}, {x+4, bottom}, {x, bottom+5}}, accent);
+        SolidBrush ink{Color(ivory)};
+        g.DrawString(line.c_str(), int(line.size()), &font,
+                     RectF(x-wrap*.5f, 1.f, wrap, bottom-1), &fmt, &ink);
+    }
+    if (!texture) {
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, texture);
+    }
+    upload(bitmap, width*2, height*2);
+    text = line;
 }
 // Render each short name once. Moving the camera or walking only moves
 // quads, without rasterizing text or replacing the full-screen UI texture.
 void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
-                  const std::vector<Visitor>& people, gl::Program& shader) {
+                  const std::vector<Visitor>& people, const Visitor* self,
+                  const UiState& state, gl::Program& shader) {
+    for (auto it = bubbles.begin(); it != bubbles.end();) {
+        if (!state.speech.count(it->first)) {
+            glDeleteTextures(1, &it->second.texture);
+            it = bubbles.erase(it);
+        } else ++it;
+    }
     const int row = 68, width = 512, count = int(people.size());
-    if (!count || w < 240 || h < 120)
+    if ((!count && !self) || w < 240 || h < 120)
         return;
     glBindTexture(GL_TEXTURE_2D, tagAtlas);
     bool changed = tagNames.size() != people.size();
     for (int i = 0; !changed && i < count; ++i)
         changed = tagNames[i] != people[i].name;
-    if (changed) {
+    if (changed && count && state.showTags) {
         tagNames.clear();
         tagWidths.clear();
         Bitmap bitmap(width, row * count, PixelFormat32bppPARGB);
@@ -2264,10 +2411,10 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
                 float length = std::min(250.f, ceilf(bounds.Width) + 28.f);
                 tagWidths.push_back(int(length * 2));
                 float y = i * row * .5f;
-                paint.box({1, y + 1, length - 2, 26}, 9, 0xd91c1c27, 0x68ffeed7, 1);
+                // Keep the old size and baseline, with just a soft shadow
+                // under the glyphs for contrast against snow and sky.
+                paint.label(name, length * .5f, y + 14.2f, 15, 0xcd131522, L"Segoe UI Semibold", true);
                 paint.label(name, length * .5f, y + 13.1f, 15, ivory, L"Segoe UI Semibold", true);
-                float x = length * .5f;
-                paint.poly({{x - 4, y + 27}, {x + 4, y + 27}, {x, y + 32}}, accent);
             }
         }
         upload(bitmap, width, row * count);
@@ -2280,10 +2427,16 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
         int i;
         double x, y, z, scale;
         Vec head;
+        const Bubble* bubble;
+        double opacity;
     };
     std::vector<Caption> captions;
-    for (int i = 0; i < count; ++i) {
-        const auto& person=people[i];
+    // A local avatar can speak in third person, but has no name tag.
+    for (int i = 0; i < count + (self ? 1 : 0); ++i) {
+        const auto& person = i == count ? *self : people[i];
+        const int label = i < count && state.showTags ? i : -1;
+        auto said = state.speech.find(person.name);
+        if (label < 0 && said == state.speech.end()) continue;
         const bool seated=person.bench && person.vehicleScale>0.;
         const double size=seated ? person.vehicleScale : 1.;
         Vec vertical=seated ? person.seatUp : unit(person.foot);
@@ -2306,7 +2459,14 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
         Vec anchor{x / w, y / h, depth};
         Vec top = head + vertical * (.275*size);
         double bottom = h * .5 + focal * dot(top, up) / std::max(.1, dot(top, front)) + 4. * s;
-        captions.push_back({i, x, bottom, z, s, anchor});
+        Bubble* bubble = nullptr;
+        double opacity = 0.;
+        if (said != state.speech.end()) {
+            bubble = &bubbles[person.name];
+            bubble->render(said->second.text);
+            opacity = smooth(0., .35, said->second.until - state.chatTime);
+        }
+        captions.push_back({label, x, bottom, z, s, anchor, bubble, opacity});
     }
     std::sort(captions.begin(), captions.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
     shader.use();
@@ -2314,11 +2474,18 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
     shader.set("depthTex", 1);
     std::vector<RectF> placed;
     for (const auto& tag : captions) {
-        int i = tag.i;
-        double tw = tagWidths[i] * tag.scale * .5, th = row * tag.scale * .5;
+        const int i = tag.i;
+        const Bubble* bubble = tag.bubble;
+        double nw = i < 0 ? 0. : tagWidths[i] * tag.scale * .5;
+        double nh = i < 0 ? 0. : row * tag.scale * .5;
+        double bw = bubble ? bubble->width * tag.scale : 0.;
+        double bh = bubble ? bubble->height * tag.scale : 0.;
+        double tw = std::max(nw,bw), th = nh+bh;
+        if (tw > w-4 || th > h-4) continue;
         double x = std::clamp(tag.x - tw * .5, 2., w - tw - 2.);
         double y = std::min(tag.y, h - th - 2.);
-        // Stack close pairs. Skip obscured labels in a tightly packed crowd.
+        // Reserve one area for both elements, so a second player's name
+        // can never appear between a speaker and their message.
         bool fits = false;
         RectF r;
         for (int j = 0; j < 3 && y + th < h; ++j, y += th + 2.) {
@@ -2329,14 +2496,21 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
                 break;
             }
         }
-        if (!fits)
-            continue;
+        if (!fits) continue;
         placed.push_back(r);
-        shader.set("origin", Vec{x / w, y / h, 0});
-        shader.set("extent", Vec{tw / w, th / h, 1. - smooth(127., 180., tag.z)});
+        double fade = 1. - smooth(127., 180., tag.z);
         shader.set("head", tag.head);
-        shader.set("region", Vec{double(tagWidths[i]) / width, 1. / count, double(i) / count});
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        auto draw = [&](GLuint tex, double bottom, double dw, double dh, double alpha, Vec uv) {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            shader.set("origin", Vec{(x + (tw-dw)*.5)/w, bottom/h, 0});
+            shader.set("extent", Vec{dw/w, dh/h, fade*alpha});
+            shader.set("region", uv);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        };
+        if (i >= 0)
+            draw(tagAtlas, y, nw, nh, 1., {double(tagWidths[i])/width, 1./count, double(i)/count});
+        if (bubble)
+            draw(bubble->texture, y+nh, bw, bh, tag.opacity, {1.,1.,0.});
     }
 }
 void Ui::screenshot(int w, int h, const fs::path& path, HCURSOR cursor, int x, int y) {
