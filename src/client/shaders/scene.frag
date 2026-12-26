@@ -393,6 +393,7 @@ vec3 weatheredTimber(vec2 p,float part,inout vec3 n) {
     n=reliefNormal(n,detail*(.00075*streak-.0019*mark-.00057*whorl));
     return wood*(part>.5?.84:1.);
 }
+#include "stage.glsl"
 void shadeScene(){
     // Fractional terrain material encodes the dune weight.
     float duneCover=clamp(4.*mat.x,0.,1.);
@@ -1446,6 +1447,8 @@ void shadeScene(){
     rgb+=solar*vec3(.21,.136,.073)*pow(facing,115.)*smoothstep(7.,190.,d);
     rgb=mix(rgb,air,smoothstep(2200.,3600.,d));
 
+    if(mat.x>4.5 && mat.x<4.7 && mat.y==26. && abs(uv.z)>9.) rgb=ledSurface(uv.z,uv.xy);
+    if(stageCount!=0)rgb+=stageLighting(normalize(pos-eye),d,n,rgb);
     rgb+=.006*(texture(grain,gl_FragCoord.xy/256.).r-.5);
 
     // Mark the opaque hull in the spare scene alpha channel. The ocean

@@ -354,6 +354,12 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
         v.pos=chart.toLocal(b.center+b.axes.world(point));
         v.normal = chart.axes.local(b.axes.world(unit(n)));
         if (canoe(slot)) v.material.z+=1.f;
+        // Event lenses, LED panels and the illuminated dance tiles have
+        // local UVs. Keep the role and signal channel in the spare field.
+        if (int role=eventRole(slot); role && v.material.y==26.f) {
+            v.uv.z=float(10+role+64*((assets[slot].color>>8)&15));
+            if (b.finish&1) v.uv.z=-v.uv.z;
+        }
         if (b.furniture())
             v.material.z = b.finish % 2 ? 0.f : 1.f;
         into.vertices.push_back(v);

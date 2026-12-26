@@ -33,7 +33,9 @@ fish_models = ("sardine", "anchovy", "mackerel", "snapper", "butterflyfish", "ta
                "grouper", "barracuda", "mahi", "ray")
 critter_models = ("rabbit", "bear", "wolf", "cougar", "fox", "squirrel", "deer",
                   "snake", "lizard", "songbird", "raptor", "gull", "parrot") + fish_models
-limit = 192
+limit = 256
+show_roles = ("spot", "beam", "strobe", "laser", "uplight", "floor", "neon", "mirror", "fog",
+              "panel", "screen", "sign", "pad", "bear", "console", "camera")
 mib = 1024 * 1024
 active = {}
 blocks = None
@@ -315,7 +317,11 @@ def read(path):
             return SimpleNamespace(key=key, kind=18, name=m["name"], bounds=[r,h,r],
                                    color=0x69824b, data=body, digest=hashlib.sha256(body).hexdigest(),
                                    rules=rules, icon=icon(m["icon"]), spawn=spawn)
-        if m["kind"] == "building":
+        if m["kind"] == "show":
+            role = m["role"]
+            check(role in show_roles, "unknown entertainment role")
+            kind = 26 + show_roles.index(role)
+        elif m["kind"] == "building":
             check(m.get("surface") in surfaces and m.get("icon"), "expected a building surface and icon")
             kind = surfaces[m["surface"]]
         else:
@@ -324,6 +330,15 @@ def read(path):
                     "decor": 21, "planter": 22, "parasol": 23, "car": 24, "door": 25}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
         color = rgb(m.get("color", "67B3AD"))
+        if kind >= 26:
+            # These models use their own finish palette, freeing the RGB field
+            # for three bounded show parameters in the existing wire format.
+            def setting(field, default, low, high):
+                value = m.get(field, default)
+                check(type(value) is int and low <= value <= high, "invalid " + field)
+                return value
+            color = (setting("bpm", 120, 80, 160) | setting("channel", 0, 0, 15) << 8
+                     | setting("cue", 0, 0, 7) << 16)
         if kind in surfaces.values():
             mesh = cell_mesh
         else:
@@ -364,7 +379,7 @@ def scan():
         ids = [row[0] for row in slots.values()]
         check(len(ids) == len(set(ids)) and all(reserved.get(k, v[0]) == v[0]
               and (k in reserved or v[0] >= 8) and v[0] < limit
-              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25) or v[1] in surfaces.values())
+              and (v[1] in (0, 1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25) or v[1] in surfaces.values() or v[1] in range(26,26+len(show_roles)))
               and len(v[2]) == 3 and all(.01 <= d <= (6 if v[1] >= 19 else 5 if v[1] == 18 and i == 1 else 1) for i, d in enumerate(v[2]))
               for k, v in slots.items()), "bad asset ID registry")
     files = sorted(folder.glob("*.skypack"))
@@ -448,4 +463,4 @@ def allows(event, action):
         return False
     if decision == "toggle_glow":
         return action == "finish" and obj.kind in (1, 2)
-    return decision in ("default", action) and (action != "finish" or 1 <= obj.kind <= 12)
+    return decision in ("default", action) and (action != "finish" or 1 <= obj.kind <= 12 or 26 <= obj.kind <= 40)

@@ -129,7 +129,7 @@ class Client:
                 self.presence.append(" ".join(line[1:]))
             if line[0] == "ICON":
                 slot, count = map(int, line[1:3])
-                assert slot in range(192) and 0 <= count <= 16384
+                assert slot in range(256) and 0 <= count <= 16384
                 png = self.stream.read(count)
                 assert not count or png.startswith(b"\x89PNG\r\n\x1a\n")
                 self.icons[slot] = png

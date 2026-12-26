@@ -14,7 +14,7 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
         int slot,kind;
         Vec half;
         if(!(plan>>slot>>kind>>half) || slot<tv || slot>=materialCount ||
-            (kind<19 || kind>25) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
+            (kind<19 || kind>show::Camera) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
             half.x<=6 && half.y<=6 && half.z<=6)) throw std::runtime_error("Invalid canal model");
         auto& asset=assets[slot];
         asset.kind=kind;
@@ -29,6 +29,19 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
     }
     Frame site;
     bool ocean=false;
+    // An optional surveyed site for island builds. The file gives the
+    // outward normal, local east and floor datum above sea level, in metres.
+    const bool island=fs::exists(folder/"lagoon.site");
+    double datum=cityPlan ? 5. : 0.;
+    if (std::ifstream coordinates{folder/"lagoon.site"}; coordinates) {
+        Vec up,east;
+        if (!(coordinates>>up>>east>>datum) || fabs(up.length()-1.)>.0001 ||
+            fabs(east.length()-1.)>.0001 || fabs(dot(up,east))>.0001 ||
+            fabs(datum)>300. || sample(planet,up).height>=datum)
+            throw std::runtime_error("Invalid island site");
+        site=orient(up,east);
+        ocean=true;
+    }
     for(int i=0;i<360 && !ocean;++i){
         double lon=(14.38+i/15.)*solarRad;
         Vec up=unit({cos(lon),.38,sin(lon)});
@@ -49,7 +62,7 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
                 if(sample(planet,unit(up*planet.radius+site.world({double(x),0,double(z)}))).height>-5.) ocean=false;
     }
     if(!ocean) throw std::runtime_error("No open lagoon");
-    Vec origin=site.y*(planet.radius+(cityPlan ? 5. : 0.));
+    Vec origin=site.y*(planet.radius+datum);
     if(!(plan>>count) || count<1 || count>16384) throw std::runtime_error("Canal capacity");
     blocks.clear();
     for(int i=1;i<=count;++i){
@@ -63,7 +76,7 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
             throw std::runtime_error("Invalid piece "+std::to_string(i));
         auto axes=orient(site.y,site.world({cos(yaw),0,-sin(yaw)}));
         double size=1.;
-        if(cityPlan && !building(slot)){
+        if((cityPlan || island) && !building(slot)){
             size=stretch.y;
             if(!(size>=.25 && size<=4 && fabs(stretch.x-size)<.0001 && fabs(stretch.z-size)<.0001))
                 throw std::runtime_error("Nonuniform prop scale");
@@ -82,6 +95,28 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
     Vec spawn;
     if(!(plan>>spawn)) throw std::runtime_error("Missing pier");
     auto landing=origin+site.world(spawn);
+    if (std::ifstream checks{folder/"walk.plan"}; checks) {
+        // Exercise real player footing and collision on the exported build.
+        Vec from,to;
+        while (checks>>from>>to) {
+            // Exercise the usable width of doorways along interior routes.
+            for (auto& b:blocks) if (door(b.finish/2)) b.finish|=1;
+            auto start=origin+site.world(from);
+            auto delta=to-from;
+            Body walker{orient(unit(start),delta.length()<.01 ? site.x :
+                cross(site.world(delta),site.y)),start};
+            Motion walk;
+            if (delta.length()>.01) walk.forward=1;
+            double distance=hypot(delta.x,delta.z);
+            for(int i=0;i<20;++i) move(walker,{},planet,blocks);
+            for(int i=0;i<int(distance/(planet.walk*tick)+.5);++i) move(walker,walk,planet,blocks);
+            auto end=site.local(walker.foot-origin);
+            if (walker.swimming(planet) || (end-to).length()>.30)
+                throw std::runtime_error("Route blocked at "+std::to_string(end.x)+" "+
+                    std::to_string(end.y)+" "+std::to_string(end.z));
+        }
+    }
+    if (island) for (auto& b:blocks) if (door(b.finish/2)) b.finish&=~1;
     {
         std::ofstream places(folder/"lagoon.places");
         places<<std::setprecision(17)<<"S Spawn "<<landing<<' '<<site.x<<'\n';
@@ -96,6 +131,80 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
     view.self={};
     view.seconds=0;
     ui.aa=2;
+    if (std::ifstream shots{folder/"products.plan"}; shots) {
+        std::string name;
+        int lo,hi,white;
+        Vec from,to;
+        double fov,at;
+        auto all=blocks;
+        while(shots>>name>>lo>>hi>>white>>from>>to>>at>>fov) {
+            if (lo<0 || hi<=lo || hi>int(all.size())) throw std::runtime_error("Invalid scene range");
+            if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-")!=std::string::npos ||
+                !(fov>.1 && fov<=2) || !((to-from).length()>.01)) throw std::runtime_error("Invalid product shot");
+            blocks.assign(all.begin()+lo,all.begin()+hi);
+            win.w=white?1280:1920;
+            win.h=white?1280:1080;
+            view.studio=(white!=0);
+            view.seconds=1.22;
+            view.body={site,origin+site.world(from)-site.y*1.68};
+            auto ray=unit(to-from);
+            view.pitch=asin(ray.y);
+            view.yaw=atan2(ray.x,-ray.z);
+            view.lens=fov;
+            localSky(at);
+            renderer->reset(planet,view.body,blocks);
+            draw();
+            capture(name);
+        }
+        return;
+    }
+    // Optional shot list, sampled at fixed frame times by the authoring tool.
+    // Rebuild the scenery at cuts only, so shadows and gait stay continuous.
+    if (std::ifstream shots{folder/"sequence.plan"}; shots) {
+        win.w=1920; win.h=1080;
+        int frames=0, fps=0, outfit=0, contact=0;
+        if (!(shots>>frames>>fps>>outfit>>ui.wardrobe>>contact) ||
+            frames<1 || frames>3600 || fps<1 || fps>120 || outfit<0 || outfit>127)
+            throw std::runtime_error("Invalid shot list");
+        ui.outfit=outfit;
+        std::vector<unsigned char> pixels(size_t(win.w)*win.h*4);
+        for (int i=0;i<frames;++i) {
+            int cut,number,actor;
+            Vec feet,heading,lensPos,subject;
+            double timeOfDay;
+            if (!(shots>>number>>cut>>actor>>planet.weather>>timeOfDay>>feet>>heading
+                     >>view.self.stride>>view.self.movement>>lensPos>>subject>>view.lens)
+                || planet.weather<1 || planet.weather>5 || !(view.lens>.08 && view.lens<2.)
+                || !(timeOfDay>=0 && timeOfDay<24 && feet.length()<1000 &&
+                     lensPos.length()<1000 && subject.length()<1000 && number>=0)
+                || (lensPos-subject).length()<.01)
+                throw std::runtime_error("Invalid frame "+std::to_string(i));
+            view.seconds=view.self.clock=number/double(fps)+5.;
+            view.body={site,origin+site.world(feet)};
+            previousFoot=view.body.foot;
+            view.self.forward=site.world(unit(heading));
+            view.self.advance=1.;
+            view.self.groundNormal=site.y;
+            view.cameraOffset=actor ? origin+site.world(lensPos)-view.pivot() : Vec{};
+            if (!actor) view.body.foot=origin+site.world(lensPos)-site.y*1.68;
+            Vec direction=unit(subject-lensPos);
+            view.pitch=asin(direction.y);
+            view.yaw=atan2(direction.x,-direction.z);
+            localSky(timeOfDay);
+            if (!i || cut) renderer->reset(planet,view.body,blocks);
+            else renderer->environment(planet);
+            if (contact) capture("take-"+std::to_string(number));
+            else {
+                draw();
+                glReadPixels(0,0,win.w,win.h,0x80E1,GL_UNSIGNED_BYTE,pixels.data());
+                DWORD written=0;
+                if (glGetError()!=GL_NO_ERROR ||
+                    !WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),pixels.data(),DWORD(pixels.size()),&written,nullptr) ||
+                    written!=pixels.size()) throw std::runtime_error("Video encoder pipe failed");
+            }
+        }
+        return;
+    }
     win.w=1920; win.h=1008;
     if(cityPlan){win.w=960;win.h=1280;}
     int index=0;
@@ -119,6 +228,7 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
         capture((cityPlan ? "city-" : "canal-")+std::to_string(++index));
     }
     if(!index) throw std::runtime_error("No views");
+    if (island && !cityPlan) return;
     if(cityPlan) {
         // Product shots use the installed mesh and in-game material at
         // two scales, first isolated and then placed on a city block.

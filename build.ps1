@@ -1,4 +1,4 @@
-param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.11.1", [switch]$SkipInstall)
+param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.12.0", [switch]$SkipInstall)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $cmake = (Get-Command cmake.exe -ErrorAction SilentlyContinue).Source
@@ -22,7 +22,9 @@ if ((Get-FileHash -Algorithm SHA256 "build\$file").Hash -ne '52b9775fe08eb734406
 Expand-Archive -LiteralPath "build\$file" -DestinationPath build\python -Force
 foreach ($folder in Get-ChildItem -LiteralPath server/assets -Directory) {
     if (!(Test-Path -LiteralPath "$($folder.FullName)/asset.json")) { continue }
-    $name = if ($folder.Name -eq 'tv') { 'CRT-TV' } else {
+    $manifest = Get-Content -Raw -LiteralPath "$($folder.FullName)/asset.json" | ConvertFrom-Json
+    $name = if ($manifest.kind -eq 'critter') { $manifest.name.Replace(' ','-') }
+    elseif ($folder.Name -eq 'tv') { 'CRT-TV' } else {
         [Globalization.CultureInfo]::InvariantCulture.TextInfo.ToTitleCase($folder.Name)
     }
     & .\build\python\python.exe tools/pack.py $folder.FullName "build/assets/$name.skypack"
@@ -34,6 +36,10 @@ if ($LASTEXITCODE) { throw 'Venetian collection packaging failed.' }
 if ($LASTEXITCODE) { throw 'City collection packaging failed.' }
 & .\build\python\python.exe -B tools/starters.py build --packs-only
 if ($LASTEXITCODE) { throw 'Starter collection packaging failed.' }
+& .\build\python\python.exe -B tools/brutalist.py build
+if ($LASTEXITCODE) { throw 'Brutalism packaging failed.' }
+& .\build\python\python.exe -B tools/entertainment.py build
+if ($LASTEXITCODE) { throw 'Entertainment packaging failed.' }
 Invoke-CheckedCMake -S . -B build -G 'Visual Studio 17 2022' -A x64
 Invoke-CheckedCMake --build build --config Release
 & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build -C Release --output-on-failure

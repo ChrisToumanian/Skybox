@@ -141,7 +141,7 @@ struct Peer {
     bool flashCapable = false, flash = false;
     bool swimCapable = false;
     bool dunesSent = false;
-    int posture = 0;
+    int posture = 0, dance = 0;
     uint32_t seatId = 0;
     uint32_t vehicleId = 0;
     int vehicleSeat = 0;
@@ -154,7 +154,7 @@ struct Peer {
     int headlights=-1;
     Clock::time_point lastHorn{}, lastLights{};
     std::unordered_map<uint32_t,int> seenLights;
-    void stand() { inCar=false; body.carMotion={}; posture=0; seatId=vehicleId=0; vehicleSeat=0; headlights=-1; }
+    void stand() { dance=0; inCar=false; body.carMotion={}; posture=0; seatId=vehicleId=0; vehicleSeat=0; headlights=-1; }
     bool watchesSpawn = false, watchesTeleport = false, admin = false, flying = false;
     double credit = 15;
     bool ready = false, checkFloor = true, pushed = false;
@@ -692,7 +692,7 @@ class Server {
             int slot;
             Asset a;
             if (!(fields >> slot >> a.kind >> a.half >> a.color >> a.bytes >> a.digest) ||
-                slot < tv || slot >= materialCount || a.kind<0 || a.kind>25)
+                slot < tv || slot >= materialCount || a.kind<0 || a.kind>show::Camera)
                 throw std::runtime_error("Invalid object catalog");
             if (catalog[slot] == row)
                 continue;
@@ -969,8 +969,10 @@ class Server {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return;
         p.action = Clock::now();
-        Hit h = aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
-                    key == 0 ? cfg.range(material) : std::max(7., cfg.reach), key==0 ? material : 0, join, bearing);
+        Hit h = key==1 ? pickSurface(world.planet,world.blocks,p.body.eye(),p.body.axes.forward(yaw,pitch),
+                                      editReach,nullptr,true)
+                       : aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
+                             key == 0 ? cfg.range(material) : std::max(7., cfg.reach), key==0 ? material : 0, join, bearing);
         // An edit in flight may expose another object along the same ray.
         if (!h.valid || (expectedTarget && h.target != expectedTarget) || occupiedVehicle(h.target))
             return;
@@ -981,9 +983,9 @@ class Server {
             for (auto& o : world.blocks)
                 if (o.id == h.target)
                     material = o.finish / 2;
-        if (key == 2 && expectedTarget && (!display(material) ||
+        if (key == 2 && expectedTarget && ((!display(material) && !eventRole(material)) ||
             (h.point - p.body.eye()).length2() > actionReach*actionReach)) return;
-        if (key != 0 && (h.point - p.body.eye()).length() > cfg.range(material))
+        if (key == 2 && (h.point - p.body.eye()).length() > cfg.range(material))
             return;
         if (key == 0 && ((material == 4 && cfg.triangles.empty()) ||
                          (material >= tv && !assets[material].ready)))
@@ -1007,7 +1009,7 @@ class Server {
         }
         if (cmd == "place" && h.canPlace && updated.size() < 16384 && next < UINT32_MAX) {
             change = h.preview;
-            change.finish = material * 2;
+            change.finish = material * 2 + (eventRole(material)==show::Console);
             change.paint = paint;
             change.id = next++;
             updated.push_back(change);
@@ -1072,7 +1074,8 @@ class Server {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return false;
         p.action = Clock::now();
-        Hit h = aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.size, std::max(7., cfg.reach));
+        Hit h = pickSurface(world.planet,world.blocks,p.body.eye(),p.body.axes.forward(yaw,pitch),
+                            editReach,nullptr,true);
         if (!id || h.target != id || occupiedVehicle(id))
             return false;
         auto it = std::find_if(world.blocks.begin(), world.blocks.end(), [&](auto& o) { return o.id == id; });
@@ -1099,7 +1102,7 @@ class Server {
         }
         if (paint >= basicPaints && change.finish == 5)
             change.finish = 4;
-        if (!change.withinReach(p.body.eye(), cfg.range(change.finish / 2)) ||
+        if (!change.withinReach(p.body.eye(), editReach) ||
             !canBuildAt(change, world.blocks, world.planet))
             return false;
         for (auto& other : players)
@@ -1573,6 +1576,7 @@ class Server {
             p.inCar=automobile(mount->finish/2);
             if (p.inCar) p.groundedCar=*mount;
             if (p.inCar) p.body.carMotion=carMotionFor(p.body.axes,mount->axes);
+            p.dance=0;
             p.posture=1;
             p.vehicleId=p.seatId=id;
             p.vehicleSeat=seat;
@@ -1625,6 +1629,14 @@ class Server {
             leaveVehicle(p);
             return true;
         }
+        if (kind == "DANCE") {
+            int style;
+            if (!(s >> style) || style<0 || style>3) return false;
+            if (!style || (!p.posture && !p.vehicleId && !p.flying && !p.body.swimming(world.planet) &&
+                std::any_of(assets.begin(),assets.end(),[](const Asset& a){return a.ready && a.kind==show::Pad;})))
+                p.dance=style;
+            return true;
+        }
         if (kind == "REST") {
             if (p.vehicleId) return true;
             int pose;
@@ -1642,6 +1654,7 @@ class Server {
                 p.body.velocity={};
                 permissions(p);
             }
+            p.dance=0;
             p.posture=p.flying || p.body.swimming(world.planet) ? 0 : pose;
             p.seatId=p.posture==1 ? nearbySeat(p.body.foot,world.blocks,requested).id : 0;
             if (requested && !p.seatId) p.stand();
@@ -1900,7 +1913,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.11.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.12.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1994,6 +2007,8 @@ public:
                                     if (player.swimCapable && !other.posture)
                                         gear += (!other.vehicleId && !other.flying && other.body.swimming(world.planet))
                                             ? " 1" : " 0";
+                                    if (player.swimCapable && !other.posture && other.dance)
+                                        gear += " " + std::to_string(other.dance);
                                 }
                                 player.net.sendLine("VISITOR", other.id, other.body.foot,
                                                     other.vehicleId && (!other.inCar || other.vehicleSeat) ? other.body.axes.forward(0.) :

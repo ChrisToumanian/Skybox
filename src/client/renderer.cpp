@@ -865,7 +865,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     int padCount=0;
     bool castWild=false;
     const bool wildlife = v.wildlife && !v.wildlife->animals.empty() && !v.studio;
-    const bool drawPeople = wildlife || mobileShadow || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
+    const show::Stage concert(blocks,v.eye());
+    const bool drawPeople = !concert.bears.empty() || wildlife || mobileShadow || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
     // Keep the local beam plus the two nearest lamps, independently of how
     // many users are connected. A distant player still has a glowing lens.
     HandLight hand{}, nearby[2]{};
@@ -997,6 +998,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                 }
             }
         }
+        concert.animate<Bounds>(avatars,chart,Clip::camera(v,chart,aspect),clock,dancePoses,castWild);
         people.upload(avatars);
         // The car moves even while the sun is paused. Reuse the local
         // character map to ground the wheels without refreshing the city.
@@ -1087,6 +1089,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         scene.set(j ? "currentX" : "previousX", right);
         scene.set(j ? "currentY" : "previousY", cross(right, direction));
     }
+    concert.bind(scene,chart,clock,v.studio);
     furniture.bind(scene, clock);
     for (int i = 0; i < 8; ++i)
         if (screenLights[i])

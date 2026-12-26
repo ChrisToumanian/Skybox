@@ -167,7 +167,12 @@ static_assert(sizeof(paints) / sizeof(*paints) == basicPaints + woodCount - 1);
 inline constexpr int tv = 6, litTable = 7;
 // Stable save IDs. The first six types use the original construction tools.
 // Slots 6 and 7 retain the original TV and table IDs across upgrades.
-inline constexpr int materialCount = 192;
+inline constexpr int materialCount = 256;
+// Event roles correspond to the validated "show" manifest in objects.py.
+namespace show {
+enum Role { Spot=26, Beam, Strobe, Laser, Uplight, Floor, Neon, Ball, Fog,
+            Panel, Screen, Sign, Pad, Bear, Console, Camera };
+}
 struct Asset {
     int kind = 0; // 0 OBJ, 1 TV, 2 diffuser, 3..12 finishes, 13 bench, 14..16 bridge, 17 lumber, 18 foliage, 19 architecture, 20 canoe, 21 decor, 22 tree, 23 parasol, 24 car, 25 door
     Vec half{.5, .5, .5};
@@ -178,6 +183,10 @@ struct Asset {
     bool city = false; // Derived locally from the mesh finish IDs after streaming.
 };
 inline std::array<Asset, materialCount> assets;
+inline int eventRole(int slot) {
+    return slot>=tv && slot<materialCount && assets[slot].kind>=show::Spot &&
+           assets[slot].kind<=show::Camera ? assets[slot].kind : 0;
+}
 inline bool display(int slot) { return slot == tv || (slot > litTable && assets[slot].kind == 1); }
 inline bool diffuser(int slot) { return slot == litTable || (slot > litTable && assets[slot].kind == 2); }
 inline bool bench(int slot) { return slot>litTable && slot<materialCount && assets[slot].kind==13; }
@@ -293,6 +302,8 @@ inline bool flooded(const Planet& p,const Block& car) {
 // nearest surface without requiring the player to stand against a door.
 constexpr double vehicleReach = 8.5;
 constexpr double actionReach = 4.25;
+// Remote building edits use a separate limit from placement and play interactions.
+constexpr double editReach = 500. * .3048;
 inline Block* hull(Blocks& blocks, uint32_t id) {
     for (auto& b : blocks)
         if (b.id == id && vehicle(b.finish/2)) return &b;
@@ -320,6 +331,8 @@ BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested=0);
 // A zero index selects that garment's original finish.
 inline constexpr uint32_t wardrobeMask = (1u << (7 * 3)) - 1;
 struct Visitor {
+    int dance = 0;
+    double danceBeat = 0.;
     uint32_t id = 0;
     Vec foot, forward;
     double stride = 0;

@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.11.1 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.12.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.11.1-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.12.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.11.1-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.11.1`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.12.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.12.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -142,9 +142,21 @@ Each online player needs a distinct name. `Chris` and `chris` count as the same 
 
 Leave the controls alone to tread water. Swim forward for a crawl at the surface or dive for a longer underwater pull. Other players can see the strokes too. Aim at a dock or riverbank about a metre or less above the waterline. Keep moving toward it and tap **Space** once. Holding **Space** while you rise stops you at the surface until you press again.
 
+## Putting on a show
+
+The [entertainment packs](https://www.zipfx.net/skybox-downloads.html#concert-stage) come in the Windows ZIP. Existing hosts can also install the eight sets separately. Update both executables and the engine folder together. Keep your worlds and configuration. Use the new client to see the effects.
+
+* Put down a riser, trusses and barriers from Building. Add the speaker tower and DJ booth from Decorations. These are props. No music, audio player or media files are needed for the show.
+* In Functional, add a Show Console, a Dancing Bear and some lights. Leave build mode and left-click the console to start the room. It starts switched off. The closest console on the same channel within 32 metres controls the fixtures and bears. Left-click individual items to toggle them. An unattended bear performs on its own platform without changing wild bears.
+* Add a Dance Pad, Cheer Pad or Bounce Pad. Click one in play mode or enter `/dance`, `/cheer` or `/bounce`. Walking stops your character. Everyone uses the server clock. A disabled nearby console pauses the routine.
+* Point camera lenses toward the stage. Place cameras in shot order, then click one to watch the route from there. Cut holds a view, Glide moves to the next lens and Pan sweeps sideways. Each shot lasts eight beats. Only the viewer who clicked changes perspective. Walk to leave.
+* The Strobe Bar flashes. Leave it out for a steady show. The Mirror Ball, chase signs and screens also animate. The renderer limits the active light effects to ten nearby fixtures and animates up to 80 nearby stage bears.
+
+To change a show, unpack its `.skypack` and edit `asset.json`. Objects with `kind` set to `show` accept an integer `channel` from 0 to 15, `bpm` from 80 to 160 and `cue` from 0 to 7. Defaults are channel 0, 120 beats per minute and cue 0. A console supplies the tempo for its lights and bears. Camera routes include cameras within 48 metres on the selected channel. Cues 0, 1 and 2 choose cut, glide and pan for cameras or dance, cheer and bounce for pads. Repack the files at the ZIP root or use the pack tool below.
+
 ## Object packs
 
-Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **177 free items**. The 32 waterfront pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
+Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **239 free items**. The 32 waterfront pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
 
 For a collection such as the Jungle Foliage Starter Pack, extract the outer ZIP first. Drop each **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Leave the individual `.skypack` files intact. In **E**, look under **Building**, **Decorations**, **Foliage** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
 
@@ -178,7 +190,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.11.1\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.12.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -186,7 +198,7 @@ After the first build, run the packer from the repository.
 - Include an `icon.png` in the pack and reference it from `icon` in the manifest. Use a square PNG up to 128 × 128 and 16 KiB. The bundled icons are 128 × 128 renders of the in-game models with transparent backgrounds. The Blocks manifest has six entries in `icons`, one for each material or prop. Replacing an icon updates connected inventories.
 - For **TVs**, supply a JPEG `texture` and an animated GIF `screen`. For OBJ TVs, use `usemtl screen` and UV coordinates on the screen faces. The client follows GIF frame delays and uses the screen colors to illuminate nearby surfaces. Keep animations within 256 frames and 18 million pixels across the frames.
 - An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The server still enforces reach, collisions and build permissions.
-- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A world has 184 object IDs beyond the eight reserved slots. The bundled packs use 120 of those, leaving 64 for new items in a fresh world. Removing a pack keeps its ID reserved for existing saves. A server supports four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
+- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A world has 248 object IDs beyond the eight reserved slots. The bundled packs use 208 of those, leaving 40 for new items in a fresh world. Removing a pack keeps its ID reserved for existing saves. A server supports four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
 - Renaming a file preserves its identity. Removing a pack hides the inventory item and leaves a placeholder for placed objects. Restoring that ID brings the visuals back. Keep `worlds/<world name>/data/asset-ids.json` with your saves.
 
 </details>
@@ -356,6 +368,8 @@ The mask is a plain ASCII file at the archive root with 32 lines of eight hexade
 Place a block, fence or decoration anywhere within reach. The preview follows the cursor without a grid. Its base rests on the terrain or the surface you point at. A red tint marks a blocked placement.
 
 ## Building and equipment
+
+In edit mode you can select, move, rotate, resize or delete a visible placed object up to 500 feet (152.4 metres) away. The starting object and the finished edit must both be in reach. Placement, clearing wild plants and everyday interactions keep their normal range.
 
 **Windows and doors.** Stand outside, select a window or framed door, then hold **Ctrl** and left-click the side of a single upright block wall. The whole frame must fit and the wall can be up to 1.2 m thick. Doors align to the base of the wall. The cut leaves up to four matching editable blocks. Removing the insert leaves the opening. A regular click works for an opening you already built.
 
@@ -618,16 +632,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.11.1`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.12.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py` and `tools/starters.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.1 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.11.1 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.11.1 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.1 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.11.1 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.12.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.12.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.12.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.12.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.12.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.11.1"
+$package = ".\dist\Skybox-0.12.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package

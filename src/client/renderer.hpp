@@ -5,6 +5,7 @@
 #include "forms.hpp"
 #include "tire_tracks.hpp"
 #include "suspension.hpp"
+#include "stage.hpp"
 #include <map>
 #include <optional>
 #include <tuple>
@@ -47,6 +48,7 @@ struct StreamStats {
     size_t drawn = 0, deferred = 0;
 };
 class Renderer {
+    std::map<uint32_t,show::Stage::Pose> dancePoses;
     gl::Program sky, scene, depth, overlay, finish, tags, particles, bolt;
     GLuint target = 0, screen[2]{};
     int width = 0, height = 0;

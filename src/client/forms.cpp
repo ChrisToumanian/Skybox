@@ -717,6 +717,15 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     Vec shoulderLine=unit(x-f*(.214*reachPhase+.142*ease-.046*weight));
     Vec spine=unit(u+f*(.083+.077*motion+.091*run+.133*motion*grade+.037*air-.012*breath+.84*scramble)
                      -x*(.046*ease-.039*weight-.081*strafe*motion-.075*scramble*stride));
+    const bool dancing=peer.dance && !atBench && !peer.posture && !peer.swim && !steering;
+    const double groove=peer.danceBeat*3.14159265359;
+    const double shift=sin(groove), lift=.5-.5*cos(2.*groove);
+    const double jumpBeat=dancing && peer.dance==3 ? .21*lift : 0.;
+    if (dancing) {
+        hips=hips+x*(.088*shift)+u*(jumpBeat-.083*(1.-lift));
+        spine=unit(spine+x*(.16*shift)+f*(.076*cos(groove*2.)));
+        shoulderLine=unit(x-f*(.32*cos(groove))-u*(.13*shift));
+    }
     Vec forward=unit(cross(spine,shoulderLine));
     Vec lateral=cross(forward,spine);
     Basis body{hips+(u-spine)*.953+u*(.004*breath),lateral,spine,forward};
@@ -779,6 +788,10 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         double clearance=std::max(.078*gap,-.163*gap)+.047*edge+arc*(.131+.032*grade)
                         +air*(.06+.069*(1.-s)+.022*climb);
         Basis foot{origin+offset+u*(level+clearance),shoeAxis,footUp,cross(footUp,shoeAxis)};
+        if (dancing) {
+            const double sideStep=std::max(0.,-s*shift);
+            foot.origin=foot.origin+u*(jumpBeat+.092*sideStep)+f*(sideStep*.115)+x*(s*.056);
+        }
         Vec ankle=foot.at(0,.092,-.002);
         Vec hip=hips+u*.928+acrossHip*(s*.095);
         Vec bend=unit(footForward+x*(.105*strafe+.018*s));
@@ -996,6 +1009,15 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                     +(forward*sin(lowerAngle)-spine*cos(lowerAngle))*(.251-.036*air);
         Vec palm{};
         Basis grip{};
+        if(dancing) {
+            double a=.48+.51*s*shift;
+            double accent=peer.dance==2 ? .78+.20*cos(2.*groove) :
+                        peer.dance==3 ? .35+.64*lift : a;
+            double reach=peer.dance==2 ? .27 : .67-.49*accent;
+            elbow=shoulder+unit(lateral*(s*.73)+spine*(accent*1.81-.92)+forward*reach)*.292;
+            wrist=elbow+unit(lateral*(s*(peer.dance==2 ? -.5 : .76*shift*s))+
+                    spine*(.34+accent)+forward*(1.-accent))* .258;
+        }
         if(steering) grip=steeringGrip(pose.floor,s,shoulder,elbow,wrist,steeringLock);
         else if(pose.down>0.) pose.arms(s,shoulder,elbow,wrist,palm);
         if(swim.amount>0.) swim.arms(s,body,shoulder,elbow,wrist);

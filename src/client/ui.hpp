@@ -209,7 +209,7 @@ struct UiState {
     }
     static Button materialTab(int slot) {
         if (foliage(slot)) return FoliageTab;
-        if (seating(slot) || vehicle(slot) || door(slot)) return FunctionalTab;
+        if (seating(slot) || vehicle(slot) || door(slot) || eventRole(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }
     int buildRow(int index) const {

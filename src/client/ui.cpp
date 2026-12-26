@@ -878,7 +878,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.11.1", W - L - 36, H - 43, 13, ivory,
+        label("0.12.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -2183,7 +2183,7 @@ CursorGlyph interactionGlyph(int slot, bool powered, bool passenger, bool isDoor
     else if (automobile(slot)) glyph=passenger ? CursorGlyph::Seat : CursorGlyph::Wheel;
     else if (canoe(slot)) glyph=passenger ? CursorGlyph::Seat : CursorGlyph::Paddle;
     else if (seating(slot)) glyph=CursorGlyph::Seat;
-    else if (display(slot)) glyph=powered ? CursorGlyph::PowerOff : CursorGlyph::PowerOn;
+    else if (display(slot) || eventRole(slot)) glyph=powered ? CursorGlyph::PowerOff : CursorGlyph::PowerOn;
     else return CursorGlyph::Count;
     return glyph;
 }

@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "venue.hpp"
 #include "car_entry.hpp"
 #include "wheels.hpp"
 #include "gamepad.hpp"
@@ -233,9 +234,21 @@ class Game {
     uint32_t boatId = 0;
     CarEntry carEntry;
     std::vector<std::string> landmarks;
+    show::Director director;
+    void dance(int style) {
+        if (!net || (style && (boatId || restGoal || ui.flying || view.body.swimming(planet)))) return;
+        if (style && !show::hasPad()) {
+            chatLine(L"",L"This server needs the Dance Emotes pack.");
+            return;
+        }
+        if (style) { setFlashlight(false); finishMiddleWalk(); }
+        view.self.dance=style;
+        net->sendLine("DANCE",style);
+    }
     int restGoal = 0;
     void rest(int goal,uint32_t seat=0) {
         if (boatId || goal==restGoal) return;
+        if (goal && view.self.dance) dance(0);
         if (goal) {
             if ((ui.flying && !seat) || view.body.swimming(planet) || view.body.velocity.length2()>.001) return;
             if (seat && ui.flying) ui.flying=false;
@@ -548,12 +561,12 @@ class Game {
                 return;
         }
         ui.bindings = loaded;
-        if (file >> format && (format == "actions" || format == "actions2" || format == "actions3" || format == "actions4")) {
+        if (file >> format && (format == "actions" || format == "actions2" || format == "actions3" || format == "actions4" || format == "actions5")) {
             auto slots = ui.shortcuts;
             for (auto& item : slots)
                 if (!(file >> item) || item < 0 || item > lastItem) return;
             // Inventory shortcuts follow the last material slot in each release.
-            const int previous = format=="actions" ? 64 : format=="actions2" ? 96 : format=="actions3" ? 128 : materialCount;
+            const int previous = format=="actions" ? 64 : format=="actions2" ? 96 : format=="actions3" ? 128 : format=="actions4" ? 192 : materialCount;
             for (auto& item : slots) {
                 if (item>previous) item+=materialCount-previous;
                 if (item>lastItem) return;
@@ -574,7 +587,7 @@ class Game {
         file << " keys3";
         for (auto code : ui.bindings)
             file << ' ' << code;
-        file << "\nactions4";
+        file << "\nactions5";
         for (auto item : ui.shortcuts) file << ' ' << item;
         file << "\nwardrobe " << ui.wardrobe;
         file << '\n';
@@ -596,6 +609,7 @@ class Game {
         pending.clear();
         sequence = 0;
         view = {};
+        director={};
         carEntry={};
         boatId = 0;
         restGoal = 0;
@@ -1031,6 +1045,8 @@ class Game {
                 // use its movement state even while a jumper is still submerged.
                 other.swim = (ui.canShareLight && (data >> swimming))
                     ? swimming : other.foot.length() < planet.radius - 1.12;
+                int style;
+                if ((data >> style) && style>=0 && style<=3) other.dance=style;
             }
             if (nearby.size() < 64 || nearby.count(other.id)) {
                 auto& player = nearby[other.id];
@@ -1520,6 +1536,7 @@ class Game {
                 auto& sample = remote.shown;
                 auto& dest = remote.target;
                 sample.clock=view.seconds;
+                sample.dance=dest.dance;
                 sample.useLight(dest.lightOn,dt);
                 sample.seatId=dest.seatId;
                 sample.vehicleSeat=dest.vehicleSeat;
@@ -1578,6 +1595,12 @@ class Game {
         bool swimming = view.body.swimming(planet);
         const int walkInput = ui.passenger ? 0 : forwardInput();
         const int sideInput = ui.passenger ? 0 : keys[ui.physical('D')] - keys[ui.physical('A')];
+        if (walkInput || sideInput || jumpPressed || swimming || ui.flying || boatId || restGoal ||
+            view.body.velocity.length2()>.001 || ui.flash) {
+            if (view.self.dance) dance(0);
+            director.selected=0;
+        }
+        if (ui.page!=Page::Play) director.selected=0;
         // Approaching the seat usually leaves the camera pointing into the
         // bench. Walk out on the seated side and let follow mode catch up.
         if (!boatId && restGoal==1 && view.self.bench && view.self.restAmount>.65 && walkInput>0 &&
@@ -1805,6 +1828,9 @@ class Game {
                 shown.cameraOffset=driverEye(*car,shown.self.vehicleSeat)-shown.pivot();
             }
         }
+        show::danceClock(shown.self,blocks);
+        for(auto& other:shown.visitors) show::danceClock(other,blocks);
+        director.play(shown,blocks);
         renderer->draw(shown, blocks, win.w, win.h, ui);
         for (auto& pose:poses) *pose.first=pose.second;
     }
@@ -1882,7 +1908,7 @@ class Game {
             const int type=b.finish/2;
             if (hasDoor(b)) return assets[type].ready && b.withinReach(view.body.eye(),actionReach+doorway(b).leafWidth());
             return assets[type].ready && (vehicle(type) ||
-                   (!view.body.swimming(planet) && (seating(type) || display(type)))) &&
+                   (!view.body.swimming(planet) && (seating(type) || display(type) || eventRole(type)))) &&
                    b.withinReach(view.body.eye(),vehicle(type) ? vehicleReach : actionReach);
         };
         if (std::none_of(blocks.begin(),blocks.end(),interactive)) return 0;
@@ -1930,7 +1956,11 @@ class Game {
             for (const auto& peer:nearby)
                 if (peer.second.target.seatId==id && peer.second.target.vehicleSeat==seat) return 0;
             if (pressed==id && seat==pressedSeat && net) net->sendLine("BOARD",id,yaw,pitch,seat);
-        } else if (display(slot)) {
+        } else if (eventRole(slot)==show::Camera) {
+            if (pressed==id) director.toggle(id,view.seconds);
+        } else if (eventRole(slot)==show::Pad) {
+            if (pressed==id) dance(view.self.dance ? 0 : 1+show::cue(*it)%3);
+        } else if (display(slot) || eventRole(slot)) {
             if (pressed==id && net) net->sendLine("POWER",id,yaw,pitch);
         } else {
             if (!nearbySeat(view.body.foot,blocks,id).id) return 0;
@@ -1943,14 +1973,15 @@ class Game {
     BuildPick pickBuild(bool removing) const {
         if (!buildPointerFree() || (!removing && (!ui.canBuild() || !ui.canEdit))) return {};
         const Vec eye=view.body.eye(), origin=camera().eye(), ray=cursorRay();
-        const double limit=std::max(reach,7.);
+        const double limit=editReach;
         const Block* preview=ui.page==Page::Edit ? &ui.edit.preview : nullptr;
-        auto contact=pickSurface(planet,blocks,origin,ray,zoom+limit,preview,!removing);
+        auto contact=pickSurface(planet,blocks,origin,ray,zoom+limit,preview,true);
         const bool clearing=!ui.hasBlocks || ui.labels[2]!="-";
         // The target under the edit cursor wins over wild vegetation.
         // A foreground branch must not steal a placed object's delete click.
         if (removing && !contact.target && clearing && renderer->canClearPlant()) {
-            const double distance=std::min(zoom+7.,(contact.point-origin).length());
+            const auto ground=pickSurface(planet,blocks,origin,ray,zoom+7.,preview);
+            const double distance=(ground.point-origin).length();
             const auto plant=renderer->pickPlant(eye,origin,ray,distance);
             if (plant.id) {
                 Vec delta=plant.point-eye;
@@ -1974,7 +2005,7 @@ class Game {
         Vec delta=(selected ? ui.edit.pickedPoint : contact.point)-eye;
         if (delta.length2()<1.e-8) return {};
         const Vec direction=unit(delta);
-        const double range=slot<tv || building(slot) ? reach : 7.;
+        const double range=editReach;
         auto actual=pickSurface(planet,blocks,eye,direction,range,nullptr,true);
         if (actual.target!=piece.id || (!selected && (actual.point-contact.point).length2()>=.0025)) return {};
         auto local=view.body.axes.local(direction);
@@ -2090,7 +2121,7 @@ class Game {
         auto& e = ui.edit;
         e.project(win.w, win.h, camera(), view.yaw, view.pitch);
         e.valid = canBuildAt(e.preview, blocks, planet) && !e.preview.overlaps(view.body.foot) &&
-                  e.preview.withinReach(view.body.eye(), e.source.finish / 2 < tv || !e.preview.prop() ? reach : 7.);
+                  e.preview.withinReach(view.body.eye(), editReach);
         if (e.valid) {
             e.savedOffset = e.offset;
             e.savedRotation = e.rotation;
@@ -2774,6 +2805,10 @@ class Game {
             const auto original=text;
             CharLowerBuffW(text.data(),DWORD(text.size()));
             if (text == L"/quit") quit = true;
+            else if (text==L"/dance" || text==L"/cheer" || text==L"/bounce") {
+                int style=text==L"/dance" ? 1 : text==L"/cheer" ? 2 : 3;
+                dance(view.self.dance==style ? 0 : style);
+            }
             else if (text == L"/sit") rest(1);
             else if (text == L"/sleep") rest(2);
             else if (text == L"/kneel") rest(3);
@@ -2827,7 +2862,7 @@ class Game {
                 ui.speech.clear();
                 ++ui.chatRevision;
             } else if (text == L"/help") {
-                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/disconnect   Leave world      /quit   Exit Skybox");
+                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/dance   /cheer   /bounce   Move to stop\n/disconnect   Leave world      /quit   Exit Skybox");
                 if (ui.travelCapable) {
                     chatLine(L"",L"/tp <name>   Travel to a map marker or use /tp Spawn");
                     chatLine(L"",L"/set tp <name>   Create or move a public marker here   (admin)",true);
