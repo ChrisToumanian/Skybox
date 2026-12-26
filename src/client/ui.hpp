@@ -97,7 +97,8 @@ enum Button {
     Teleport = 210,
     WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
     TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
-    ActionSlot = 240
+    ActionSlot = 240,
+    TerrainButton = 250
 };
 struct UiState {
     struct ChatLine {
@@ -137,7 +138,9 @@ struct UiState {
         homeY = acos(std::clamp(n.y,-1.,1.))/(12.*solarRad);
         sharedSpawn = shared;
     }
-    int solarMinute = 0, weatherSecond = 0, climate = 0;
+    int solarMinute = 0, climate = 0;
+    double weatherSecond = 0;
+    cartography::radar::Band localWeather = cartography::radar::clear;
     Forecasts radarFronts;
     KeySet bindings = defaultKeys, draftKeys = defaultKeys;
     bool keyPage = false, controllerPage = false, admin = false, flying = false;
@@ -157,7 +160,17 @@ struct UiState {
 
     Page page = Page::Welcome;
     bool backpackOpen = false, playerOpen = false, toolsOpen = false;
-    static constexpr int actionCount = 10, toolCount = 5;
+    static constexpr int actionCount = 10, toolCount = 5, terrainCount = 3;
+    static constexpr unsigned terrainColors[terrainCount] = {0xff84edbb,0xffffac81,0xff8edaff};
+    bool terrainReady = false;
+    int terrainTool = -1;
+    double brushRadius = 8.;
+    bool hasTerrainTools() const { return toolsOpen && !inVehicle && terrainReady && hasBlocks && labels[2]!="-"; }
+    bool sculpting() const { return page == Page::Build && hasTerrainTools() && terrainTool >= 0; }
+    int buildSlots() const { return toolCount + (hasTerrainTools() ? terrainCount : 0); }
+    static int buildButton(int slot) {
+        return slot < toolCount ? Control+slot : TerrainButton+slot-toolCount;
+    }
     std::array<int, actionCount> shortcuts{materialCount + 1};
     bool inVehicle = false, drivingCar = false, passenger = false, headlights = false;
     int vehicleActions() const { return inVehicle ? (drivingCar ? 4 : 1) : 0; }
@@ -192,7 +205,7 @@ struct UiState {
     void applyVariant(int choice);
     int scroll = 0;
     bool showPalette() const {
-        return page == Page::Edit && mode == 3;
+        return page == Page::Edit && mode == EditTool::paintMode;
     }
     bool woodPalette() const {
         return canWood && (page == Page::Edit ? edit.source.finish / 2 == 2 : material == 2);
@@ -342,8 +355,12 @@ struct Ui {
     void drawTags(int w, int h, const Body& camera, double yaw, double pitch,
                   const std::vector<Visitor>& people, const Visitor* self,
                   const UiState& state, gl::Program& shader);
+    std::atomic_bool cancelMap{false}, cancelDetail{false};
     std::future<cartography::RegionImage> pendingMap, pendingDetail;
-    cartography::RegionImage atlas, detail;
+    cartography::RegionImage atlas, detail, detailRequest;
+    double lastMapX=.5, lastMapY=.5, lastZoom=0;
+    uint64_t mapMotionUntil=0;
+    std::string mapPanelKey;
     Planet mapPlanet{};
     void prepareMap(const Planet&);
     std::string cached;

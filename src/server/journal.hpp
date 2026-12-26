@@ -15,7 +15,8 @@ inline Planet savedTerrain(Planet p) {
     if (!p.ocean) return p;
     auto exists = [](const Planet& world) {
         auto base = fs::path("data") / worldName(world);
-        return fs::exists(base.string()+".owb") || fs::exists(base.string()+".places");
+        return fs::exists(base.string()+".owb") || fs::exists(base.string()+".places") ||
+               fs::exists(base.string()+".terrain");
     };
     if (!exists(p)) {
         p.continents = false;

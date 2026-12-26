@@ -23,6 +23,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.terrain_capable = self.world[-1] == "TERRAIN"
+        if self.terrain_capable:
+            self.world.pop()
         self.admin_capable = self.world[-1] == "ADMIN"
         if self.admin_capable:
             self.world.pop()

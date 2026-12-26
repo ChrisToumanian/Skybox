@@ -1,32 +1,116 @@
 #pragma once
-#include "world.hpp"
+#include "environment.hpp"
+#include <atomic>
+#include <future>
+#include <thread>
 
 namespace skybox::cartography {
+namespace radar {
+struct Band {
+    const char* name;
+    uint32_t color;
+};
+constexpr Band clear{"Clear",0xffffdf94}, clouds{"Clouds",0xffe6effb}, light{"Light rain",0xff6be4e9},
+    rain{"Rain",0xff2bacf4}, storm{"Storm",0xffa391ff}, fog{"Fog",0xffa9c0cf}, dust{"Dust",0xffefa553};
+struct Reading {
+    Band band;
+    double opacity;
+    uint32_t pixel() const { return (uint32_t(opacity)<<24) | (band.color&0xffffff); }
+};
+// The local readout, raster and small-front markers all use the same thresholds.
+inline Reading at(const Planet& planet,const Forecasts& fronts,Vec n,double seconds) {
+    const Vec weather=weatherAt(planet,fronts,n,seconds);
+    const double haze=std::max(weather.y,weather.z);
+    if (haze>.05 && haze>weather.x)
+        return {weather.y>weather.z ? fog : dust, 62+96*haze};
+    if (weather.x>.035)
+        return {weather.x>.83 ? storm : weather.x>.48 ? rain : light,
+                118+60*smooth(.035,.69,weather.x)};
+    const double cover=cloudCover(planet,fronts,n,seconds);
+    if (cover>.28) return {clouds, 122*smooth(.22,.88,cover)};
+    return {clear,0};
+}
+// Smooth the smaller radar used while moving. Interpolate premultiplied
+// colours so a transparent clearing cannot bleed yellow into a cloud.
+inline std::vector<uint32_t> preview(std::vector<uint32_t>& pixels,int w,int h) {
+    for (auto& c : pixels) {
+        const unsigned alpha=c>>24;
+        c=(alpha<<24) | (((c>>16&255)*alpha/255)<<16) |
+          (((c>>8&255)*alpha/255)<<8) | ((c&255)*alpha/255);
+    }
+    auto third=[](uint32_t a,uint32_t b) {
+        uint32_t c=0;
+        for (int s=0; s<32; s+=8)
+            c|=((2*(a>>s&255)+(b>>s&255))/3)<<s;
+        return c;
+    };
+    std::vector<uint32_t> result(9*w*h);
+    for (int y=0; y<h; ++y) {
+        auto row=pixels.data()+y*w;
+        auto out=result.data()+(3*y+1)*3*w;
+        for (int x=0; x<w; ++x) {
+            out[3*x]=third(row[x],row[std::max(0,x-1)]);
+            out[3*x+1]=row[x];
+            out[3*x+2]=third(row[x],row[std::min(w-1,x+1)]);
+        }
+    }
+    for (int y=0; y<h; ++y) {
+        auto row=result.data()+(3*y+1)*3*w;
+        for (int x=0; x<3*w; ++x) {
+            row[x-3*w]=third(row[x],row[y ? x-9*w : x]);
+            row[x+3*w]=third(row[x],row[y+1<h ? x+9*w : x]);
+        }
+    }
+    return result;
+}
+} // namespace radar
+
 constexpr int width = 1024, height = 512;
 struct RegionImage {
     double x = .5, y = .5, zoom = 1.;
     std::vector<uint32_t> pixels;
+    bool covers(double cx,double cy,double requestedZoom) const {
+        return fabs(requestedZoom-zoom)<=.01 && fabs(remainder(cx-x,1.))*zoom<=.105 &&
+               fabs(cy-y)*zoom<=.105;
+    }
 };
 // Equal angles in longitude and latitude. The two columns at the date
 // line are neighbors for both relief and panning.
-inline RegionImage make(Planet planet, double cx, double cy, double zoom) {
+inline RegionImage make(const Planet& planet, double cx, double cy, double zoom,
+                        const std::atomic_bool* cancel=nullptr) {
     constexpr double pi = 3.141592653589793;
-    std::vector<Sample> data(width * height);
-    for (int y = 0; y < height; ++y) {
-        double theta = (cy + ((y + .5) / height - .5) / zoom) * pi;
-        for (int x = 0; x < width; ++x) {
-            double lon = (cx - .5 + ((x + .5) / width - .5) / zoom) * 2 * pi;
-            data[y * width + x] =
-                sample(planet, {sin(theta) * cos(lon), cos(theta), sin(theta) * sin(lon)});
-        }
+    auto obsolete=[&] { return cancel && cancel->load(std::memory_order_relaxed); };
+    if (obsolete()) return {};
+    std::array<Vec,width> directions;
+    for (int x=0; x<width; ++x) {
+        const double lon=(cx-.5+((x+.5)/width-.5)/zoom)*2*pi;
+        directions[x]={cos(lon),0,sin(lon)};
     }
+    std::vector<Sample> data(width * height);
+    // The globe and a local tile may be in flight together. Leave cores
+    // for the game and stop superseded zoom requests at a row boundary.
+    const int workers=std::clamp(int(std::thread::hardware_concurrency()/4),1,3);
+    auto survey=[&](int stripe) {
+        for (int y=stripe; y<height && !obsolete(); y+=workers) {
+            const double theta=(cy+((y+.5)/height-.5)/zoom)*pi;
+            const double radial=sin(theta),up=cos(theta);
+            for (int x=0; x<width; ++x)
+                data[y*width+x]=sample(planet,directions[x]*radial+Vec{0,up,0});
+        }
+    };
+    std::array<std::future<void>,2> extra;
+    for (int i=1; i<workers; ++i) extra[i-1]=std::async(std::launch::async,survey,i);
+    survey(0);
+    for (auto& job : extra) if (job.valid()) job.get();
+    if (obsolete()) return {};
     auto at = [&](int x, int y) {
         int column = zoom == 1 ? (x + width) % width : std::clamp(x, 0, width - 1);
         return data[std::clamp(y, 0, height - 1) * width + column].height;
     };
     auto blend = [](Vec a, Vec b, double f) { return a + (b - a) * f; };
     std::vector<uint32_t> pixels(width * height);
-    for (int y = 0; y < height; ++y)
+    for (int y = 0; y < height; ++y) {
+        if (obsolete()) return {};
         for (int x = 0; x < width; ++x) {
             auto s = data[y * width + x];
             double h = s.height;
@@ -52,6 +136,7 @@ inline RegionImage make(Planet planet, double cx, double cy, double zoom) {
             pixels[y * width + x] =
                 0xff000000u | (channel(color.x) << 16) | (channel(color.y) << 8) | channel(color.z);
         }
+    }
     return {cx, cy, zoom, std::move(pixels)};
 }
 } // namespace skybox::cartography

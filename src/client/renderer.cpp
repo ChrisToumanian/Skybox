@@ -120,7 +120,7 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     modelNormals = smoothModel(model);
     whileBuilding.clear();
     landscapeFocus = body.foot;
-    refreshPlants = refreshCards = false;
+    refreshLandscape = refreshCards = false;
     stagedCards=plants::packAtlas(planet.foliageRules);
     incoming.reset();
     staged.clear();
@@ -175,7 +175,7 @@ bool Renderer::restorePlant(uint64_t id, Vec point) {
     // Outside the tree ring, only the ID changes. Allow a margin for
     // contacts on branches away from their roots.
     if ((unit(point) - unit(landscapeFocus)).length() * planet.radius < treeRange+30.)
-        refreshPlants = true;
+        refreshLandscape = true;
     return true;
 }
 void Renderer::accept(Landscape&& result, const Blocks& blocks) {
@@ -793,9 +793,10 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     lightY = cross(lightX, sun);
     double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
     Vec center = chart.toLocal(v.body.foot);
-    if (!job.valid() && !incoming && (refreshPlants || (center - lastCenter).length() > 9.)) {
+    if (state.page!=Page::Connecting && !job.valid() && !incoming &&
+        (refreshLandscape || (center - lastCenter).length() > 9.)) {
         landscapeFocus = v.body.foot;
-        refreshPlants = false;
+        refreshLandscape = false;
         if (refreshCards) {
             stagedCards=plants::packAtlas(planet.foliageRules);
             refreshCards=false;
@@ -1287,6 +1288,16 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     finish.set("sceneTex", 0);
     finish.set("depthTex", 1);
     finish.set("impact",impact);
+    const bool brush=state.sculpting() && v.brushCenter.has_value();
+    finish.set("brushRadius",brush ? state.brushRadius : 0.);
+    if (brush) {
+        const auto point=*v.brushCenter;
+        const unsigned tint=state.terrainColors[state.terrainTool];
+        finish.set("brushCenter",chart.toLocal(point));
+        finish.set("brushUp",chart.axes.local(unit(point)));
+        finish.set("brushScale",planet.radius/point.length());
+        finish.set("brushTint",Vec{double(tint>>16&255),double(tint>>8&255),double(tint&255)}/255.);
+    }
     BindVertexArray(emptyVAO);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glEnable(GL_BLEND);

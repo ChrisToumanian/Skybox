@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include <optional>
 #include <string>
@@ -66,6 +67,15 @@ struct FoliageRule {
         return true;
     }
 };
+enum class TerrainTool { Raise, Lower, Flatten };
+inline constexpr double minBrushRadius = 2., maxBrushRadius = 24.;
+inline constexpr size_t maxTerrainEdits = 65536;
+struct TerrainEdit {
+    TerrainTool tool = TerrainTool::Raise;
+    Vec center; // World-space contact. Only its direction sets the footprint.
+    double radius = 8., level = 0.; // Metres. Flatten uses altitude above sea level.
+};
+struct TerrainLayer;
 struct Planet {
     uint32_t seed = 3081991;
     double radius = 45000;
@@ -76,7 +86,10 @@ struct Planet {
     bool avatars = true, continents = true;
     Vec tile{1, 1, 1};
     std::vector<FoliageRule> foliageRules;
+    std::shared_ptr<const TerrainLayer> terrain;
 };
+// Existing copies (including landscape workers) retain the previous surface.
+bool applyTerrain(Planet&, const TerrainEdit&);
 inline double hourAt(const Planet& p, double seconds) {
     return std::fmod(p.hour + (p.dayMinutes > 0 ? seconds * .4 / p.dayMinutes : 0.), 24.);
 }
@@ -411,6 +424,7 @@ double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, doubl
 // Pick only the first visible surface, without constructing a placement preview.
 Hit pickSurface(const Planet&, const Blocks&, Vec origin, Vec direction, double reach,
                 const Block* preview = nullptr, bool objectsOnly = false);
+bool terrainVisible(const Planet&, const Blocks&, Vec eye, Vec center);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
         int material = 0, bool join = false, std::optional<int> bearing = {});
 } // namespace skybox

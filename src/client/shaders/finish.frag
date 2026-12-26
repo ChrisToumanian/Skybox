@@ -3,6 +3,8 @@
 in vec2 uv;
 uniform sampler2D sceneTex,depthTex;
 uniform vec3 impact;
+uniform vec3 brushCenter,brushUp,brushTint;
+uniform float brushRadius,brushScale;
 uniform float scale;
 uniform int aa;
 out vec4 color;
@@ -252,6 +254,21 @@ void main(){
             halo+=sampleRGB*smoothstep(.686,.984,luma(sampleRGB));
         }
         c+=day*((grade-.026*c)*(.97-.39*value)+.012*halo*(1.-.75*c));
+    }
+    // Project onto visible ground after the ocean and lighting passes.
+    // Measure in the tangent plane so the ring wraps over steep slopes
+    // without painting intervening walls, foliage or people.
+    if(brushRadius>0.) {
+        vec3 offset=eye+ray*distanceToScene-brushCenter;
+        float metres=length(cross(offset,brushUp))*brushScale;
+        float width=clamp(fwidth(metres),.002,.04*brushRadius);
+        if(ground) {
+            float edge=abs(metres-brushRadius)/width;
+            float fill=1.-smoothstep(.58,1.,metres/brushRadius);
+            c=mix(c,brushTint,.10*fill+.06*(1.-smoothstep(0.,1.,metres/brushRadius)));
+            c=mix(c,vec3(.04,.07,.10),.64*(1.-smoothstep(1.6,2.9,edge)));
+            c=mix(c,brushTint,1.-smoothstep(.7,1.7,edge));
+        }
     }
     color=vec4(c,1.);
 }

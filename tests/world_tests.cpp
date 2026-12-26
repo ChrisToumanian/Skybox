@@ -11,6 +11,53 @@ static void check(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
 }
+static void checkTerrainBrushes() {
+    // Include the pole and the longitude wrap. A circular footprint must
+    // work on either side of a storage cell, regardless of the map seam.
+    for (Vec up : {Vec{0,1,0}, Vec{-1,0,0}, unit(Vec{1.,-.3,1.})}) {
+        Planet seeded;
+        const Vec center=surface(seeded,up);
+        const double base=sample(seeded,up).height;
+        Vec along=unit(cross(up,Vec{0.,0.,1.}));
+        auto direction=[&](double m) { return unit(up*seeded.radius+along*m); };
+        auto change=[&](const Planet& p,double m) {
+            Vec at=direction(m);
+            return sample(p,at).height-sample(seeded,at).height;
+        };
+        Planet edited=seeded;
+        TerrainEdit stroke{TerrainTool::Raise,center,10.,0.};
+        check(applyTerrain(edited,stroke),"raise terrain");
+        double lift=change(edited,0.);
+        check(lift>0 && change(edited,8)>0 && change(edited,8)<lift &&
+              fabs(change(edited,8)-change(edited,-8))<1.e-6,"circular feathered edge");
+        check(change(edited,10.1)==0 && change(edited,-300.)==0 &&
+              sample(edited,up*-1).height==sample(seeded,up*-1).height,"outside brush changed");
+        auto previous=edited;
+        stroke.tool=TerrainTool::Lower;
+        check(applyTerrain(edited,stroke),"lower terrain");
+        check(fabs(change(edited,0.))<1.e-7 && change(previous,0.)==lift &&
+              !seeded.terrain,"terrain snapshot isolation");
+        stroke.tool=TerrainTool::Flatten;
+        stroke.level=base+1.25;
+        check(applyTerrain(edited,stroke),"level pad");
+        for (double metres : {-4.,0.,4.})
+            check(fabs(sample(edited,direction(metres)).height-stroke.level)<1.e-5,"flat center");
+        check(change(edited,11.)==0,"flatten spill");
+        const auto pad=surface(edited,up);
+        check(fabs(pad.length()-seeded.radius-stroke.level)<1.e-5 &&
+              walkRadius(edited,up)>=pad.length()-1.e-5,"ground collision on a pad");
+        if (stroke.level>0.) {
+            auto hit=pickSurface(edited,{},pad+up*5.,up*-1.,10.);
+            check(hit.valid && !hit.target && (hit.point-pad).length()<.04,"placement on sculpted terrain");
+        }
+        auto valid=edited.terrain;
+        stroke.radius=maxBrushRadius+1.;
+        check(!applyTerrain(edited,stroke) && valid==edited.terrain,"invalid brush changed terrain");
+        stroke.radius=minBrushRadius;
+        stroke.center={};
+        check(!applyTerrain(edited,stroke) && valid==edited.terrain,"invalid brush origin");
+    }
+}
 static void checkFacePlacement(const Planet& p, const Body& site) {
     // Isolate each face and aim off-center. The new piece must stay flush
     // while following the ray continuously across the struck surface.
@@ -734,6 +781,24 @@ static void checkEnvironment(Planet p) {
     setWeather(p,weather,here,2,305);
     check(weatherAt(p,weather,here,304).x==0 && weatherAt(p,weather,here,305).x==.65 &&
           weatherAt(p,weather,here,610).x==0,"rain uses server time");
+    // Clear is a temporary local break. Do not change the preset or
+    // suppress a storm created by another admin elsewhere on the planet.
+    p.weather=0;
+    Forecasts fronts;
+    setWeather(p,fronts,opposite,3,1.);
+    setWeather(p,fronts,here,1,2.);
+    check(fronts.size()==2 && weatherAt(p,fronts,here,3.).length()==0. &&
+          weatherAt(p,fronts,opposite,3.).x==1.,"clear changed distant weather");
+    auto twoStorms=fronts;
+    setWeather(p,twoStorms,here,3,10.);
+    check(twoStorms.size()==2 && weatherAt(p,twoStorms,here,11.).x==1. &&
+          weatherAt(p,twoStorms,opposite,11.).x==1.,"storm replaced remote weather");
+    check(frontStrength(fronts.back(),200.)>0. && frontStrength(fronts.back(),200.)<1. &&
+          (frontCenter(p,fronts.back(),200.)-unit(here)).length()<1.e-7,"clearing should fade in place");
+    check(weatherChoice(p,fronts,here,303.)==0 &&
+          cloudCover(p,fronts,here,303.)==cloudCover(p,{},here,303.),"clearing persisted");
+    pruneForecasts(fronts,303.);
+    check(fronts.empty(),"expired front still on radar");
     std::cout << "Regional sunlight, weather, lightning and thunder delay passed.\n";
 }
 static void checkAlpineDivide() {
@@ -1419,6 +1484,7 @@ static void checkCanoe(const Planet& p) {
 int wmain() {
     try {
         Planet p{};
+        checkTerrainBrushes();
         checkCanoe(p);
         checkDoorways(p);
         checkDunes(p);

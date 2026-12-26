@@ -21,7 +21,8 @@ struct EditTool {
         }
     };
     // Translation arrows, turn ring, free move, tilt ring and paired handles for opposite faces.
-    static constexpr int stretchMode = 4, firstStretch = 6, handleCount = firstStretch + 6;
+    static constexpr int stretchMode = 3, paintMode = 4;
+    static constexpr int firstStretch = 6, handleCount = firstStretch + 6;
     std::array<RotationRing, 2> rings{};
     Block source, preview;
     Vec offset{}, center{}, right, front, up, eye, pickedPoint;
@@ -155,7 +156,7 @@ struct EditTool {
         rings[1] = ring(preview.axes.x, 99);
     }
     int hit(double x, double y, int mode) const {
-        if (!visible || mode == 3)
+        if (!visible || mode == paintMode)
             return -1;
         Vec delta = Vec{x, y, 0} - center;
         bool stretch = mode == stretchMode;

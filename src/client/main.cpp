@@ -200,6 +200,7 @@ class Game {
     View view;
     WildlifeView wildlife;
     bool wildCapable=false,analogCapable=false,adminCapable=false;
+    bool terrainCapable=false;
     Vec previousFoot;
     UiState ui;
     Visuals visuals;
@@ -212,7 +213,7 @@ class Game {
         previewsRequested=true;
     }
     void requestInventory() {
-        if (!ui.inWorld) return;
+        if (!ui.inWorld || ui.page==Page::Connecting) return;
         if (ui.catalog() || ui.toolsOpen || fullCatalogProbe) requestPreviews();
         for (int item : ui.shortcuts) if (item>0 && item<=materialCount) {
             requestPreviews();
@@ -277,6 +278,10 @@ class Game {
     UINT cameraButton = 0;
     HCURSOR handHover = nullptr;
     bool targetedRemove = false, canTurn = false, canUndo = false;
+    uint32_t strokeId = 0;
+    bool brushing = false;
+    double nextDab = 0, lastBrushRadius = 0;
+    Vec brushDirection{}, brushRay{}, brushFoot{}, lastBrushDirection{};
     std::optional<int> bearing;
     int turnWheel = 0;
     struct BuildPick {
@@ -472,6 +477,7 @@ class Game {
     void clearPreview() {
         view.hit = {};
         view.fade = 0;
+        view.brushCenter.reset();
     }
     void releaseControls() {
         std::fill_n(keys, 256, false);
@@ -615,6 +621,7 @@ class Game {
         restGoal = 0;
         resetStorm();
         planet = {};
+        terrainCapable=false;
         epoch = now();
         nearby.clear();
         renderer->newGarden();
@@ -820,6 +827,9 @@ class Game {
                   fabs(dot(unit(foot), east)) < .001))
                 return false;
             renderer->newGarden();
+            planet.terrain.reset();
+            ui.terrainReady=false;
+            ui.terrainTool=-1;
             // Leave the connection, profile, permissions and asset cache in place.
             clearInput();
             sequence = 0;
@@ -869,6 +879,11 @@ class Game {
             }
         } else if (key == "TOOLS_READY" && updatingTools) {
             updatingTools = false;
+            if (!ui.hasTerrainTools() && ui.terrainTool>=0) {
+                drop();
+                clearPreview();
+                ui.terrainTool=-1;
+            }
             ui.hasModel = !renderer->model.empty();
             if (!ui.available(ui.material)) ui.attached = ui.tool = false;
             ui.scroll = std::min(ui.scroll, ui.overflow());
@@ -908,6 +923,7 @@ class Game {
             wildCapable = bool(data >> capability) && capability == "WILD";
             analogCapable = bool(data >> capability) && capability == "ANALOG";
             adminCapable = bool(data >> capability) && capability == "ADMIN";
+            terrainCapable = bool(data >> capability) && capability == "TERRAIN";
             planet.foliageRules.clear();
             bearing.reset();
             ui.travelPins.clear();
@@ -915,6 +931,18 @@ class Game {
                 for (auto& item : ui.hands)
                     if (item > 6)
                         item = -1;
+        } else if (key=="TERRAIN" && terrainCapable && ui.inWorld) {
+            int tool;
+            TerrainEdit edit;
+            if (!(data>>tool>>edit.center>>edit.radius>>edit.level) || tool<0 || tool>=UiState::terrainCount)
+                return false;
+            edit.tool=TerrainTool(tool);
+            if (!applyTerrain(planet,edit)) return false;
+            if (ui.terrainReady) {
+                renderer->updateTerrain(planet,edit.center);
+                if ((unit(edit.center)-unit(view.body.foot)).length()*planet.radius < edit.radius+10.)
+                    checkFloor=true;
+            }
         } else if (key=="SURVEY") {
             survey.clear();
         } else if (key=="TOWN") {
@@ -1115,6 +1143,8 @@ class Game {
             view.pitch = zoomSteps ? -.32 : -.125;
             view.fade = 0;
             view.hit = {};
+            if (brushing) drop();
+            view.brushCenter.reset();
             renderer->reset(planet, view.body, blocks);
             checkFloor = true;
             message(name, 3);
@@ -1163,7 +1193,7 @@ class Game {
                 finishSubmittedEdit(b.id);
                 if (continueId == b.id) {
                     continueId = 0;
-                    if (ui.page == Page::Build && !ui.tool) {
+                    if (ui.page == Page::Build && !ui.tool && !ui.sculpting()) {
                         // A length edit can put the midpoint well out of reach.
                         // Prefer the selected contact, then try the new bounds.
                         Vec eye = view.body.eye();
@@ -1245,17 +1275,25 @@ class Game {
             blocks.pop_back();
             blockRows.erase(row);
             objectsDirty = true;
-        } else if (key == "READY" && ui.page == Page::Connecting) {
-            previousFoot = view.body.foot;
-            elapsed = 0;
-            renderer->reset(planet, view.body, blocks);
-            checkFloor = true;
-            ui.hasModel = !renderer->model.empty();
+        } else if (ui.page==Page::Connecting &&
+                   ((key=="READY" && !ui.inWorld) || (key=="TERRAIN_READY" && terrainCapable && ui.inWorld))) {
             ui.inWorld = true;
             if (transition) {
                 net->sendLine("SYNC", transition);
                 transition = 0;
             }
+            // LOAD and STREAMED can already arrive. Stay on the loading
+            // screen until the first landscape and collision agree.
+            if (key=="READY" && terrainCapable) {
+                net->sendLine("WATCHTERRAIN");
+                return true;
+            }
+            ui.terrainReady=terrainCapable;
+            previousFoot = view.body.foot;
+            elapsed = 0;
+            renderer->reset(planet, view.body, blocks);
+            checkFloor = true;
+            ui.hasModel = !renderer->model.empty();
             ui.setHome(view.body.foot,false);
             wildlife={};
             view.wildlife=&wildlife;
@@ -1704,6 +1742,10 @@ class Game {
         double effort = afloat ? smooth(.46,2.68,view.body.velocity.length()) : (onFoot && moving ? 1. : 0.);
         walking = mix(walking, effort, 1-std::exp(-15*dt));
         updateCamera(dt);
+        if (ui.sculpting()) {
+            updateBrush();
+            return;
+        }
         if (!canPoint() || !ui.tool) {
             clearPreview();
             return;
@@ -1727,10 +1769,11 @@ class Game {
     void draw() {
         if (ui.page == Page::Map) {
             ui.solarMinute = int(hourAt(planet,view.seconds)*60) % 1440;
+            ui.climate=planet.weather;
+            ui.localWeather=cartography::radar::at(planet,view.fronts,view.body.foot,view.seconds).band;
             if (ui.radar) {
-                ui.weatherSecond=int(view.seconds);
+                ui.weatherSecond=view.seconds;
                 ui.radarFronts=view.fronts;
-                ui.climate=planet.weather;
             }
         }
         if (ui.environment() && !pendingEnvironment) {
@@ -1861,6 +1904,39 @@ class Game {
         return unit(f + r * ((2 * ui.mx - win.w) * viewScale / win.h) +
                     u * ((win.h - 2 * ui.my) * viewScale / win.h));
     }
+    void updateBrush(bool press=false) {
+        view.brushCenter.reset();
+        if (!canPoint()) return;
+        // Keep a still stroke on its original patch as the surface rises
+        // into the camera ray or drops away. Turning or walking retargets it.
+        const Vec ray=cursorRay(), foot=unit(view.body.foot)*planet.radius;
+        if (!brushing || (brushRay-ray).length2()>1.e-10 || (brushFoot-foot).length2()>.0004) {
+            const Hit hit=pickSurface(planet,blocks,view.eye(),ray,zoom+editReach);
+            if (!hit.valid || hit.target) return;
+            brushDirection=unit(hit.point);
+            brushRay=ray;
+            brushFoot=foot;
+        }
+        const Vec point=surface(planet,brushDirection);
+        if (!terrainVisible(planet,blocks,view.body.eye(),point)) return;
+        view.brushCenter=point;
+        if (press) {
+            ++strokeId;
+            brushing=true;
+            if (!testing) SetCapture(win.hwnd);
+        }
+        const double t=now();
+        if (brushing && (press || t>=nextDab)) {
+            // A single flatten stamp levels its core completely. Repeating
+            // it in place would only steepen the blended edge.
+            if (!press && ui.terrainTool==int(TerrainTool::Flatten) && ui.brushRadius==lastBrushRadius &&
+                (brushDirection-lastBrushDirection).length()*planet.radius<.04*ui.brushRadius) return;
+            net->sendLine("SCULPT",ui.terrainTool,point,ui.brushRadius,strokeId);
+            nextDab=t+.125;
+            lastBrushDirection=brushDirection;
+            lastBrushRadius=ui.brushRadius;
+        }
+    }
     bool pointerAim(double& yaw, double& pitch, double limit, bool water=false) const {
         const auto& axes = view.body.axes;
         Vec ray = axes.local(cursorRay());
@@ -1971,7 +2047,7 @@ class Game {
         return id;
     }
     BuildPick pickBuild(bool removing) const {
-        if (!buildPointerFree() || (!removing && (!ui.canBuild() || !ui.canEdit))) return {};
+        if (ui.sculpting() || !buildPointerFree() || (!removing && (!ui.canBuild() || !ui.canEdit))) return {};
         const Vec eye=view.body.eye(), origin=camera().eye(), ray=cursorRay();
         const double limit=editReach;
         const Block* preview=ui.page==Page::Edit ? &ui.edit.preview : nullptr;
@@ -2047,6 +2123,7 @@ class Game {
         return ui.page == Page::Build && ui.tool && structural(ui.material) && keys[VK_CONTROL];
     }
     void action(int key) {
+        if (ui.sculpting()) return;
         if (key==1) {
             if (!cameraButton) removePick(pickBuild(true));
             return;
@@ -2139,7 +2216,7 @@ class Game {
         pose.input.clear();
     }
     void undoBuild() {
-        if (ui.drag>=0) return;
+        if (ui.drag>=0 || ui.sculpting()) return;
         if (ui.page==Page::Edit) {
             auto& e=ui.edit;
             if (e.dimension>=0 && !e.input.empty()) {
@@ -2237,6 +2314,7 @@ class Game {
         clearPreview();
         ui.help = false;
         ui.mode = 0;
+        ui.terrainTool = -1;
         ui.tool = false;
         ui.toolsOpen = enabled;
         bearing.reset();
@@ -2348,6 +2426,7 @@ class Game {
         ui.hover = hitButton(win.w, win.h, x, y, ui);
     }
     void drop() {
+        brushing=false;
         ui.origin = ui.drag = -1;
         ui.edit.handle = -1;
         pressedObject = 0;
@@ -2636,7 +2715,16 @@ class Game {
                 unsigned choice = id - Swatch;
                 rememberPreview();
                 ui.edit.preview.paint = ui.woodPalette() ? woodPaint(choice) : choice;
+            } else if (id>=TerrainButton && id<TerrainButton+UiState::terrainCount && ui.hasTerrainTools()) {
+                saveEdit();
+                drop();
+                clearPreview();
+                ui.tool=false;
+                ui.terrainTool=id-TerrainButton;
+                wheel=0;
             } else if (id >= Control && id < Control + UiState::toolCount && ui.canBuild()) {
+                if (brushing) drop();
+                ui.terrainTool=-1;
                 if (ui.mode != id - Control)
                     saveEdit(true);
                 ui.mode = id - Control;
@@ -2659,6 +2747,8 @@ class Game {
                 if (inBag && holds(ui,item)) expandItem(item);
                 else ui.variantItem=0;
             } else if (isItem(id) && ui.canBuild()) {
+                if (brushing) drop();
+                ui.terrainTool=-1;
                 if (!ui.buildMode()) setBuilding(true);
                 else saveEdit();
                 if (ui.material != id-Item-1) {
@@ -2681,7 +2771,9 @@ class Game {
                     beginEdit();
                 }
             } else if (id == None && canPoint()) {
-                if (ui.tool)
+                if (ui.sculpting())
+                    updateBrush(true);
+                else if (ui.tool)
                     action(0);
                 else
                     beginEdit();
@@ -2907,6 +2999,7 @@ class Game {
     void keyDown(int key) {
         if (ui.scene() && !ui.chatting && (key == VK_F1 || (ui.help && key == VK_ESCAPE))) {
             finishMiddleWalk();
+            if (brushing) drop();
             ui.help = !ui.help;
             pointer(ui.mx,ui.my);
             return;
@@ -3013,8 +3106,8 @@ class Game {
         if (ui.buildMode()) {
             if (key == '1' && ui.attached)
                 button(AttachedItem);
-            else if (key >= '2' && key < '2'+UiState::toolCount)
-                button(Control + key - '2');
+            else if (key >= '2' && key < '2'+ui.buildSlots())
+                button(UiState::buildButton(key-'2'));
             else if (key == VK_F2)
                 snap = true;
             else if (ui.page == Page::Edit) {
@@ -3190,6 +3283,7 @@ class Game {
         return DefWindowProc(hwnd, msg, wp, lp);
     }
     void beginTurn(UINT button) {
+        if (brushing) drop();
         cameraButton = button;
         turning = button == WM_RBUTTONDOWN && middleWalk.dragged;
         if (button==WM_RBUTTONDOWN && ui.buildMode() && !turning) {
@@ -3272,6 +3366,7 @@ class Game {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             break;
         case WM_CAPTURECHANGED:
+            brushing=false;
             if (middleWalk.held) middleWalk = {};
             pressedObject = 0;
             pressedBuild = {};
@@ -3299,6 +3394,10 @@ class Game {
             }
             if (ui.page == Page::Map) {
                 ui.targetMap = false;
+                // Zooming out clamps the latitude at the poles. Recover the
+                // player's latitude on the way back in unless they panned away.
+                const double margin=.5/ui.mapZoom;
+                if (ui.mapY==std::clamp(ui.playerY,margin,1.-margin)) ui.mapY=ui.playerY;
                 ui.mapZoom = std::clamp(ui.mapZoom*std::pow(1.5,GET_WHEEL_DELTA_WPARAM(wp)/double(WHEEL_DELTA)),1.,256.);
                 panMap(ui, win.w, win.h, 0, 0);
                 return 0;
@@ -3329,8 +3428,11 @@ class Game {
                         ui.scroll = std::clamp(ui.scroll - n, 0, ui.overflow());
                         pointer(ui.mx, ui.my);
                     }
+                } else if (ui.sculpting()) {
+                    ui.brushRadius=std::clamp(ui.brushRadius+n,minBrushRadius,maxBrushRadius);
                 } else if (ui.buildMode() && (ui.hover == BarBody || ui.hover == AttachedItem ||
-                                               (ui.hover >= Control && ui.hover < Control+UiState::toolCount))) {
+                                               (ui.hover >= Control && ui.hover < Control+UiState::toolCount) ||
+                                               (ui.hover >= TerrainButton && ui.hover < TerrainButton+UiState::terrainCount))) {
                     constexpr int count=UiState::toolCount;
                     button(Control + (ui.tool ? (n < 0 ? 0 : count-1) : ((ui.mode - n) % count + count) % count));
                 } else {
@@ -3380,7 +3482,7 @@ class Game {
                     beginTurn(WM_LBUTTONDOWN);
                 } else
                     button(ui.hover);
-                if (ui.page == Page::Build && !ui.tool && id == None && !ui.worldInput() && !cameraButton)
+                if (ui.page == Page::Build && !ui.tool && !ui.sculpting() && id == None && !ui.worldInput() && !cameraButton)
                     beginTurn(WM_LBUTTONDOWN);
             }
             return 0;
@@ -3527,7 +3629,7 @@ class Game {
             });
         };
         waitFor(localModelsReady,20.);
-        if (!fs::exists(folder/"tour.probe")) {
+        if (!fs::exists(folder/"tour.probe") && !fs::exists(folder/"landscape.probe")) {
             fullCatalogProbe=true;
             waitFor([&]() { return previewsReady && assets[tv].ready && assets[litTable].ready &&
                 std::all_of(assets.begin()+tv,assets.end(),[](const auto& a){return !a.bytes || a.ready;}); },20.);
@@ -3542,6 +3644,9 @@ class Game {
                 throw std::runtime_error("Probe: OpenGL error");
         };
         auto capture = [&](std::string name) {
+            // Keep the test socket alive during long batches of PNG captures,
+            // just as the interactive loop pumps it between ordinary frames.
+            if (net && now()-packetTime>2.) network();
             frame();
             renderer->ui.screenshot(win.w, win.h, folder / (name + ".png"));
         };
@@ -3567,6 +3672,7 @@ class Game {
             dispatch(WM_LBUTTONDOWN, 0, xy);
             dispatch(WM_LBUTTONUP, 0, xy);
         };
+#include "landscape-probe.inl"
 #include "tour-probe.inl"
         if (fs::exists(folder/"drive.probe")) {
             ui.aa=2;
@@ -4631,7 +4737,7 @@ class Game {
         if (handHover!=selectCursor || pressedBuild) throw std::runtime_error("Capture cancellation lost hover");
         report << "PASS: build hover, trash on hold, drag and capture cancellation" << std::endl;
         dispatch(WM_LBUTTONDOWN, 0, click);
-        button(Control + 3);
+        button(Control + EditTool::paintMode);
         button(Swatch + 2);
         auto dragAt = MAKELPARAM(win.w*3/4,win.h/3);
         dispatch(WM_RBUTTONDOWN, 0, dragAt);
@@ -4676,7 +4782,7 @@ class Game {
             dispatch(WM_LBUTTONUP, 0, MAKELPARAM(int(end.x),int(end.y)));
         };
         capture("editor");
-        keyDown('6');
+        keyDown('5');
         dispatch(WM_KEYDOWN,VK_SHIFT,0);
         if (!ui.edit.shiftDown) throw std::runtime_error("Shift stretch");
         capture("stretch-all");
@@ -4764,9 +4870,12 @@ class Game {
             return ui.page == Page::Edit && (blocks.back().axes.x - changed.axes.x).length() < .00001 &&
                    (blocks.back().axes.y - changed.axes.y).length() < .00001;
         });
-        if (ui.mode != EditTool::stretchMode || ui.firstPerson)
+        if (ui.mode != EditTool::paintMode || ui.firstPerson)
             throw std::runtime_error("Wheel save");
         keyDown('5');
+        if (ui.mode!=EditTool::stretchMode) throw std::runtime_error("Stretch shortcut");
+        keyDown('6');
+        if (ui.mode!=EditTool::paintMode) throw std::runtime_error("Paint shortcut");
         mouseClick(Swatch + 6);
         capture("paint");
         Sleep(190);
@@ -4831,7 +4940,7 @@ class Game {
         if (ui.page != Page::Edit || ui.edit.source.id != blocks.back().id)
             throw std::runtime_error("Off-center selection");
         dispatch(WM_LBUTTONUP, 0, lampPixel);
-        keyDown('6');
+        keyDown('5');
         if (!ui.edit.uniform() || ui.edit.sizeHandles()!=1)
             throw std::runtime_error("Lamp needs one scale handle");
         auto diagonal = ui.edit.stretchDirections[0];
@@ -5189,11 +5298,19 @@ class Game {
         keyDown(VK_ESCAPE);
         keyDown('M');
         mouseClick(Radar);
-        ui.mapZoom=56.;
         view.seconds=stormStart+2;
+        capture("storm-globe");
+        dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,10*WHEEL_DELTA),0);
+        if (std::abs(ui.mapY-ui.playerY)*ui.mapZoom>.5)
+            throw std::runtime_error("Map zoom lost the local storm");
+        waitFor([&] { frame(); return !renderer->ui.pendingDetail.valid(); });
         capture("storm-local");
+        if (ui.localWeather.color!=cartography::radar::storm.color)
+            throw std::runtime_error("Map missed the local storm");
         view.seconds=stormStart+showerLifetime+2;
         capture("storm-passed");
+        if (ui.localWeather.color!=cartography::radar::clear.color)
+            throw std::runtime_error("Map retained an expired storm");
         mouseClick(Radar);
         keyDown('M');
         simulate(0);
@@ -5965,6 +6082,7 @@ public:
             win.h = 1280;
         }
         if (hidden && argc==4 && (fs::exists(fs::path(argv[3])/"drive.probe") ||
+                                 fs::exists(fs::path(argv[3])/"landscape.probe") ||
                                  fs::exists(fs::path(argv[3])/"tour.probe"))) {
             win.w=1600;
             win.h=900;

@@ -40,6 +40,7 @@ struct View {
     Forecasts fronts;
     std::vector<Strike> flashes;
     Hit hit;
+    std::optional<Vec> brushCenter;
     double fade = 0, seconds = 0;
     std::vector<Visitor> visitors;
 };
@@ -127,7 +128,7 @@ class Renderer {
     std::vector<PlantRange> plantRanges;
     std::vector<uint64_t> whileBuilding;
     Vec landscapeFocus{};
-    bool refreshPlants = false, refreshCards = false;
+    bool refreshLandscape = false, refreshCards = false;
     std::vector<uint8_t> stagedCards;
     std::shared_ptr<ClearedPlants> cleared = std::make_shared<ClearedPlants>();
     ClearedPlants& editGarden();
@@ -140,10 +141,17 @@ public:
     Furniture furniture;
     Block editing{};
     std::vector<Vec> model;
-    void newGarden() { cleared = std::make_shared<ClearedPlants>(); whileBuilding.clear(); refreshPlants=false; }
+    void newGarden() { cleared = std::make_shared<ClearedPlants>(); whileBuilding.clear(); refreshLandscape=false; }
     void updateGrowth(const Planet& p) {
         planet.foliageRules=p.foliageRules;
-        refreshPlants=refreshCards=true;
+        refreshLandscape=refreshCards=true;
+    }
+    void updateTerrain(const Planet& p, Vec center) {
+        planet.terrain=p.terrain;
+        // The outermost mesh corners are just under 6 km away. A pending
+        // job keeps its own snapshot. Queue one refresh for all newer edits.
+        if ((unit(center)-unit(landscapeFocus)).length()*planet.radius<6000.)
+            refreshLandscape=true;
     }
     bool removePlant(uint64_t id, bool live);
     bool restorePlant(uint64_t id, Vec point);
@@ -152,6 +160,7 @@ public:
         return wildPlant(planet,chart,eye,camera,ray,range,*cleared);
     }
     StreamStats streamStats() const { return stats; }
+    bool landscapeReady() const { return !job.valid() && !incoming && !refreshLandscape; }
     Renderer();
     ~Renderer();
     void reset(const Planet&, const Body&, const Blocks&);

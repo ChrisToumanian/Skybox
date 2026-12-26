@@ -42,15 +42,16 @@ struct Forecast {
     int kind;
     double started = -1;
     bool moving() const { return started >= 0 && (kind == 2 || kind == 3); }
+    bool timed() const { return moving() || (started >= 0 && kind == 1); }
 };
 using Forecasts = std::vector<Forecast>;
 constexpr size_t forecastLimit = 10;
 inline double forecastRadius(const Planet& p) { return std::min(1800.,p.radius*.16); }
-// Rain banks live on the server clock, independently of the solar clock.
-// Give the core time to pass overhead, then thin the edges and disperse.
+// Local clearings and showers expire on the server clock, independently
+// of solar time. Clearings stay over their original footprint as they fade.
 constexpr double showerLifetime = 300.;
 inline double frontStrength(const Forecast& f, double seconds) {
-    if (!f.moving()) return 1.;
+    if (!f.timed()) return 1.;
     double age = seconds - f.started;
     return age < 0. ? 0. : 1. - smooth(.34,1.,age/showerLifetime);
 }
@@ -66,14 +67,14 @@ inline double frontWeight(const Planet& p, const Forecast& f, Vec at, double sec
     auto n = unit(at);
     double d = (n-frontCenter(p,f,seconds)).length()*p.radius/forecastRadius(p);
     if (d >= 1.) return 0.;
-    if (!f.moving()) return 1.-smooth(.78,1.,d);
+    if (!f.moving()) return strength*(1.-smooth(.78,1.,d));
     // Advect uneven lobes around the edge, retaining a dense centre.
     double eddy = noise(n*(4.2*p.radius/forecastRadius(p))+Vec{seconds*.009,0,seconds*.004},p.seed+347);
     return strength*(1.-smooth(.32,.94,d + .13*eddy + .13*(1.-strength)));
 }
 inline void pruneForecasts(Forecasts& fronts, double seconds) {
     fronts.erase(std::remove_if(fronts.begin(), fronts.end(), [&](const Forecast& f) {
-        return f.moving() && seconds >= f.started + showerLifetime;
+        return f.timed() && seconds >= f.started + showerLifetime;
     }),fronts.end());
 }
 inline int regionAt(const Planet& p, const Forecasts& fronts, Vec at, double seconds) {

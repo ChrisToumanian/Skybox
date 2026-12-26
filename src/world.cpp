@@ -5,6 +5,7 @@
 #include "scenery.hpp"
 #include "geography.hpp"
 #include <random>
+#include <unordered_map>
 
 namespace skybox {
 Frame orient(Vec up, Vec east) {
@@ -88,9 +89,85 @@ double duneField(Vec n, Vec p, const Planet& planet) {
 }
 } // namespace
 
+// Index the unperturbed sphere in metres, so strokes cross poles and longitude
+// seams without special cases. Each sample visits only its own cell, in server
+// order. The two-level index shares untouched pages with landscape workers.
+struct TerrainLayer {
+    struct Stamp {
+        Vec center;
+        double radius, level;
+        TerrainTool tool;
+        unsigned repeats = 1;
+    };
+    using Page = std::unordered_map<uint64_t, std::vector<Stamp>>;
+    std::array<std::shared_ptr<Page>, 128> pages;
+    size_t count = 0;
+
+    static int cell(double metres) { return int(floor(metres / maxBrushRadius)); }
+    static uint64_t key(int x, int y, int z) {
+        // Even at the largest supported radius each signed coordinate fits 16 bits.
+        return uint16_t(x) | (uint64_t(uint16_t(y)) << 16) | (uint64_t(uint16_t(z)) << 32);
+    }
+    static unsigned page(uint64_t id) {
+        return hash32(uint32_t(id) ^ (uint32_t(id >> 32) * 0x9e3779b1u)) % 128;
+    }
+    void append(const Stamp& stamp) {
+        ++count;
+        const Vec c = stamp.center;
+        const double r = stamp.radius;
+        for (int z = cell(c.z-r); z <= cell(c.z+r); ++z)
+            for (int y = cell(c.y-r); y <= cell(c.y+r); ++y)
+                for (int x = cell(c.x-r); x <= cell(c.x+r); ++x) {
+                    auto id = key(x,y,z);
+                    auto& part = pages[page(id)];
+                    if (!part) part = std::make_shared<Page>();
+                    else if (part.use_count() > 1) part = std::make_shared<Page>(*part);
+                    auto& list = (*part)[id];
+                    // A held brush at one spot costs one distance test per sample.
+                    if (!list.empty() && list.back().tool == stamp.tool &&
+                        list.back().level == stamp.level && list.back().radius == r &&
+                        (list.back().center-c).length2() < 1.e-16)
+                        ++list.back().repeats;
+                    else list.push_back(stamp);
+                }
+    }
+    double height(Vec pos, double base) const {
+        auto id = key(cell(pos.x),cell(pos.y),cell(pos.z));
+        const auto& part = pages[page(id)];
+        if (!part) return base;
+        auto found = part->find(id);
+        if (found == part->end()) return base;
+        double h = base;
+        for (const auto& s : found->second) {
+            const double d2 = (pos-s.center).length2();
+            if (d2 >= s.radius*s.radius) continue;
+            const bool flat = s.tool == TerrainTool::Flatten;
+            double weight = 1. - smooth(flat ? .60 : .15, 1., sqrt(d2) / s.radius);
+            if (flat) {
+                if (s.repeats > 1) weight = 1. - pow(1. - weight, s.repeats);
+                h = mix(h, s.level, weight);
+            } else h += (s.tool == TerrainTool::Raise ? .35 : -.35) * weight * s.repeats;
+            // Clamp every operation, so a saturated hill can be lowered immediately.
+            h = std::clamp(h, base-64., base+64.);
+        }
+        return h;
+    }
+};
+
+bool applyTerrain(Planet& p, const TerrainEdit& e) {
+    if (!(e.tool >= TerrainTool::Raise && e.tool <= TerrainTool::Flatten &&
+          e.radius >= minBrushRadius && e.radius <= maxBrushRadius &&
+          fabs(e.center.length()-p.radius) < 500. && fabs(e.level) < 500.) ||
+        (p.terrain && p.terrain->count >= maxTerrainEdits)) return false;
+    auto layer = p.terrain ? std::make_shared<TerrainLayer>(*p.terrain) : std::make_shared<TerrainLayer>();
+    p.terrain = layer; // Release unshared pages before checking ownership in append().
+    layer->append({unit(e.center)*p.radius, e.radius, e.level, e.tool});
+    return true;
+}
+
 // All octaves sample the sphere in metres. There are no longitude seams or
 // duplicated poles, and changing radius doesn't scale a metre of sand.
-Sample sample(const Planet& planet, Vec n) {
+static Sample seededSample(const Planet& planet, Vec n) {
     Vec p = n * planet.radius;
     auto f = [&](Vec q, double period, uint32_t salt) {
         return noise(q / period, planet.seed + salt * 19531);
@@ -281,6 +358,12 @@ Sample sample(const Planet& planet, Vec n) {
         if (dune>0.) height=mix(height,duneField(n,p,planet),dune);
     }
     return {height, wash*inland*(1.-dune), rock*inland*(1.-grass)*(1.-dune), heat, humidity, river, dune};
+}
+Sample sample(const Planet& planet, Vec n) {
+    Sample result = seededSample(planet,n);
+    if (planet.terrain)
+        result.height = planet.terrain->height(n*planet.radius, result.height);
+    return result;
 }
 double walkRadius(const Planet& p, Vec up, double terrain) {
     double support = terrain;
@@ -2005,6 +2088,14 @@ Hit pickSurface(const Planet& p, const Blocks& blocks, Vec o, Vec dir, double re
     hit.valid=found || (!objectsOnly && end<reach);
     hit.point=o+dir*end;
     return hit;
+}
+bool terrainVisible(const Planet& p, const Blocks& blocks, Vec eye, Vec center) {
+    const Vec ray = center-eye;
+    const double distance = ray.length();
+    if (!(distance > .001 && distance <= editReach)) return false;
+    auto hit = pickSurface(p,blocks,eye,ray/distance,distance);
+    // pickSurface includes small boulders rooted on this same patch.
+    return !hit.target && (!hit.valid || (hit.point-center).length2() <= 2.2*2.2);
 }
 Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
         double reach, int material, bool join, std::optional<int> bearing) {

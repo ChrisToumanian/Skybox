@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.12.1 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.13.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.12.1-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.13.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.12.1-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.12.1`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.13.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.13.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -190,7 +190,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.12.1\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.13.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -351,7 +351,9 @@ The mask is a plain ASCII file at the archive root with 32 lines of eight hexade
 | 1–9, 0 in Play | Use actions 1 through 10 |
 | F | Use the equipped flashlight |
 | 1 while building | Select the placement tool for the current item |
-| 2–6 while building | Select, Move, Rotate, Paint, Stretch |
+| 2–6 while building | Select, Move, Rotate, Stretch, Paint |
+| 7 / 8 / 9 while building | Raise / Lower / Flatten terrain |
+| Wheel with a terrain tool selected | Adjust the brush radius between 2 and 24 metres |
 | Left click in Building | Place the selected item or pick an existing object with a control |
 | Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
 | Right click in Building | Mint corners mark an editable object. Hold the right button to see the trash can. Release on the same object or wild plant to remove it. Drag to turn the camera and cancel removal. |
@@ -365,7 +367,19 @@ The mask is a plain ASCII file at the archive root with 32 lines of eight hexade
 | F11 | Toggle borderless fullscreen |
 | Esc | Close an open panel or toggle the menu. Keep the current bar. |
 
-Place a block, fence or decoration anywhere within reach. The preview follows the cursor without a grid. Its base rests on the terrain or the surface you point at. A red tint marks a blocked placement.
+Place a block, fence or decoration anywhere within reach. The preview follows the cursor without a grid. Its base rests on the terrain or the surface you point at.
+
+### Shape the ground
+
+Press **Tab** to build. Choose **7 Raise**, **8 Lower** or **9 Flatten** on the same row as the object tools. Point at exposed ground and scroll to change the circle’s radius. Hold the left mouse button to sculpt. The edge of each stroke blends into the surrounding land.
+
+![Raising a patch of meadow with the circular brush](https://www.zipfx.net/images/skybox/guide/terrain-brush.jpg)
+
+Objects follow the ground beneath their centers. A floor can carry furniture and people standing on it. Floating pieces and canoes stay independent. Use a brush wide enough to cover separate foundations if you want them to move together.
+
+For a level foundation, start **Flatten** at the height you want and drag across the site. Release the button before choosing a different height. Select an object tool or press **Tab** to finish.
+
+Update both the server and the client to 0.13 or later to share terrain changes. The server saves strokes in a separate `.terrain` file alongside the planet’s objects and locations. Back up the entire world folder together. The original seed stays the same. Each world holds up to 65,536 brush applications, with a height range of 64 metres above or below the original surface. **Ctrl+Z** applies to object edits and plant removal only.
 
 ## Building and equipment
 
@@ -409,7 +423,7 @@ Drag a building item to Main hand or Off hand to save a shortcut. Click an occup
 | --- | --- |
 | ![Concrete placement with the inventory open](https://www.zipfx.net/images/skybox/guide/placing.jpg) | ![Turn and Tilt controls on a selected block](https://www.zipfx.net/images/skybox/guide/rotation.jpg) |
 
-The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate**, **5 Paint** and **6 Stretch**. Choose Select and click an existing object to see its move and rotation handles. Drag an arrow to move along its axis or the center to move in the view plane. The **Turn** ring rotates around the local vertical. **Tilt** pitches the object about its right axis. Hold **Shift** when dragging to align rotation to 15° steps from compass north or level, or to move in 10 cm increments. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits.
+The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate**, **5 Stretch** and **6 Paint**. Choose Select and click an existing object to see its move and rotation handles. Drag an arrow to move along its axis or the center to move in the view plane. The **Turn** ring rotates around the local vertical. **Tilt** pitches the object about its right axis. Hold **Shift** when dragging to align rotation to 15° steps from compass north or level, or to move in 10 cm increments. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits.
 
 While placing an item, hold **Shift** and scroll to turn it in 15° steps without changing the camera distance. Static pieces can overlap. Surface snapping still works. Positions outside reach or obstructing a player can still be refused. Press **Ctrl+Z** in Build to step back through individual drags, dimension and finish changes. After switching tools you can also undo saved edits and deletions, including cleared plants. The server keeps the last 32 changes for this connection and world.
 
@@ -431,7 +445,7 @@ For custom framing, scroll down to **2×4 Board**, **4×4 Timber**, **4×8 Beam*
 | --- | --- |
 | ![Wooden footbridge with X-braced sides and timber piles](https://www.zipfx.net/images/skybox/guide/bridge.jpg) | ![Explorer resting on a two-plank bench](https://www.zipfx.net/images/skybox/guide/bench-sit.jpg) |
 
-**M** opens Map centered on you. Drag to pan and use the wheel to zoom. The house marks the shared spawn. On worlds with random spawns, it marks your entry point for this session until an admin sets a spawn. The map shows daylight, night and the moving twilight boundary. Toggle the cloud in the lower right to see cloud cover, rain and thunderstorms.
+**M** opens Map centered on you. Drag to pan and use the wheel to zoom. The house marks the shared spawn. On worlds with random spawns, it marks your entry point for this session until an admin sets a spawn. The map shows daylight, night and the moving twilight boundary. Select **Weather** in the lower right for cloud cover, rain, storms, fog and dust. The header shows the weather at your location and the server’s base setting. Zoom in to see a local front in detail.
 
 | Day and night | Weather radar |
 | --- | --- |
@@ -531,7 +545,7 @@ Open **Esc → Environment** or use the gear beside either bar. **Set Spawn** sa
 
 **Public destinations** are available to everyone, even with `allow_teleport: false`. Press **M** and click the **Spawn** house or any named marker to travel immediately. You can also click the name if two pins are close together. An admin can stand at a destination, face the desired direction and type `/set tp Desert Lookout`. The marker appears for connected players and stays with that planet after a restart. Names are case-insensitive and can contain up to 32 characters including spaces. A planet can have 32 named destinations plus Spawn.
 
-Drag the time slider, choose a preset or select local weather. Changes take effect immediately. Setting time moves the shared sun to that hour at your position. Rain and Storm create a local cloud bank up to 1.8 km in radius. It drifts, weakens and disperses over five minutes of real time, returning the area to its underlying weather. These settings last until restart. Edit `world.yaml` for permanent defaults.
+Drag the time slider, choose a preset or select local weather. Changes take effect immediately. Setting time moves the shared sun to that hour at your position. **Clear** opens a local break in the weather. **Rain** and **Storm** create moving cloud banks up to 1.8 km in radius. All three fade over five minutes of real time. Other regions keep their own weather. Use `weather: 0` in `world.yaml` to keep the planet’s natural weather running underneath these changes.
 
 To change planets, enter a different seed or use **Random**. Choose **Regenerate**, optionally edit the world name, and confirm **Switch planet**. Renaming moves the server folder including the earlier seeds. An existing destination folder is never overwritten. The server saves everyone’s position and loads the selected planet for all connected players. It writes the seed to `world.yaml`. Entering an earlier seed restores that planet’s buildings, spawn and positions.
 
@@ -561,7 +575,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Allow all players to choose arbitrary map coordinates |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 13. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Keep the matching `.terrain` file with the object save to preserve shaped ground and the objects it supports. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 13. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 
@@ -632,18 +646,20 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.12.1`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.13.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.12.1 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.12.1 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.12.1 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.12.1 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.12.1 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.13.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.13.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.13.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.13.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.13.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.12.1"
+$package = ".\dist\Skybox-0.13.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
+& $python tests\terrain.py $package
+& $python tests\landscape.py $package
 & $python tests\assets.py $package
 & $python tests\canoe.py $package
 & $python tests\inset.py $package

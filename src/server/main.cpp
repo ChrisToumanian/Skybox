@@ -4,6 +4,7 @@
 #include "console.hpp"
 #include "journal.hpp"
 #include "stream.hpp"
+#include "terrain.hpp"
 #include "wildlife.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
@@ -34,6 +35,7 @@ class Save {
 
 public:
     ClearedPlants cleared;
+    size_t terrainCheckpoint = 0;
     explicit Save(const Planet& p) {
         fs::create_directories("data");
         path = fs::path("data") / (worldName(p) + ".owb");
@@ -65,6 +67,9 @@ public:
                 for (auto& b : blocks)
                     if (!(in >> b.stretch) || !validStretch(b.stretch))
                         throw std::runtime_error("Corrupt object dimensions");
+            } else if (trailer=="TERRAIN") {
+                if (!(in >> terrainCheckpoint) || terrainCheckpoint > maxTerrainEdits)
+                    throw std::runtime_error("Invalid terrain checkpoint");
             } else if (trailer=="CLEARED") {
                 size_t total;
                 if (!(in>>total) || total > maxClearedPlants || !cleared.empty())
@@ -77,7 +82,7 @@ public:
             } else throw std::runtime_error("Unknown save extension");
         }
     }
-    bool write(const Blocks& blocks, uint32_t next) {
+    bool write(const Blocks& blocks, uint32_t next, size_t terrainCount) {
         auto temp = path;
         temp += ".tmp";
         std::ofstream out(temp);
@@ -99,6 +104,7 @@ public:
             out << "CLEARED " << cleared.size() << '\n';
             for (auto id : cleared) out << id << '\n';
         }
+        if (terrainCount) out << "TERRAIN " << terrainCount << '\n';
         out.close();
         return out && MoveFileExW(temp.c_str(), path.c_str(),
                                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -126,6 +132,9 @@ struct Peer {
     std::array<size_t, materialCount> offsets{};
     std::array<bool, materialCount> requested{};
     RegionStream stream;
+    TerrainStream terrain;
+    std::optional<uint32_t> flattenStroke;
+    double flattenLevel = 0.;
     int previewSlot = -1;
     uint64_t mapRevision = 0;
     Body body;
@@ -203,11 +212,15 @@ struct WorldState {
         return overview;
     }
     Save save;
+    TerrainSave terrain;
     Journal journal;
     uint32_t nextObject = 1;
     std::map<std::string, Body> atlas;
     explicit WorldState(Planet p) : planet(savedTerrain(p)), save(planet) {}
     void load(const AssetHost& cfg) {
+        // Keep named destinations tied to the seed, even after a builder
+        // changes the slope that made a particular site score highly.
+        planet.terrain.reset();
         save.read(blocks, nextObject);
         journal.load(planet);
         for (int i = 0; i < int(std::size(locations)); ++i) {
@@ -216,6 +229,7 @@ struct WorldState {
                 continue;
             atlas[locations[i]] = destination(planet, Region(i));
         }
+        terrain.load(planet,blocks,save.terrainCheckpoint);
         starterPier(cfg);
         regions.rebuild(blocks);
     }
@@ -225,17 +239,17 @@ struct WorldState {
                 return true;
         return false;
     }
+    // Landmarks follow the ground. Preserve elevated player bookmarks and
+    // deck spawns unless a terrain edit has placed them below the new floor.
+    bool supported(Body& site, bool onGround = false) const {
+        Vec up = unit(site.foot);
+        double floor = walkRadius(planet,up);
+        if (onGround || site.foot.length() < floor)
+            site.foot = up*floor;
+        return !blocked(site.foot);
+    }
     Body arrival(const std::string& name, uint32_t entropy) const {
         Body body;
-        // An upland terrain revision may raise the ground beneath a save.
-        // Resolve it before sending the first pose, keeping the same location.
-        auto supported = [&](Body& site) {
-            Vec up = unit(site.foot);
-            double floor = walkRadius(planet,up);
-            if (site.foot.length() < floor)
-                site.foot = up*floor;
-            return !blocked(site.foot);
-        };
         if (!journal.restore(name,body) || !supported(body)) {
             if (journal.spawnPoint && !blocked(journal.spawnPoint->foot))
                 body=*journal.spawnPoint;
@@ -273,7 +287,7 @@ struct WorldState {
             auto center = base + axes.world({double(x), double(y), z - start});
             blocks.push_back({nextObject++, center, axes, 1, finish});
         }
-        if (!save.write(blocks, nextObject))
+        if (!save.write(blocks, nextObject, terrain.records.size()))
             throw std::runtime_error("Could not save starter pier");
     }
 };
@@ -306,7 +320,8 @@ class Server {
             return;
         }
         Body site;
-        if (world.atlas.count(name))
+        const bool landmark = world.atlas.count(name) != 0;
+        if (landmark)
             site = world.atlas.at(name);
         else if (world.journal.landmarks.count(name))
             site = world.journal.landmarks.at(name);
@@ -314,7 +329,7 @@ class Server {
             p.net.sendLine("NOTE", "Unknown destination");
             return;
         }
-        if (world.blocked(site.foot)) {
+        if (!world.supported(site,landmark)) {
             p.net.sendLine("NOTE", "The arrival point is occupied.");
             return;
         }
@@ -340,7 +355,7 @@ class Server {
         }
         if (Clock::now() - p.lastTravel < std::chrono::milliseconds(500))
             return p.net.sendLine("NOTE","Please wait a moment before traveling again.");
-        if (world.blocked(site.foot))
+        if (!world.supported(site))
             return p.net.sendLine("NOTE","The arrival point is occupied.");
         p.lastTravel = Clock::now();
         arrive(p,site,name);
@@ -486,7 +501,10 @@ class Server {
             if (auto* car=hull(parked,driver.vehicleId))
                 if (!recoverVehicle(*car,driver,parked)) return false;
         }
-        return world.save.write(parked.empty() ? poses : parked,next);
+        if (!world.save.write(parked.empty() ? poses : parked,next,world.terrain.records.size()))
+            return false;
+        world.terrain.checkpoint();
+        return true;
     }
     bool saveVehicles() {
         for (auto it=pendingParking.begin();it!=pendingParking.end();) {
@@ -505,8 +523,8 @@ class Server {
             }
             it=pendingParking.erase(it);
         }
-        if (vehiclesDirty && !writePlacements(world.blocks,world.nextObject)) {
-            console.log("Vehicle checkpoint failed. Will retry.");
+        if ((vehiclesDirty || world.terrain.dirty) && !writePlacements(world.blocks,world.nextObject)) {
+            console.log("Object checkpoint failed. Will retry.");
             return false;
         }
         vehiclesDirty=false;
@@ -607,6 +625,7 @@ class Server {
     }
     void arrive(Peer& p, Body site, const std::string& name) {
         sendVehicle(p,true);
+        p.flattenStroke.reset();
         site.velocity = {};
         site.jumpGrace = site.jumpBuffer = 0;
         p.body = site;
@@ -807,7 +826,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -818,6 +837,105 @@ class Server {
     size_t blockCount() const {
         return std::count_if(world.blocks.begin(), world.blocks.end(),
                              [](const Block& b) { return b.finish / 2 < tv || building(b.finish/2); });
+    }
+    void carryTerrainObjects(const std::vector<TerrainMove>& moves) {
+        if (moves.empty()) return;
+        ++world.revision;
+        std::unordered_map<uint32_t,Vec> shifts;
+        for (auto move : moves) shifts.emplace(world.blocks[move.index].id,move.shift);
+        auto carry = [](Body& body, Vec delta) {
+            body.foot = body.foot + delta;
+            body.axes = orient(unit(body.foot),body.axes.x);
+        };
+        // Test the old supports before publishing any new object positions.
+        for (auto& peer : players) if (peer.ready) {
+            Vec delta;
+            if (peer.vehicleId || peer.seatId) {
+                auto match = shifts.find(peer.vehicleId ? peer.vehicleId : peer.seatId);
+                if (match != shifts.end()) delta = match->second;
+            } else if (!peer.flying && peer.body.velocity.length2() < 1.e-10) {
+                // A small downward probe identifies the floor under the
+                // standing cylinder, independent of the brush's footprint.
+                Vec foot = peer.body.foot;
+                for (auto move : moves) {
+                    const auto& b = world.blocks[move.index];
+                    if (b.overlaps(foot-peer.body.axes.y*.06) && !b.overlaps(foot)) {
+                        delta = move.shift;
+                        break;
+                    }
+                }
+            }
+            if (delta.length2() > 0.) {
+                carry(peer.body,delta);
+                if (peer.inCar && !peer.inFlight())
+                    peer.groundedCar.center = peer.groundedCar.center + delta;
+                peer.pushed = true;
+            }
+            // Undo an earlier transform in the new frame. It must not
+            // silently undo a terrain lift made by somebody else.
+            for (auto& entry : peer.history) if (entry.edited.id) {
+                auto match = shifts.find(entry.edited.id);
+                if (match == shifts.end()) continue;
+                entry.edited.center = entry.edited.center + match->second;
+                entry.piece.center = entry.piece.center + match->second;
+            }
+        }
+        for (auto move : moves) {
+            auto& b = world.blocks[move.index];
+            b.center = b.center + move.shift;
+            if (auto it = coasting.find(b.id); it != coasting.end()) {
+                carry(it->second.body,move.shift);
+                it->second.backup.center = it->second.backup.center + move.shift;
+            }
+            world.regions.update(b);
+            for (auto& peer : players) if (peer.ready)
+                peer.stream.change(peer.net,peer.body.foot,b,true);
+        }
+    }
+    void sculpt(Peer& p, TerrainTool tool, Vec point, double radius, uint32_t stroke) {
+        if (!p.terrain.ready || p.vehicleId || p.last-p.action < std::chrono::milliseconds(85) ||
+            !(tool >= TerrainTool::Raise && tool <= TerrainTool::Flatten &&
+              radius >= minBrushRadius && radius <= maxBrushRadius &&
+              fabs(point.length()-world.planet.radius) < 500.)) return;
+        p.action = p.last;
+        if (!cfg.enabled || !cfg.allowClear)
+            return p.net.sendLine("NOTE", "Terrain editing is disabled.");
+        if (world.terrain.records.size() >= maxTerrainEdits)
+            return p.net.sendLine("NOTE", "This world has reached its terrain edit limit.");
+
+        // Authoritative contact and height. Allow a little latency when two
+        // builders are at work, but never accept a point through a wall, across
+        // the planet, or a flatten height supplied by the sender.
+        const Vec up = unit(point);
+        const double ground = sample(world.planet,up).height;
+        const Vec center = up * (world.planet.radius + ground);
+        if (!((center-point).length2() <= 1.) ||
+            !terrainVisible(world.planet,world.blocks,p.body.eye(),center)) return;
+        const bool flat = tool == TerrainTool::Flatten;
+        double level = flat ? (p.flattenStroke == stroke ? p.flattenLevel : ground) : 0.;
+        const TerrainEdit edit{tool,center,radius,level};
+        Planet next = world.planet;
+        if (!applyTerrain(next,edit)) return;
+        auto moves = terrainMoves(world.planet,next,world.blocks,edit,[&](uint32_t id) {
+            auto coast = coasting.find(id);
+            if (coast != coasting.end())
+                return coast->second.body.carMotion.airTicks || coast->second.body.carMotion.tipTicks;
+            return pendingParking.count(id) || std::any_of(players.begin(),players.end(),[&](const Peer& driver) {
+                return driver.vehicleId == id && driver.inFlight();
+            });
+        });
+        if (!world.terrain.append(edit,world.blocks,moves))
+            return p.net.sendLine("NOTE", "Could not save the terrain edit.");
+        world.planet.terrain = std::move(next.terrain);
+        if (flat) {
+            p.flattenStroke = stroke;
+            p.flattenLevel = level;
+        } else p.flattenStroke.reset();
+        for (auto& other : players) if (other.ready) {
+            other.checkFloor = true;
+            if (other.terrain.ready) other.net.out += world.terrain.records.back();
+        }
+        carryTerrainObjects(moves);
     }
     void clearPlant(Peer& p, uint64_t id, Vec point) {
         Vec eye = p.body.eye(), delta = point-eye;
@@ -1215,6 +1333,8 @@ class Server {
                 peer.sync = transition;
                 peer.watchesSpawn = false;
                 peer.watchesTeleport = false;
+                peer.terrain = {};
+                peer.flattenStroke.reset();
                 peer.mapRevision = 0;
                 peer.seenLights.clear();
                 peer.body = arrivals.at(peer.id);
@@ -1523,6 +1643,20 @@ class Server {
         }
         if (kind == "WATCHPLANTS") {
             p.watchesPlants=true;
+            return true;
+        }
+        if (kind == "WATCHTERRAIN") {
+            p.terrain.watching = true;
+            return true;
+        }
+        if (kind == "SCULPT") {
+            int tool;
+            Vec point;
+            double radius;
+            int64_t stroke;
+            if ((s >> tool >> point >> radius >> stroke) && (s >> std::ws).eof() &&
+                stroke >= 0 && stroke <= UINT32_MAX)
+                sculpt(p, TerrainTool(tool), point, radius, uint32_t(stroke));
             return true;
         }
         if (kind == "WATCHSPAWN") {
@@ -1913,7 +2047,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.12.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.13.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -2085,7 +2219,10 @@ public:
                     p.pushed = false;
                 }
                 if (ok) {
-                    if (p.ready) p.stream.pump(world.regions,p.net,p.body.foot);
+                    if (p.ready) {
+                        p.terrain.pump(world.terrain,p.net);
+                        p.stream.pump(world.regions,p.net,p.body.foot);
+                    }
                     sendVisuals(p);
                     // The initial catalogue and cleared-plant IDs still share this queue.
                     ok = p.net.pump(snapshotLimit) && !(p.refused && p.net.out.empty());
