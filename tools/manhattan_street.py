@@ -105,17 +105,31 @@ def _wheels(mesh, width, radius, axles):
 
 
 def _roof_sign(m, height):
-    # A low plinth with a stepped illuminated box and a dark taxi T.
+    # Enamel cap, black lower gasket and a double-sided illuminated insert.
     _skin(m,[
         (_section(height-.069,.39,-.385,-.025,.048,.036),TYRE),
         (_section(height+.014,.39,-.385,-.025,.048,.036),TYRE),
-        (_section(height+.193,.342,-.32,-.09,.04,.032),HEAD),
+        (_section(height+.028,.387,-.38,-.03,.046,.033),CHROME),
+        (_section(height+.173,.348,-.329,-.081,.044,.032),HEAD),
+        (_section(height+.193,.342,-.32,-.09,.04,.032),ONYX),
     ])
     for s in (-1,1):
         def sign(x,y):
-            return x,height+.014+y,-.205+s*(.188-.363*y)
-        for w,y,h in ((.025,.026,.09),(.104,.116,.034)):
-            _face(m,TYRE,(0,0,s),sign(-w,y),sign(w,y),sign(w,y+h),sign(-w,y+h))
+            return s*x,height+.101+y,-.205+s*(.154-.352*y)
+        def ink(x,y,u,v,r=.011):
+            dx,dy=u-x,v-y
+            scale=r/(dx*dx+dy*dy)**.5
+            dx,dy=dx*scale,dy*scale
+            _face(m,TYRE,(0,0,s),sign(x-dy,y+dx),sign(x+dy,y-dx),
+                  sign(u+dy,v-dx),sign(u-dy,v+dx))
+        for stroke in ((-.22,.048,-.125,.048),(-.172,.04,-.172,-.056),
+                       (-.108,-.055,-.068,.053),(-.072,.053,-.031,-.055),
+                       (-.095,-.021,-.046,-.021),(.012,.054,.09,-.054),
+                       (.012,-.054,.09,.054),(.169,-.044,.169,.044),
+                       (.135,.046,.203,.046),(.135,-.046,.203,-.046)):
+            ink(*stroke)
+        for x in (-.274,.274):
+            ink(x,-.05,x,.05,.019)
 
 
 def _tailgate(m,length,belt,canopy,shoulder,suv,cab):
@@ -204,7 +218,7 @@ def _nose(m,w,length,belt,cab):
                   (s*edge,belt-.042+d,z),(s*(.367-d),belt-.042+d,z))
         for x,r in ((.642,.055),(.491,.046)):
             for depth,scale,finish in ((.013,1.,CHROME),(.016,.85,GLASS),(.021,.62,HEAD)):
-                _disc(m,lambda u,v:(s*(x+u),belt-.124+v,length+depth),r*scale,finish,(0,0,1),10)
+                _disc(m,lambda u,v:(s*(x+u),belt-.124+v,length+depth),r*scale,finish,(0,0,1),16)
         _end(m,length+.021,s*.562,belt-.173,.29,.015,HEAD)
         _end(m,length+.019,s*(edge+.384)/2,belt-.066,edge-.384,.021,HEAD)
         # A narrow light pipe rounds the corner into an amber marker.
@@ -286,6 +300,16 @@ def _decks(m,upper,pane,paint):
         for a,b in zip(stations,stations[1:]):
             for p,q in zip(edge,edge[1:]):
                 _face(m,paint,(0,1,0),section(p,a),section(q,a),section(q,b),section(p,b))
+            if base>0:
+                # Follow a bonnet station exactly so the seam stays flush
+                # through the final sculpt, even near the front lip.
+                for sign in (-1,1):
+                    p=edge[3 if sign<0 else -4]
+                    def seam(t,dx):
+                        x,h,z=section(p,t)
+                        return x+sign*dx,h+.002,z
+                    _face(m,TYRE,(0,1,0),seam(a,-.002),seam(a,.005),
+                          seam(b,.005),seam(b,-.002))
     for sign in (-1,1):
         a,b,c,d = pane[:4] if sign<0 else pane[7:3:-1]
         for p,q in ((a,b),(b,c),(c,d)):
@@ -696,7 +720,11 @@ def _car(key):
                 _face(m,TYRE,(s,0,0),(s*(w+.003),.44,bottom),(s*(w+.003),.44,bottom+.011),
                       (s*(w+.003),belt-.054,top+.011),(s*(w+.003),belt-.054,top))
             _mirror(m,s,w,nose,belt,paint)
-            m.box((s*.566,roof+.037,-.68),(.068,.119,2.134),TYRE)
+            for z in (-1.615,.245):
+                m.box((s*.566,roof+.005,z),(.092,.113,.242),TYRE,bevel=.021)
+            m.box((s*.566,roof+.071,-.68),(.068,.051,2.134),CHROME,bevel=.016)
+            for j in range(4):
+                _side(m,s*(w+.006),1.249+j*.046,.863,.026,.091,TYRE)
         _stop_light(m,s,length,belt,w)
         if suv:
             # Rear corner lamps turn up either side of the tailgate.
@@ -857,8 +885,30 @@ def _bus():
         _side(m,s*(w+.012),0,1.07,11.33,.061,YELLOW)
         _side(m,s*(w+.012),0,.649,11.33,.224,BLUE)
         _side(m,s*(w+.012),0,2.897,11.32,.089,CHROME)
+        # Continuous rubber gaskets, opening upper lights and their
+        # individual latches. The door frames cover the window strip.
+        for h in (1.302,2.535):
+            _side(m,s*(w+.012),0,h,11.29,.062,TYRE)
+        _side(m,s*(w+.012),0,2.232,11.29,.052,TYRE)
+        _side(m,s*(w+.013),0,2.253,11.29,.009,CHROME)
         for j in range(8):
-            _side(m,s*(w+.014),-4.126+1.216*j,1.92,.097,1.29,NAVY)
+            post=-4.126+1.216*j
+            _side(m,s*(w+.014),post,1.92,.097,1.29,TYRE)
+            _side(m,s*(w+.017),post-.037,1.92,.012,1.22,CHROME)
+            _side(m,s*(w+.018),post-.146,2.251,.135,.057,NAVY)
+        for edge in (-5.44,5.41):
+            _side(m,s*(w+.015),edge,1.92,.104,1.29,TYRE)
+        # Rolled wheel-arch trim, with a narrow silver edge on top.
+        for axle in (-3.513,3.438):
+            for i in range(10):
+                def arch(j,rise):
+                    t=tau*j/20
+                    return s*(w+.017),.483+rise*sin(t),axle+rise*cos(t)
+                for lo,hi,part in ((.486,.549,TYRE),(.549,.567,CHROME)):
+                    _face(m,part,(s,0,0),arch(i,lo),arch(i+1,lo),arch(i+1,hi),arch(i,hi))
+        _side(m,s*(w+.015),-4.873,.777,1.047,.491,NAVY)
+        for j in range(6):
+            _side(m,s*(w+.018),-4.873,.607+j*.068,.984,.013,CHROME)
         # Large corner lamps, narrow marker lights and a high brake strip.
         _end(m,z+.019,.817*s,.762,.51,.209,HEAD)
         _end(m,-z-.021,.905*s,.824,.249,.72,TAIL)
@@ -866,7 +916,11 @@ def _bus():
         _end(m,z+.021,.948*s,2.782,.141,.073,AMBER)
         _side(m,s*(w+.015),-z+.28,.848,.232,.346,TAIL)
         _side(m,s*(w+.015),z-.29,.798,.253,.143,HEAD)
-        m.box((s*(w+.074),2.067,z-.395),(.219,.379,.139),NAVY)
+        m.box((s*(w+.074),2.067,z-.395),(.219,.379,.139),NAVY,bevel=.031)
+        _end(m,z-.468,s*(w+.074),2.066,.171,.315,GLASS)
+        m.beam((s*1.19,2.463,z-.403),(s*(w+.074),2.217,z-.403),.042,.048,TYRE)
+        m.beam((s*.884,1.299,z+.014),(s*.519,1.481,z+.014),.034,.014,TYRE)
+        m.beam((s*.926,1.515,z+.014),(s*.115,1.413,z+.014),.037,.014,TYRE)
         for end,paint in ((1,HEAD),(-1,TAIL)):
             _face(m,paint,(0,1,0),(s*.635,3.106,end*(z-.25)),(s*.921,3.106,end*(z-.25)),
                   (s*.921,3.106,end*(z-.358)),(s*.635,3.106,end*(z-.358)))
@@ -880,11 +934,17 @@ def _bus():
     _end(m,z+.021,0,1.921,.054,1.292,NAVY)
     _end(m,z+.021,0,1.231,2.16,.081,NAVY)
     _end(m,z+.021,0,.718,.435,.164,AMBER)
+    for s in (-1,1):
+        _end(m,z+.021,s*.817,.764,.502,.175,TYRE)
+        for u in (.697,.923):
+            _end(m,z+.022,s*u,.766,.181,.122,HEAD)
+    _end(m,z+.017,0,.511,1.976,.097,NAVY)
+    _end(m,z+.018,0,.539,1.847,.012,CHROME)
     _end(m,-z-.019,0,1.91,2.17,1.32,NAVY)
     _end(m,-z-.023,0,2.349,1.642,.33,GLASS)
     _end(m,-z-.019,0,2.745,1.013,.083,TAIL)
     for j in range(5):
-        _end(m,-z-.024,0,1.342+.157*j,1.804,.062,CHROME)
+        _end(m,-z-.023,0,1.342+.157*j,1.804,.062,CHROME)
     # Amber matrix route numeral and double rule on the destination board.
     for u,v,dx,dy in ((-.615,2.826,.176,.035),(-.685,2.78,.035,.093),
                       (-.615,2.737,.176,.032),(-.545,2.69,.035,.093),
@@ -913,6 +973,12 @@ def _shaft(m, height, finish):
                    (.684,.148),(.785,.109),(height,.081),(height+.052,0)],
               finish,10,turned=True)
     m.profile(0,0,[(.602,.196),(.638,.185),(.66,.164)],CHROME,10)
+    # Cast service plate, top and bottom fasteners, and a reflective band.
+    m.box((0,.352,.211),(.138,.294,.039),NAVY,bevel=.015)
+    for y in (.242,.462):
+        _disc(m,lambda u,v:(u,y+v,.232),.014,CHROME,(0,0,1),8)
+    m.profile(0,0,[(.831,.112),(.884,.112)],WHITE,10)
+    m.profile(0,0,[(.889,.112),(.921,.112)],YELLOW,10)
 
 
 def _signal():
@@ -936,9 +1002,14 @@ def _signal():
             m.quad(rim(t,.186,.166),rim(q,.186,.166),
                    rim(q,.186,.324+.084*sin(q)),rim(t,.186,.324+.084*sin(t)),YELLOW)
     # A smaller pedestrian signal and a double-sided enamel sign.
-    m.box((.283,2.944,0),(.543,.549,.301),YELLOW)
+    m.box((.283,2.944,0),(.543,.549,.301),YELLOW,bevel=.035)
     _end(m,.165,.283,2.944,.462,.462,NAVY)
-    _end(m,.178,.283,2.944,.188,.273,TAIL)
+    # A raised hand in the pedestrian signal, visible from the curb.
+    _end(m,.178,.283,2.905,.178,.148,TAIL)
+    for j,h in enumerate((.109,.147,.159,.132)):
+        _end(m,.178,.212+.047*j,2.977+.5*h,.034,h,TAIL)
+    m.beam((.218,2.879,.178),(.142,2.979,.178),.044,.013,TAIL)
+    m.box((.283,3.177,.229),(.483,.036,.174),NAVY,bevel=.008)
     m.box((1.323,4.714,0),(1.927,.421,.072),GREEN)
     for s in (-1,1):
         for y in (4.523,4.905):
@@ -993,6 +1064,12 @@ def _lamp():
     rim,_ = head(6.719,.129,2.273,2.911,HEAD)
     for j in range(1,7):
         m.tri(rim[0],rim[j+1],rim[j],HEAD)
+    # Recessed lens guards and a cast bezel around the diffuser.
+    for x in (2.382,2.526,2.67,2.814):
+        m.box((x,6.726,0),(.018,.029,.245),NAVY)
+    for sign in (-1,1):
+        m.beam((2.277,6.734,sign*.143),(2.894,6.734,sign*.143),.023,.018,CHROME)
+    m.box((1.942,6.899,0),(.27,.135,.32),NAVY,bevel=.027)
     return m
 
 

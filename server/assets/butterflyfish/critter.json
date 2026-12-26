@@ -1,0 +1,27 @@
+{
+  "model": "butterflyfish",
+  "biomes": [
+    "island",
+    "jungle"
+  ],
+  "spawnrate": 0.17,
+  "schoolSize": [
+    3,
+    5
+  ],
+  "depth": [
+    0.85,
+    5.0
+  ],
+  "temperament": "shy",
+  "hopSpeed": 0.31,
+  "runSpeed": 1.1,
+  "fleeDistance": 3,
+  "roamRadius": 10,
+  "runChance": 0.04,
+  "size": 1,
+  "coats": {
+    "island": "FFFFFF",
+    "jungle": "FFFFFF"
+  }
+}

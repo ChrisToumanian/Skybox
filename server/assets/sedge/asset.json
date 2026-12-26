@@ -4,6 +4,13 @@
   "name": "Sedge",
   "kind": "foliage",
   "species": "sedge",
+  "spawn": {
+    "biomes": ["coast", "forest", "island", "jungle"],
+    "spawnrate": 220,
+    "size": 1,
+    "card": 7,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.2,
   "height": 0.48,
   "icon": "icon.png"

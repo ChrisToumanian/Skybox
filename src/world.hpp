@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include <optional>
 #include <string>
 
 namespace skybox {
@@ -42,6 +43,29 @@ struct Frame {
 };
 Frame orient(Vec up, Vec east);
 Frame northFrame(Vec up);
+constexpr double turnStep = 3.141592653589793 / 12.;
+inline double heading(Vec x, Vec up) {
+    auto compass = northFrame(up);
+    return atan2(dot(x,compass.z),dot(x,compass.x));
+}
+struct FoliageRule {
+    int species, biomes;
+    double spawnrate, size;
+    unsigned color;
+    int card;
+    // Pack-provided 32 x 32 opacity, MSB at the left edge of each row.
+    // Layer indices are local to a growth snapshot, never saved in a world.
+    std::string silhouette;
+    int layer=-1;
+    bool assignLayer(size_t index) {
+        if (silhouette=="-") silhouette.clear();
+        if (silhouette.empty()) return true;
+        if (silhouette.size()!=256 || silhouette.find_first_not_of("0123456789abcdefABCDEF")!=std::string::npos)
+            return false;
+        layer=int(index);
+        return true;
+    }
+};
 struct Planet {
     uint32_t seed = 3081991;
     double radius = 45000;
@@ -51,6 +75,7 @@ struct Planet {
     int weather = 0;
     bool avatars = true, continents = true;
     Vec tile{1, 1, 1};
+    std::vector<FoliageRule> foliageRules;
 };
 inline double hourAt(const Planet& p, double seconds) {
     return std::fmod(p.hour + (p.dayMinutes > 0 ? seconds * .4 / p.dayMinutes : 0.), 24.);
@@ -59,6 +84,18 @@ struct Sample {
     double height, wash, rock;
     double heat = 0, moisture = 0, river = 0, dune = 0;
 };
+// Same order as the biome list in the pack reader. Each surface belongs
+// to one habitat, so wet tropical coast and dry upland never double-spawn.
+inline int biomeMask(const Sample& s) {
+    if (s.dune >= .5) return 1<<6;
+    if (s.heat < .375 && s.height > 42.+169.*s.heat) return 1<<7;
+    if (s.heat < .33 || s.height>115.) return 1<<5;
+    if (s.height<3.) return 1<<0;
+    if (s.heat>.71 && s.moisture>.32 && s.height<22.) return 1<<4;
+    if (s.moisture<.31 && s.heat>.40) return 1<<1;
+    if (s.heat>.68 && s.moisture>.58) return 1<<8;
+    return s.moisture>.55 ? 1<<3 : 1<<2;
+}
 // Prevailing downwind tangent, shared by the ridges and surface ripples.
 inline Vec duneWind(Vec n) {
     Vec east=unit(Vec{-n.z,0,n.x});
@@ -105,7 +142,8 @@ struct Body {
 struct Motion {
     uint32_t seq = 0;
     double yaw = 0, pitch = 0;
-    int forward = 0, strafe = 0, sprint = 0, vertical = 0; // Jump impulse or swimming / flight direction.
+    double forward = 0, strafe = 0; // Vehicles accept analog input in [-1,1].
+    int sprint = 0, vertical = 0; // Jump impulse or swimming / flight direction.
     bool flying = false; // Supplied by the server, never parsed from a MOVE packet.
     bool waterJump = false; // A new press, independent of holding the ascent key.
 };
@@ -267,6 +305,9 @@ CarMotion carMotionFor(const Frame& tangent, const Frame& car);
 bool requestCarRighting(CarMotion&);
 // On failure the pose is unchanged. The host can retry near the takeoff.
 bool parkVehicle(Block&, const Planet&, const Blocks&);
+// Signed distances to the road in the wheel frame, in unscaled model metres.
+std::array<double,4> tyreSupport(const Planet&,const Block&,const Blocks&,double track,
+                                 double rearZ,double frontZ);
 void paddle(Body&, Block&, const Motion&, const Planet&, const Blocks&);
 void drive(Body&, Block&, const Motion&, const Planet&, const Blocks&);
 void land(Body&, const Block&, const Planet&, const Blocks&, int seat=0);
@@ -343,7 +384,11 @@ struct Hit {
     bool valid = false, canPlace = false, inset = false;
 };
 Block transformed(Block source, Vec localOffset, double angle, double tilt = 0.);
+// Strict pair test for undo. Flush surfaces do not intersect.
+bool solidsIntersect(const Block&, const Block&);
 bool canFit(const Block&, const Blocks&, const Planet&);
+// Ordinary builds can intersect scenery. Physics and fitted joins still use canFit.
+bool canBuildAt(const Block&, const Blocks&, const Planet&);
 double walkRadius(const Planet&, Vec up);
 void move(Body&, const Motion&, const Planet&, const Blocks&);
 void moveAmong(Body&, const Motion&, const Planet&, const Blocks&, const std::vector<Body*>& neighbors);
@@ -354,5 +399,5 @@ double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, doubl
 Hit pickSurface(const Planet&, const Blocks&, Vec origin, Vec direction, double reach,
                 const Block* preview = nullptr, bool objectsOnly = false);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
-        int material = 0, bool join = false);
+        int material = 0, bool join = false, std::optional<int> bearing = {});
 } // namespace skybox

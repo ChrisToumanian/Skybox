@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.butterflyfish",
+  "name": "Reef Butterflyfish",
+  "kind": "critter",
+  "config": "critter.json"
+}

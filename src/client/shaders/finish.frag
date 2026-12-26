@@ -23,7 +23,8 @@ vec3 lesser(vec3 a,vec3 b){return abs(a.z)<abs(b.z)?a:b;}
 // Reconstruct the local tangent plane from the nearer side of each edge.
 // Inner samples ground small props. A second, wider ring gathers obscurance
 // and a little diffuse colour from nearby visible surfaces as they move.
-vec3 contacts(vec2 dx,vec2 dy,vec3 base){
+bool terrain(float tag){return abs(tag-.90)<.025;}
+vec3 contacts(vec2 dx,vec2 dy,vec3 base,bool ground){
     vec2 slope=scale*vec2(dy.y/dx.x,1.);
     vec3 p=position(uv,slope);
     if(p.z< -88.)return base;
@@ -33,6 +34,10 @@ vec3 contacts(vec2 dx,vec2 dy,vec3 base){
     vec2 pixel=vec2(dx.x,dy.y);
     vec2 proj=1./(-2.*p.z*slope);
     float pixelSize=pixel.y/proj.y;
+    // Beyond the fine terrain mesh the depth derivative describes a
+    // single triangle, while the material follows a smooth slope. Fade
+    // only terrain self-contact. Rocks and actors keep their shadows.
+    float resolve=ground ? smoothstep(2.,9.,-p.z) : 0.;
     float nearRange=clamp(-p.z*.054,.19,1.2);
     float farRange=clamp(-p.z*.23,1.14,4.5);
     vec2 dir=vec2(.8,.6);
@@ -51,10 +56,11 @@ vec3 contacts(vec2 dx,vec2 dy,vec3 base){
         float weight=facing*(1.-smoothstep(0.,range,dist));
         vec2 border=min(q,1.-q);
         weight*=smoothstep(0.,.013,min(border.x,border.y));
-        occ+=weight*(wide?.83:1.17);
-        if(wide){
-            vec3 incoming=textureLod(sceneTex,clamp(q,.001,.999),0.).rgb;
-            bounce+=incoming*incoming*weight;
+        if(weight>0.){
+            vec4 tap=textureLod(sceneTex,clamp(q,.001,.999),0.);
+            if(terrain(tap.a)) weight*=1.-resolve;
+            occ+=weight*(wide?.83:1.17);
+            if(wide) bounce+=tap.rgb*tap.rgb*weight;
         }
     }
     float fade=1.-smoothstep(36.,87.,-p.z);
@@ -211,8 +217,9 @@ void main(){
     float distanceToScene=depth(uv)*length(path);
     vec3 ray=normalize(path);
     float diffuseSkin=1.-smoothstep(.054,.135,abs(surface.a-.52));
-    c=mix(contacts(dx,dy,c),c,.68*diffuseSkin);
-    if(radius>0. && (surface.a>.25 || altitude<0.))c=ocean(c,ray,distanceToScene,surface.a);
+    bool ground=terrain(surface.a);
+    c=mix(contacts(dx,dy,c,ground),c,.68*diffuseSkin);
+    if(radius>0. && (surface.a>.25 || altitude<0.))c=ocean(c,ray,distanceToScene,ground ? 1. : surface.a);
     if(radius<=0.||altitude>swell(eye.xz)){
         float storm=weather.x,fog=weather.y,dust=weather.z;
         float airPath=distanceToScene;

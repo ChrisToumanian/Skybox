@@ -4,6 +4,13 @@
   "name": "Wild Oats",
   "kind": "foliage",
   "species": "wild-oats",
+  "spawn": {
+    "biomes": ["coast", "meadow", "forest", "island", "alpine"],
+    "spawnrate": 125,
+    "size": 1,
+    "card": 6,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.19,
   "height": 0.56,
   "icon": "icon.png"

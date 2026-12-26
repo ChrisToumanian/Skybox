@@ -1,0 +1,18 @@
+{
+  "model": "cougar",
+  "biomes": ["forest", "desert", "alpine", "meadow"],
+  "spawnrate": 0.004,
+  "temperament": "shy",
+  "hopSpeed": 1.35,
+  "runSpeed": 9,
+  "fleeDistance": 14,
+  "roamRadius": 40,
+  "runChance": 0.027,
+  "size": 1,
+  "coats": {
+    "forest": "B28456",
+    "desert": "C99C6E",
+    "alpine": "BE966F",
+    "meadow": "C6975C"
+  }
+}

@@ -4,6 +4,13 @@
   "name": "Red Maple",
   "kind": "foliage",
   "species": "red-maple",
+  "spawn": {
+    "biomes": ["meadow", "forest"],
+    "spawnrate": 0.7,
+    "size": 1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.21,
   "height": 5.9,
   "icon": "icon.png"

@@ -49,9 +49,15 @@ void limb(Mesh& m, Vec tint, Vec a, Vec b, Vec c, Vec end, double radius, double
             double ribs=5.*phi+t*1.02, ridge=cos(ribs);
             double depth=(bark==PalmTrunk?.033:.084)*(.46+.54*s);
             Vec slope=n+axis*taper;
-            if(sides>=10) slope=slope+cross(axis,n)*(depth*3.2*sin(ribs));
-            double shade=(.72+.28*t)*(.95+.045*cos(4.*phi)+.066*ridge);
-            auto col=paint(bark,tint*shade+Vec{.016,.019,.036}*(1.-t));
+            if(sides>=10) {
+                double fluting=3.6*sin(ribs)+.94*sin(3.*phi-2.8*t);
+                slope=slope+cross(axis,n)*(depth*fluting);
+            }
+            // Cool the lower face and root flares, catch light on the
+            // high side of the branches. Keep the same bark UVs at forks.
+            double shade=(.68+.32*t)*(.963+.05*cos(4.*phi)+.084*ridge+.086*n.y);
+            Vec bounce=Vec{.014,.016,.041}*(s*(1.-n.y))+Vec{.045,.029,.008}*std::max(0.,n.y);
+            auto col=paint(bark,tint*shade+bounce);
             m.vertices.push_back({point+n*(r*(1.+depth*ridge)),unit(slope),col,{u,t*length,0.}});
             if (k && j) {
                 auto i = first + j * (sides + 1) + k;
@@ -74,6 +80,7 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
     int rings = dist < 15 ? 6 : dist < 64 ? 5 : 4;
     int sides = dist < 15 ? 11 : dist < 32 ? 9 : dist < 64 ? 8 : 6;
     double skew = shape.range(-.22, .22);
+    double detail=1.-smooth(24.,68.,dist);
     auto start = uint32_t(m.vertices.size());
     m.vertices.push_back({center-up*(h*r*core),up*(-1.),paint(Crown,tint*.51),{0.,spin,.019}});
     m.vertices.push_back({center+up*(h*r*core),up,paint(Crown,tint),{1.,spin,.048}});
@@ -88,8 +95,10 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
             Vec n = major * cos(a) + minor * sin(a);
             Vec p = (major * (cos(a) * 1.09) + minor * (sin(a) * .86)) * (breadth * edge);
             p = p + up * ((sin(phi) + dy) * h + skew * p.x);
-            Vec normal = unit(n * (cos(phi) * .82) + up * (sin(phi) * .95 + .45));
-            double gradient = .505 + .49 * v + .059 * cos(3 * a + spin);
+            double flank=cos(3*a+spin);
+            Vec normal = unit((n - cross(up,n)*(.284*flank*detail)) * (cos(phi) * .82)
+                              + up * (sin(phi) * .95 + .45));
+            double gradient = .481 + .514 * v + .058 * flank + .36*detail*irregular;
             double bend = .019 + .029 * v;
             m.vertices.push_back(
                 {center + p * (r * core), normal, paint(Crown, tint * gradient+Vec{.013,.014,.038}*(1.-v)),
@@ -124,22 +133,27 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
         double size=r*shape.range(.658,1.049)*std::max(1.,.86+.19*h);
         Vec root = center + point * (.966 * r) - out * (size * .375) - n * (r * .071);
         double exposure = std::clamp(sin(phi)*.54+.52,0.,1.);
-        double shade = shape.range(.82, 1.08) * (.74 + .35 * exposure);
+        double shade = shape.range(.82, 1.08) * (.711 + .389 * exposure);
+        // A common colour for the shoots of each lobe avoids a uniform
+        // ball of foliage. Keep the transition stable across detail tiers.
+        double lobe=(edge-1.)*detail;
+        Vec shoot=tint*(1.+.25*lobe)+Vec{.153,.079,-.047}*lobe;
+        double rake=cos(a*3.);
         // Droop alternate sprays over the crown. Tip light is warmer
         // than the underside and reads as layered groups of leaves.
         int rows=dist<18. && j%2==0 ? 2:1;
         auto base = uint32_t(m.vertices.size());
         for (int row=0;row<=rows;row++) {
             double t=double(row)/rows, bow=4.*t*(1.-t);
-            Vec glow=Vec{.074,.045,.01}*(t*exposure)
-                    +Vec{.014,.023,.054}*(1.-t*exposure);
+            Vec glow=Vec{.092,.054,.013}*(t*exposure)
+                    +Vec{.012,.026,.064}*(1.-t*exposure);
             for (int s : {-1, 1}) {
-                double bank=.168*s*t*cos(a*3.);
-                Vec p=root+(out*t+across*((.436+.093*t)*s)+normal*(.13*bow+bank)
-                            -up*(.136*t*t*(1.-exposure)))*size;
-                Vec pigment = paint(Spray, tint * (shade * (.684 + .443 * t + bank*.61))+glow);
+                double bank=.168*s*t*rake;
+                Vec p=root+(out*t+across*((.436+.093*t)*s+.14*rake*bow)+normal*(.15*bow+bank)
+                            -up*((.136+.22*lobe)*t*t*(1.-exposure)))*size;
+                Vec pigment = paint(Spray, shoot * (shade * (.652 + .479 * t + bank*.61))+glow);
                 m.vertices.push_back({p,
-                                      unit(normal + across * (.36 * s)+out*(.56*t-.29)),
+                                      unit(normal + across * (.36*s-.14*rake*t)+out*(.68*t-.34)),
                                       pigment,
                                       {s * .5 + .5, t, .023 + .041 * t}});
             }
@@ -171,14 +185,16 @@ void fan(Mesh& m, Vec center, Vec axis, double size, uint32_t key, double distan
             (t < .266 ? Vec{.548, .348, .175} : green + Vec{.218, .181, .023} * t) * rng.range(.77, 1.17);
         for (int j = 0; j <= rows; j++) {
             double u = double(j) / rows;
-            double arch=t<.31 ? .23 : .076;
-            Vec point=base+leaf*(length*u)+(axis*arch+side*(.041*sin(a)))*(size*4.*u*(1.-u));
-            Vec normal = unit(axis * cos(elevation) - out * sin(elevation) + axis * (.36 * u));
+            double arch=.069+.164*(1.-smooth(.17,.46,t));
+            double curl=.057*sin(a);
+            Vec point=base+leaf*(length*u)+(axis*arch+side*curl)*(size*4.*u*(1.-u));
+            Vec normal = unit(axis * cos(elevation) - out * sin(elevation)
+                              + leaf*(arch*(8.*u-4.))+side*(curl*3.*u));
             for (int sign : {-1, 1}) {
                 Vec p = point + side * (width * sign * (1. - u * u));
                 m.vertices.push_back({p,
                                       unit(normal + side * (.52 * sign)),
-                                      paint(Blade,tone*(.49+.61*u+.06*sign)),
+                                      paint(Blade,tone*(.443+.647*u+.065*sign)+Vec{.096,.051,.016}*(u*u)),
                                       {.5 + sign * .48, u, .039 * length * u}});
             }
             if (j) {
@@ -662,26 +678,108 @@ TreeForm chooseTree(const Sample& s, double patch, double grove, double r, uint3
     return TreeForm::Empty;
 }
 
+// Share each species' height between the full generator and its skyline.
+// Radius and crown base are fractions of that final height.
+struct CrownShape {
+    double scale, radius, bare;
+    Species tile;
+    Vec tint;
+};
+static const CrownShape crowns[] = {
+    {1.06, .25, .31, Brush, {.552,.681,.152}}, // Aspen
+    {.65,  .49, .32, Brush, {.171,.448,.182}}, // Coastal
+    {.84,  .54, .28, Brush, {.391,.623,.154}}, // Oak
+    {.365, .35, .59, Frond, {.408,.442,.182}}, // Joshua
+    {.67,  .44, .76, Frond, {.245,.504,.143}}, // Coconut
+    {1.,   .24, .18, Spruce,{.208,.387,.223}}, // Conifer
+    {.326, .58, .18, Brush, {.372,.452,.179}}, // Mesquite
+    {.461, .65, .53, Brush, {.491,.559,.196}}, // Thorn
+    {.471, .48, .41, Frond, {.291,.527,.129}}, // Pandanus
+    {.683, .34, .73, Frond, {.341,.532,.171}}, // Fan palm
+    {1.,   .27, .25, Fir,   {.162,.333,.276}}, // Cedar
+    {1.,   .29, .47, Spruce,{.207,.385,.228}}, // Scots pine
+    {1.,   .23, .22, Fir,   {.431,.606,.201}}, // Larch
+    {.942, .31, .29, Brush, {.49,.621,.187}},  // Birch
+    {1.113,.42, .34, Brush, {.344,.526,.143}}, // Cottonwood
+    {.815, .37, .23, Brush, {.811,.178,.071}}, // Maple
+};
+static_assert(std::size(crowns)==int(TreeForm::Empty));
+
+void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double season, int card) {
+    if (form==TreeForm::Empty) return;
+    const auto& shape=crowns[int(form)];
+    h*=shape.scale;
+    Dice rng{seed};
+    double spin=tau*rng.roll(), width=h*shape.radius*rng.range(.9,1.11);
+    bool palm=shape.tile==Frond, needle=shape.tile==Spruce || shape.tile==Fir;
+    Vec lean=radial(spin)*(h*rng.range(.018,form==TreeForm::Coconut ? .31 : .096));
+    Vec crown=base+lean+up*h;
+    Vec tint=shape.tint;
+    Vec gold{.925,.594,.098}, ember{.848,.205,.079};
+    if (form==TreeForm::Aspen || form==TreeForm::Oak) {
+        double hue=(form==TreeForm::Aspen ? .39+.38*season : .65+.61*season)+rng.range(-.17,.17);
+        tint=tint+(gold-tint)*smooth(.18,.60,hue)+(ember-gold)*smooth(.61,.99,hue);
+    } else if (form==TreeForm::Larch || form==TreeForm::Birch || form==TreeForm::Cottonwood)
+        tint=tint+(gold-tint)*smooth(-.2,.56,season+rng.range(-.14,.12));
+    tint=tint*rng.range(.89,1.14);
+    bool pale=form==TreeForm::Aspen || form==TreeForm::Birch;
+    auto tip=base+(crown-base)*(palm ? .96 : needle ? .94 : .66);
+    double radius=h*(pale ? .014 : needle ? .018 : .026);
+    limb(m,pale ? Vec{.88,.81,.7} : Vec{.405,.292,.193},
+         base-up*(.17*h),base,(base+tip)*.5,tip,radius,radius*(palm ? .72 : .24),3,1,Bark);
+    // Crossed cutouts stay fixed as the camera turns. Broad crowns have
+    // overlapping lobes, conifers a single leader, palms a fan of fronds.
+    auto tile=card<0 ? shape.tile : Species(Spruce+card);
+    auto first=m.vertices.size();
+    int count=palm ? 7 : needle ? 3 : 5;
+    Vec shoulder=base+(crown-base)*shape.bare;
+    for (int i=0;i<count;++i) {
+        auto out=radial(spin+i*(needle ? tau/6. : spiral));
+        Vec across=cross(up,out);
+        double reach=width*rng.range(.84,1.08);
+        Vec root=shoulder, end=crown;
+        if (palm) {
+            root=tip;
+            end=tip+(out+up*rng.range(-.47,.72))*reach;
+            reach*=.43;
+        } else if (!needle && i>0) {
+            root=root+out*(reach*.21);
+            end=end+out*(reach*.58)-up*((1.-shape.bare)*h*rng.range(.04,.32));
+            reach*=.84;
+        }
+        leaf(m,tile,tint*rng.range(.91,1.11),root,end,across*reach,{},.047);
+    }
+    // A shared rounded canopy normal avoids bright seams where the planes cross.
+    Vec center=(shoulder+crown)*.5;
+    for (size_t i=first;i<m.vertices.size();++i) {
+        auto& v=m.vertices[i];
+        Vec delta=Vec(v.pos)-center;
+        v.normal=unit({delta.x,delta.y*.62+.18*h,delta.z});
+    }
+}
+
 void growTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm form, double season) {
+    if (form==TreeForm::Empty) return;
+    h*=crowns[int(form)].scale;
     switch (form) {
-    case TreeForm::Aspen: return broadleaf(m, base, h * 1.06, seed, dist, form, .39 + .38 * season);
-    case TreeForm::Coastal: return broadleaf(m, base, h * .65, seed, dist, form, 0.);
-    case TreeForm::Oak: return broadleaf(m, base, h * .84, seed, dist, form, .65 + .61 * season);
-    case TreeForm::Joshua: return joshua(m, base, h * .365, seed, dist);
-    case TreeForm::Coconut: return tree(m, base, h * .67, seed, dist, true);
+    case TreeForm::Aspen: return broadleaf(m, base, h, seed, dist, form, .39 + .38 * season);
+    case TreeForm::Coastal: return broadleaf(m, base, h, seed, dist, form, 0.);
+    case TreeForm::Oak: return broadleaf(m, base, h, seed, dist, form, .65 + .61 * season);
+    case TreeForm::Joshua: return joshua(m, base, h, seed, dist);
+    case TreeForm::Coconut: return tree(m, base, h, seed, dist, true);
     case TreeForm::Conifer:
         if (h < 5.9 || dist > 76.) return compactFir(m, base, h, seed, dist);
         return tree(m, base, h, seed, dist, false);
-    case TreeForm::Mesquite: return spreading(m, base, h * .326, seed, dist, form, season);
-    case TreeForm::UmbrellaThorn: return spreading(m, base, h * .461, seed, dist, form, season);
-    case TreeForm::Pandanus: return pandanus(m, base, h * .471, seed, dist);
-    case TreeForm::FanPalm: return fanPalm(m, base, h * .683, seed, dist);
+    case TreeForm::Pandanus: return pandanus(m, base, h, seed, dist);
+    case TreeForm::FanPalm: return fanPalm(m, base, h, seed, dist);
     case TreeForm::WeepingCedar:
     case TreeForm::ScotsPine:
     case TreeForm::Larch: return needleTree(m, base, h, seed, dist, form, season);
-    case TreeForm::Birch: return birch(m, base, h * .942, seed, dist, season);
-    case TreeForm::Cottonwood: return spreading(m, base, h * 1.113, seed, dist, form, season);
-    case TreeForm::RedMaple: return spreading(m, base, h * .815, seed, dist, form, season);
+    case TreeForm::Birch: return birch(m, base, h, seed, dist, season);
+    case TreeForm::Mesquite:
+    case TreeForm::UmbrellaThorn:
+    case TreeForm::Cottonwood:
+    case TreeForm::RedMaple: return spreading(m, base, h, seed, dist, form, season);
     case TreeForm::Empty: return;
     }
 }

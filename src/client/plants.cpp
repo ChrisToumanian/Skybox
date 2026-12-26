@@ -28,16 +28,19 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
     double normalSign=cross(side,center).y<0. ? -1. : 1.;
     bool card = kind < Blade || kind == Spray;
     bool grassCard=kind==Meadow || kind==Sedge || kind==Oats;
-    bool shaped=(steps>=3 && (kind==Blade || kind==Kelp || kind==Fern || kind==Frond))
+    bool shaped=(steps>=3 && (kind==Blade || kind==Fern || kind==Frond))
                 || (steps>=2 && kind==Brush);
     double twist=shaped ? (kind==Fern ? .53 : .32)*sin(7.3*center.x+12.6*center.z+3.7*center.y):0.;
     double halfWidth=shaped ? side.length() : 0.;
+    // Both attachment points stay fixed. Let the midrib lean off centre
+    // and roll the two halves around it as the leaf opens.
+    if (shaped) arc=arc+side*(.62*twist);
+    double curvature=fold==0 && shaped ? .17 : fold;
+    double edgeSlope=fold==0 ? curvature/(halfWidth+.00001) : fold/(side.length2()+.00001);
     for (int j = 0; j <= steps; j++) {
         double t = double(j) / steps;
         Vec spine = root + center * t + arc * (4. * t * (1. - t));
-        double w = card ? 1.
-                        : (kind == Kelp ? (.63 + .37 * sin(t * 3.8)) * (1. - .97 * t * t * t)
-                                        : (.68 + .51 * sin(t * 3.7)) * (1. - t * t));
+        double w = card ? 1. : (.68 + .51 * sin(t * 3.7)) * (1. - t * t);
         // The atlas already splays each blade. Changing the width of
         // the card also sheared UVs across its triangle diagonals, which
         // put a visible zigzag down every near blade.
@@ -45,13 +48,8 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
             w=.854;
         if (kind==Blade && steps>=3)
             w=(.24+.76*smooth(0.,.36,t))*(1.-smooth(.46,1.,t));
-        if (kind == Kelp) {
-            double phase=11.*center.x+7.*center.z;
-            spine=spine+side*(1.07*sin(7.*t+phase)*t);
-            w*=1.+.109*cos(12.*t+phase);
-        }
         // Cool occlusion where blades bunch, warmer light at the tips.
-        Vec shade = pigment * (.575+.49*t) + Vec{.059*t*t,.028*t,.031*(1.-t)};
+        Vec shade = pigment * (.526+.588*t-.057*t*t) + Vec{.071*t*t,.033*t,.042*(1.-t)};
         double bend = mix(rootFlex, flex, t * t);
         Vec tangent = center + arc * (4. - 8. * t);
         Vec n=unit(cross(side,tangent))*normalSign;
@@ -60,7 +58,6 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
             // Roll the rib about the local tangent. Folding in this frame
             // also works for vertical and hanging leaves.
             double bank=twist*(2.*t-1.);
-            if(kind==Kelp) bank+=.41*sin(6.*t+11.*center.x);
             transverse=unit(side+n*(bank*halfWidth))*halfWidth;
             n=unit(n-unit(side)*bank);
         }
@@ -69,9 +66,9 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
             double u = double(i) / across;
             double sign = 2 * u - 1;
             Vec v = spine + transverse * (w * sign) - n * (w * fold * fabs(sign));
-            Vec norm = fold == 0 ? n : unit(n + transverse * (sign * fold / (.00001 + side.length2())));
+            Vec norm = edgeSlope==0. ? n : unit(n + transverse * (sign * edgeSlope));
             if (grassCard) norm=unit(n+up*.38+side*(sign*.73));
-            double facet=fold==0 ? 1. : 1.055-.083*fabs(sign)+sign*.067;
+            double facet=fold==0 ? 1.+.19*sign*twist : 1.066-.098*fabs(sign)+sign*(.048+.079*twist);
             m.vertices.push_back({v, norm, color(kind, shade*facet), {u, t, bend}});
         }
         if (j) {
@@ -261,16 +258,18 @@ void petalRibbon(Mesh& m,Vec base,Vec axis,Vec out,double radius,double width,
     Vec side=cross(axis,out);
     for(int j=0;j<=4;j++){
         double t=j*.25;
-        double fan=std::array{.09,.78,1.,.91,.39}[j];
-        double rise=cup*t*t+.095*4.*t*(1.-t);
+        double fan=std::array{.09,.694,1.,.946,.32}[j];
+        double rise=cup*t*t+.105*4.*t*(1.-t);
         Vec along=base+(out*t+axis*rise+side*(roll*t*t*.076))*radius;
-        Vec normal=unit(axis-out*(2.*cup*t+.38*(1.-2.*t)));
+        Vec normal=unit(axis-out*(2.*cup*t+.42*(1.-2.*t)));
         for(int k=-1;k<=1;k++){
-            double lift=(.071*k*k+.061*k*roll)*fan;
-            Vec p=along+(side*(k*width*fan)+axis*lift-out*(.04*t*k*k))*radius;
-            Vec n=unit(normal-side*(.37*k+.16*roll));
-            Vec pigment=tint*(.52+.53*smooth(0.,.77,t)+.061*k*roll)
-                       +Vec{.068,.043,.029}*(t*k*k);
+            double lift=(.068*k*k+.067*k*roll)*fan;
+            Vec p=along+(side*(k*width*fan)+axis*lift-out*(.061*t*k*k))*radius;
+            Vec n=unit(normal-side*(.39*k+.19*roll));
+            // Gold at the throat fades into a pale, curled margin.
+            Vec pigment=tint*(.458+.594*smooth(0.,.76,t)+.058*k*roll)
+                       +Vec{.082,.057,.032}*(t*k*k)
+                       +Vec{.22,.104,.019}*((1.-t)*(1.-t)*(1.-.64*k*k));
             m.vertices.push_back({p,n,color(Bloom,pigment),{.5+.5*k,t,bend}});
         }
         if(j) {
@@ -539,29 +538,83 @@ void shrub(Mesh& m, Vec base, double h, uint32_t seed, double dist, double moist
     }
 }
 
+// Broad, twisted kelp blades and slender fans of eelgrass. All sections are
+// horizontal, including the curled edges, so h is a hard ceiling even when
+// a ribbon folds. The underwater current bends the blades down and sideways.
+static void seaweed(Mesh& m, Vec base, double h, Dice rng, double dist, bool tall) {
+    double turn=rng.roll()*tau;
+    Vec current=radial(rng.between(-.52,.52))*(h*rng.between(.075,.16));
+    double gold=rng.roll();
+    Vec pigment=tall ? Vec{.121,.476,.346}+Vec{.235,.066,-.175}*gold
+                     : Vec{.195,.51,.264}+Vec{.164,.111,-.094}*gold;
+    // Thin from the youngest leaves out. Stagger transitions by clump and
+    // keep the same leader, colour, length and tip across all detail levels.
+    double lod=dist*rng.between(.91,1.09);
+    int count=tall ? (lod<10 ? 10 : lod<22 ? 7 : 4)
+                   : (lod<10 ? 15 : lod<22 ? 10 : 6);
+    int steps=tall ? (lod<7 ? 14 : lod<14 ? 9 : lod<25 ? 5 : 3)
+                   : (lod<7 ? 8 : lod<14 ? 5 : lod<25 ? 3 : 2);
+    int across=lod<8. ? 2 : 1;
+    for (int i=0; i<count; ++i) {
+        Vec out=radial(turn+2.4*i+rng.between(-.19,.19)), side=cross(out,up);
+        double age=std::min(1.,i/(tall ? 9. : 14.));
+        double rise=h*(i==0 ? 1. : rng.between(.74,.995)*(1.-.53*age));
+        double spread=std::min(h,.75)*rng.between(.006,tall ? .043 : .086);
+        double buried=.025+1.55*spread;
+        Vec root=base+out*spread-up*buried;
+        Vec fan=out*(h*(tall ? .061+.138*age : .111+.235*age))+current;
+        double phase=rng.roll()*tau, waves=rng.between(5.5,8.4);
+        Vec curl=side*(rise*rng.between(.026,.053));
+        Vec green=pigment*rng.between(.84,1.09);
+        double width=std::min(tall ? .098 : .026,h*(tall ? .051 : .022))*rng.between(.75,1.13);
+        double drift=rise*rng.between(.105,.177);
+        for (int j=0; j<=steps; ++j) {
+            double t=double(j)/steps, angle=phase+t*waves;
+            double wave=sin(angle), slope=cos(angle);
+            Vec center=root+up*((rise+buried)*t)+fan*(t*t)+curl*(t*wave);
+            Vec tangent=up*(rise+buried)+fan*(2.*t)+curl*(wave+t*waves*slope);
+            Vec edge=unit(side+out*((tall ? .81 : .39)*slope));
+            Vec n=unit(cross(tangent,edge));
+            // A short stalk opens into a rippled blade, then pinches to a
+            // fine point. The raised centre catches the projected caustics.
+            double profile=tall ? (.14+.86*smooth(.04,.38,t))*(1.+.115*wave*slope*2.)
+                                : .87+.13*wave;
+            double w=width*profile*(1.-.982*smooth(tall ? .57 : .66,1.,t));
+            Vec shade=green*(.49+.58*t)+Vec{.124*t*t,.048*t,.048*(1.-t)};
+            uint32_t row=uint32_t(m.vertices.size());
+            for (int k=0;k<=across;++k) {
+                double u=double(k)/across, sign=u*2.-1.;
+                Vec p=center+edge*(w*sign);
+                if (across==2 && k==1) p=p+cross(up,edge)*(.23*w);
+                Vec normal=unit(n+edge*(sign*.28));
+                Vec tint=shade*(1.12-.16*fabs(sign)+.047*wave*sign);
+                m.vertices.push_back({p,normal,color(Kelp,tint),{u,t,drift*t*(.27+.73*t)}});
+            }
+            if (j) for (int k=0;k<across;++k) {
+                uint32_t b=row+k, a=b-across-1;
+                m.indices.insert(m.indices.end(),{a,b,a+1,a+1,b,b+1});
+            }
+        }
+    }
+}
+
 void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch, double moisture,
-           bool sea, int variant) {
+           bool sea, int variant, int card) {
     Dice rng{seed};
-    double turn = rng.roll() * tau;
     if (sea) {
         bool tall = variant >= 0 ? variant == 42 : rng.roll() > .56;
-        int count = dist < 24 ? 16 : 7;
-        for (int i = 0; i < count; i++) {
-            Vec d = radial(turn + i * 2.4);
-            Vec root = base + (d * (rng.roll() * .61) - up * .13) * h;
-            Vec tip = root + (d * (tall?.31:.46) + up * rng.between(.68, 1.45) + Vec{.26, 0, .12}) * h;
-            Vec green = (tall ? Vec{.163, .618, .379} : Vec{.287, .54, .216}) * rng.between(.68, 1.23);
-            leaf(m, Kelp, green, root, tip, cross(d, up) * (h * (tall ? .066 : .038)),
-                 (d * (-.084) + up * .082 - Vec{.124, 0, .018}) * h, h * (tall?.19:.12),
-                 dist<7. ? 17 : dist<12. ? 9 : dist<19. ? 5 : 2, dist<9. ? h*(tall?.013:.006) : 0.);
-        }
+        seaweed(m,base,h,rng,dist,tall);
         return;
     }
+    double turn = rng.roll() * tau;
     bool lush = moisture > .64;
     Vec green = moisture < .28 ? Vec{.799,.626,.354} : lush ? Vec{.237, .433, .196} : Vec{.428, .574, .201};
     green = green * rng.between(.84, 1.18) + Vec{.115, .044, .02} * patch;
     Vec root = base - up * (.14 * h);
     bool oats = variant >= 0 ? variant == 37 : rng.roll() > .906;
+    // Keep the first spray as the clump thins out. Two crossing seed-fixed
+    // planes cover oblique views, then just one wide cutout at the horizon.
+    double far=card<0 ? 0. : smooth(31.,51.,dist);
     int count = dist < 29 ? 4 : 3;
     for (int i = 0; i < count; i++) {
         double a = turn + i * 2.4;
@@ -571,7 +624,16 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         bool heads = i == 0 && oats;
         Species kind = heads ? Oats : (i % 2 ? Meadow : Sedge);
         Vec c = heads ? Vec{.632, .547, .272} : green * rng.between(.85, 1.13);
-        leaf(m, kind, c, p, p + (up * (heads ? 1.55 : 1.04) + d * .195) * size, side * (size * .915),
+        if (card>=0 && !i) kind=Species(Spruce+card);
+        double width=.915;
+        if (far>0.) {
+            double keep=i==2 ? 1.-far : i==1 ? 1.-smooth(51.,74.,dist) : 1.;
+            if (keep<.04) continue;
+            size*=keep*(1.+.14*far);
+            width+=.56*far;
+            p=p-up*(.09*h*far);
+        }
+        leaf(m, kind, c, p, p + (up * (heads ? 1.55 : 1.04) + d * .195) * size, side * (size * width),
              d * (-.023 * size), .058 * size,
              dist < 15   ? 4
              : dist < 26 ? 2
@@ -592,21 +654,24 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         for (int k = 0; k < 8; k++) {
             Vec d = radial(turn + k * 2.4);
             Vec p = root + d * (h*blades.between(.14, .84));
-            Vec q = p + (d * .224 + up * blades.between(.42, .88)) * h;
+            double lean=blades.between(.11,.39);
+            Vec q = p + (d * lean + up * blades.between(.42, .88)) * h;
             Vec c = green * blades.between(.76, 1.25);
-            Vec side = unit(cross(d, up)) * (.013 * h);
-            Vec mid = p + (q - p) * .37 + up * (.021 * h);
-            Vec upper = p + (q - p) * .70 + up * (.024 * h);
-            auto mat = color(SedgeBlade, c * .71);
-            auto n = unit(up - d * .55);
+            Vec side = cross(d, up) * (blades.between(.009,.017) * h);
+            Vec bow=(up*.31-d*.23)*(h*lean)+side*blades.between(-1.6,1.6);
+            Vec mid = p + (q - p) * .37 + bow*.75;
+            Vec upper = p + (q - p) * .70 + bow;
+            auto mat = color(SedgeBlade, c*.53+Vec{.0,.004,.026});
+            auto n = unit(up*.23-d);
+            auto upperNormal=unit(up*(.44+lean)-d);
             uint32_t v = uint32_t(m.vertices.size());
             for (int s : {-1, 1})
                 m.vertices.push_back({p + side * s, n, mat, {0, 0, 0}});
             for (int s : {-1, 1})
-                m.vertices.push_back({mid + side * (.82 * s), n, color(SedgeBlade,c*.889), {0, .5, .012 * h}});
+                m.vertices.push_back({mid + side * (.89 * s), n, color(SedgeBlade,c*(.844+.076*s)), {0, .37, .012 * h}});
             for (int s : {-1, 1})
-                m.vertices.push_back({upper + side * (.51 * s), n, color(SedgeBlade,c), {0, .7, .04 * h}});
-            m.vertices.push_back({q, n, color(SedgeBlade,c+Vec{.088,.053,.02}), {0, 1, .078 * h}});
+                m.vertices.push_back({upper + side * (.53 * s), upperNormal, color(SedgeBlade,c*(1.+.09*s)), {0, .7, .04 * h}});
+            m.vertices.push_back({q, up, color(SedgeBlade,c+Vec{.121,.079,.02}), {0, 1, .078 * h}});
             quad(m, v);
             quad(m, v + 2);
             m.indices.insert(m.indices.end(), {v + 4, v + 5, v + 6});
@@ -617,9 +682,9 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         Vec petal = rng.roll() > .43 ? Vec{.986, .764, .128} : Vec{.988, .972, .858};
         if (variant == 38) petal = {.986, .764, .128};
         if (variant == 39) petal = {.988, .972, .858};
-        if (patch > .33)
+        if (variant==41 || (variant<0 && patch > .33))
             petal = {.676, .488, .968};
-        else if (patch > .195 && !lush)
+        else if (variant==40 || (variant<0 && patch > .195 && !lush))
             petal = {.994, .159, .067};
         int n = 3 + int(rng.roll() * 4);
         for (int j = 0; j < n; j++) {

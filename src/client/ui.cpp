@@ -243,6 +243,9 @@ struct Layout {
         Y = H * .69f;
     }
     static constexpr float swatchStep = 26, paletteSide = 3*swatchStep+12, columnPitch = 66;
+    float settingsTop(const UiState& a) const {
+        return H * .5f - (a.keyPage ? 186.f : 164.f);
+    }
     // Span whole inventory columns so no partial neighbor or cut-off
     // label peeks out from behind the expanded tile.
     static float cardInset(RectF tile) {
@@ -403,18 +406,22 @@ struct Layout {
             return {};
         }
         if (a.page == Page::Settings) {
-            float x = W * .5f - 196, y = H * .5f - 164;
+            float x = W * .5f - 196, y = settingsTop(a);
             if (id == KeyPanel)
                 return {x + 251, y + 1, 141, 35};
             if (a.keyPage && id != ApplySettings && id != CancelSettings) {
+                if (id == KeyboardTab || id == ControllerTab)
+                    return {x + (id == ControllerTab ? 204 : 0), y + 47, 188, 33};
+                if (a.controllerPage) return {};
                 if (id == Defaults)
                     return {x + 143, y + 1, 98, 35};
                 if (id >= KeyButton && id < KeyButton + int(a.draftKeys.size())) {
                     int k = id - KeyButton;
-                    return {x + 204 * (k / 8), y + 47 + 28 * (k % 8), 188, 26};
+                    return {x + 204 * (k / 8), y + 91 + 28 * (k % 8), 188, 26};
                 }
                 return {};
             }
+            if (a.keyPage) y += 44;
             switch (id) {
             case Name:
                 return {x, y + 87, 392, 45};
@@ -685,11 +692,36 @@ struct Paint : Layout {
         }
         g.Restore(state);
     }
+    void controllerGuide(float x, float y) {
+        label("DRIVING AND CAMERA", x, y + 12, 12, accent, L"Segoe UI Semibold");
+        label("VEHICLE ACTIONS", x + 226, y + 12, 12, accent, L"Segoe UI Semibold");
+        line(x + 211, y + 7, x + 211, y + 173, 0x35ffffff, 1);
+        constexpr const char* controls[] = {"Left stick", "RT", "LT", "Right stick", "Press RS"};
+        constexpr const char* functions[] = {"Steer", "Accelerate", "Brake / reverse", "Look around", "Switch view"};
+        for (int i = 0; i < 5; ++i) {
+            const float cy = y + 42 + i * 30;
+            box({x, cy - 12, 85, 24}, 5, 0xff1b2025, 0xff515a62);
+            label(controls[i], x + 42, cy, 13, 0xffa6e7f0, L"Segoe UI Semibold", true);
+            label(functions[i], x + 96, cy, 14);
+        }
+        constexpr const char* buttons[] = {"A", "X", "B", "Y"};
+        constexpr const char* commands[] = {"Horn", "Headlights", "Flip upright", "Exit vehicle"};
+        constexpr DWORD colors[] = {0xff8cdc96, 0xff80c5fc, 0xffff8c84, 0xffffd577};
+        for (int i = 0; i < 4; ++i) {
+            const float cy = y + 42 + i * 40;
+            circle(x + 239, cy + 1, 13, 0xff131517);
+            circle(x + 239, cy, 12, colors[i]);
+            label(buttons[i], x + 239, cy, 15, dark, L"Segoe UI Bold", true);
+            label(commands[i], x + 264, cy, 14);
+        }
+        line(x, y + 187, x + 392, y + 187, 0x35ffffff, 1);
+        label("To reverse, stop, release LT and press it again.", x, y + 207, 14, muted);
+    }
     void settings(const UiState& a) {
         SolidBrush shade(Color(77, 19, 15, 34));
         g.FillRectangle(&shade, 0.f, 0.f, W, H);
-        float x = W * .5f - 196, y = H * .5f - 164;
-        surface({x - 32, y - 30, 456, 388});
+        float x = W * .5f - 196, y = settingsTop(a);
+        surface({x - 32, y - 30, 456, a.keyPage ? 432.f : 388.f});
         label(a.keyPage ? "Controls" : "Settings", x, y + 17, 24, ivory, L"Segoe UI Semibold");
         bool reconnect = a.inWorld && a.draft != a.player;
         auto r = rect(KeyPanel, a);
@@ -697,6 +729,17 @@ struct Paint : Layout {
         label(a.keyPage ? "General" : "Key bindings", r.X + r.Width / 2, r.Y + 17, 14, ivory,
               L"Segoe UI Semibold", true);
         if (a.keyPage) {
+            for (int id : {KeyboardTab, ControllerTab}) {
+                bool controller = id == ControllerTab;
+                r = rect(id, a);
+                keycap(r, a.hover == id, a.controllerPage == controller);
+                label(controller ? "Controller" : "Keyboard", r.X + r.Width / 2, r.Y + 16, 14, ivory,
+                      L"Segoe UI Semibold", true);
+            }
+        }
+        if (a.keyPage && a.controllerPage) {
+            controllerGuide(x, y + 91);
+        } else if (a.keyPage) {
             for (int i = 0; i < int(a.draftKeys.size()); ++i) {
                 int id = KeyButton + i;
                 r = rect(id, a);
@@ -767,7 +810,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.10.0", W - L - 36, H - 43, 13, ivory,
+        label("0.11.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1044,7 +1087,7 @@ struct Paint : Layout {
         for (int i = 0; i < UiState::toolCount; ++i) {
             auto r = rect(Control + i, a);
             bool active = !a.tool && i == a.mode, over = a.hover == Control + i;
-            box(r, 5, active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff, active ? accent : 0);
+            box(r, 5, active ? 0xff535660 : over ? 0xff464450 : 0x10ffffff);
             label(std::to_string(i+2),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
             float x = r.X + 21, y = r.Y + 18;
             constexpr DWORD ink = 0xffffffff;
@@ -1082,7 +1125,8 @@ struct Paint : Layout {
                 line(x, y + 5, x, y + 13, ink, 5);
             }
             if (i == EditTool::stretchMode) {
-                box({x-12,y-12,24,24},2,0,ink,2.5f);
+                box({x-13,y+6,7,7},1,ink);
+                box({x+6,y-13,7,7},1,ink);
                 line(x-6,y+6,x+6,y-6,ink,2.6f);
                 for (float dir : {-1.f,1.f}) {
                     line(x+dir,y-dir*6,x+dir*6,y-dir*6,ink,2.6f);
@@ -1384,86 +1428,100 @@ struct Paint : Layout {
         }
     }
     void editor(const UiState& a) {
-        auto& e = a.edit;
+        const auto& e = a.edit;
         float x = float(e.center.x), y = float(e.center.y);
-        auto active = [&](int i) { return e.handle == i || a.hover == Axis + i; };
-        DWORD gold = e.valid ? accent : 0xffff7660;
-        DWORD teal = e.valid ? 0xff6ae4d2 : 0xffff7660;
-        constexpr DWORD inks[] = {0xffff7667, 0xff8ae1a6, 0xff6ec4ff};
+        auto active = [&](int i) { return e.handle >= 0 ? e.handle == i : a.hover == Axis+i; };
+        constexpr DWORD bright=0xffffffff, quiet=0xdde4e8ec, ink=0xff202329, shade=0x50111821;
+        constexpr DWORD axisColor[]={0xffff6866,0xff61dc91,0xff64afff};
+        constexpr DWORD axisLight[]={0xffffb4ad,0xffaff6c9,0xffafd8ff};
+        constexpr const char* faceName[]={"X+","Y+","Z+","X-","Y-","Z-"};
+        bool stretch = a.mode == EditTool::stretchMode;
+        bool all = stretch && e.shiftDown && !e.uniform();
         if (e.visible && (a.mode == 0 || a.mode == 2)) {
             for (int i = 0; i < 2; ++i) {
                 const auto& ring = e.rings[i];
                 bool hot = active(i ? 5 : 3);
-                DWORD ink = i ? teal : gold;
-                Pen border(Color(0xb31a1520), 7.f);
-                Pen rotate(Color(hot ? ivory : ink), hot ? 4.5f : 3.f);
-                std::array<PointF, 73> path;
-                for (int k = 0; k <= 72; ++k) {
-                    auto v = ring.at(k * 6.283185307179586 / 72);
-                    path[k] = PointF(x + float(v.x), y + float(v.y));
+                // A quieter back arc makes the two planes read in depth.
+                for (int half=0; half<2; ++half) {
+                    std::array<PointF,49> arc;
+                    for (int k=0; k<=48; ++k) {
+                        auto v=ring.at((k+half*48)*3.141592653589793/48.);
+                        arc[k]={x+float(v.x), y+float(v.y)};
+                    }
+                    bool nearSide = (ring.sign>0)==(half==1);
+                    Pen stroke(Color(hot ? (nearSide ? bright : quiet) :
+                                     (nearSide ? quiet : 0x91d5dbe0)), hot ? 3.f : 2.f);
+                    g.DrawLines(&stroke,arc.data(),int(arc.size()));
                 }
-                g.DrawLines(&border, path.data(), int(path.size()));
-                g.DrawLines(&rotate, path.data(), int(path.size()));
-                auto dot = ring.at((i ? e.tilt : e.rotation) * ring.sign - .74);
-                circle(x + float(dot.x), y + float(dot.y), 9, dark);
-                circle(x + float(dot.x), y + float(dot.y), 6, hot ? ivory : ink);
+                auto pos=ring.at((i ? e.tilt : e.rotation)*ring.sign-.74);
+                float px=x+float(pos.x), py=y+float(pos.y);
+                circle(px,py+2,hot ? 7.f : 5.f,shade);
+                circle(px,py,hot ? 7.f : 5.f,bright);
+                if (e.shiftDown && (hot || a.mode==2)) {
+                    // Align the ticks with the actual absolute snap angles.
+                    Vec vertical=unit(e.source.center);
+                    double base=i ? atan2(-dot(e.source.axes.z,vertical),dot(e.source.axes.y,vertical))
+                                  : heading(e.source.axes.x,vertical);
+                    for (int n=0;n<24;n++) {
+                        auto v=ring.at((n*turnStep-base)*ring.sign-.74);
+                        circle(x+float(v.x),y+float(v.y),n%6 ? 1.9f : 3.f,bright);
+                    }
+                }
             }
         }
-        bool stretch = a.mode == EditTool::stretchMode;
-        if (e.visible && (a.mode == 0 || a.mode == 1 || stretch)) {
-            for (int i = 0; i < (stretch ? e.sizeHandles() : 3); ++i) {
-                auto d = stretch ? e.stretchDirections[i] : e.directions[i];
-                float dx = float(d.x), dy = float(d.y);
-                float tx = x + dx * 124, ty = y + dy * 124;
+        if (e.visible && (a.mode==0 || a.mode==1 || stretch)) {
+            for (int i=0; i<(stretch ? e.faceCount() : 3); ++i) {
+                auto d=stretch ? e.faceDirection(i) : e.directions[i];
+                float dx=float(d.x), dy=float(d.y);
+                // Keep the full pick radius for small displays. Both signs
+                // use the same hue even as the camera crosses an axis.
+                float tx=x+dx*117, ty=y+dy*117;
+                bool hot=all || active(stretch ? EditTool::firstStretch+i : i);
+                DWORD tint=stretch && e.uniform() ? (hot ? bright : quiet)
+                                                  : (hot ? axisLight[i%3] : axisColor[i%3]);
+                float width=hot ? 3.f : 2.f;
+                float gap=stretch ? 8.f : 11.f;
+                line(x+dx*8,y+dy*8+2,tx-dx*gap,ty-dy*gap+2,shade,width);
+                line(x+dx*8,y+dy*8,tx-dx*gap,ty-dy*gap,tint,width);
                 if (stretch) {
-                    DWORD ink = active(EditTool::firstStretch + i) ? ivory : e.uniform() ? teal : inks[i];
-                    line(x, y, tx, ty, 0xd11b1721, 8.f);
-                    line(x, y, tx, ty, ink, 4.f);
-                    box({tx-11,ty-11,22,22},4,ink,dark,2.f);
+                    float r=hot ? 10.f : 9.f, halfWidth=e.uniform()?r:r+1.f;
+                    box({tx-halfWidth,ty-r+1.5f,2*halfWidth,2*r},3.5f,shade);
+                    box({tx-halfWidth,ty-r,2*halfWidth,2*r},3.5f,tint);
                     if (e.uniform()) {
-                        line(tx-5,ty+5,tx+5,ty-5,dark,2.f);
-                        for (float corner : {-5.f,5.f}) {
-                            line(tx,ty-corner,tx+corner,ty-corner,dark,2.f);
-                            line(tx+corner,ty,tx+corner,ty-corner,dark,2.f);
+                        line(tx-5,ty+5,tx+5,ty-5,ink,1.8f);
+                        for (float c : {-5.f,5.f}) {
+                            line(tx,ty-c,tx+c,ty-c,ink,1.8f);
+                            line(tx+c,ty,tx+c,ty-c,ink,1.8f);
                         }
-                    } else
-                        label(std::string(1, char('X' + i)), tx, ty, 14, dark, L"Segoe UI Bold", true);
-                    continue;
-                }
-                DWORD ink = active(i) ? ivory : inks[i];
-                for (int pass = 0; pass < 2; pass++) {
-                    float k = pass ? 9.f : 12.f;
-                    DWORD color = pass ? ink : 0xd11b1721;
-                    line(x, y, tx - dx * 10, ty - dy * 10, color, pass ? 5.f : 9.f);
-                    float ax = tx - dx * 17, ay = ty - dy * 17;
-                    poly({{tx + dx * (k - 9), ty + dy * (k - 9)},
-                          {ax + dy * k, ay - dx * k},
-                          {ax - dy * k, ay + dx * k}},
-                         color);
+                    } else {
+                        label(faceName[i],tx,ty,11.5f,ink,L"Segoe UI Bold",true);
+                    }
+                } else {
+                    float r=hot ? 7.f : 5.5f;
+                    float ax=tx-dx*12, ay=ty-dy*12;
+                    poly({{tx,ty},{ax+dy*r,ay-dx*r},{ax-dy*r,ay+dx*r}},tint);
                 }
             }
-            if (stretch) {
-                box({x-6,y-6,12,12},2,ivory,dark,2.f);
-            } else {
-                circle(x, y, 14, dark);
-                circle(x, y, 10, active(4) ? gold : ivory);
-                circle(x, y, 4, dark);
+            if (stretch) box({x-5,y-5,10,10},2,all ? bright : quiet);
+            else {
+                circle(x,y+2,active(4) ? 10.f : 8.f,shade);
+                circle(x,y,active(4) ? 10.f : 8.f,bright);
             }
         }
         if (stretch) {
-            for (int i = 0; i < e.sizeHandles(); ++i) {
-                auto r = rect(SizeField+i, a);
-                bool typing = e.dimension == i;
-                bool hot = typing || active(EditTool::firstStretch + i) || a.hover == SizeField+i;
-                DWORD ink = e.uniform() ? teal : inks[i];
-                matte(r, 0xff171819, 0xff242629, hot ? ink : 0xff101112, true);
-                label(e.uniform() ? "Scale" : std::string(1, char('X'+i)), r.X+(e.uniform()?25:12), 42,
-                      14, ink, L"Segoe UI Bold", true);
+            for (int i=0; i<e.sizeHandles(); ++i) {
+                auto r=rect(SizeField+i,a);
+                bool typing=e.dimension==i;
+                bool hot=all || typing || a.hover==SizeField+i || active(EditTool::firstStretch+i) ||
+                         active(EditTool::firstStretch+3+i);
+                DWORD axisInk=e.uniform()?quiet:axisColor[i];
+                box(r,6,hot ? (e.uniform()?bright:axisLight[i]) : 0xe3191b21);
+                label(e.uniform() ? "Scale" : std::string(1,char('X'+i)),r.X+(e.uniform()?25:12),42,
+                      13,hot ? ink : axisInk,L"Segoe UI Bold",true);
                 label(typing ? e.input+"|" : e.uniform() ? e.percent() : e.centimetres(i),
-                      r.GetRight()-57, 42, 13, ivory, L"Segoe UI Semibold", true);
-                label(e.uniform() ? "%" : "cm", r.GetRight()-14, 42, 12, muted, L"Segoe UI", true);
+                      r.GetRight()-57,42,13,hot ? ink : bright,L"Segoe UI Semibold",true);
+                label(e.uniform() ? "%" : "cm",r.GetRight()-14,42,12,hot ? ink : muted,L"Segoe UI",true);
             }
-            return;
         }
     }
     void homeIcon(float x, float y) {
@@ -1756,7 +1814,7 @@ struct Paint : Layout {
     void play(const UiState& a) {
         if (!a.menu()) chat(a);
         float x = W * .5f, y = H * .5f;
-        if (a.firstPerson && !a.menu() && !a.chatting) {
+        if (a.firstPerson && !a.inVehicle && !a.menu() && !a.chatting) {
             circle(x, y, 3.05f, 0x7b231920);
             circle(x, y, 1.95f, ivory);
             if (a.crosshairAction!=CursorGlyph::Count && !a.help) {
@@ -1882,6 +1940,8 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         if (hit(KeyPanel))
             return KeyPanel;
         if (a.keyPage) {
+            if (hit(KeyboardTab)) return KeyboardTab;
+            if (hit(ControllerTab)) return ControllerTab;
             if (hit(Defaults))
                 return Defaults;
             for (int i = 0; i < int(a.draftKeys.size()); ++i)
@@ -2051,7 +2111,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         key << '|' << l;
     if (a.page == Page::Edit) {
         key << '|' << a.edit.center.x << '|' << a.edit.center.y << '|' << a.edit.rotation << '|'
-            << a.edit.tilt << '|' << a.edit.handle << a.edit.valid << '|' << a.edit.preview.paint << '|'
+            << a.edit.tilt << '|' << a.edit.handle << a.edit.shiftDown << a.edit.valid << '|' << a.edit.preview.paint << '|'
             << a.edit.preview.finish << '|' << a.edit.source.id;
         for (const auto& r : a.edit.rings)
             key << '|' << r.major.x << '|' << r.major.y << '|' << r.minor.x << '|' << r.minor.y;
@@ -2084,7 +2144,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         for (size_t i=0; i<a.finishes.size(); ++i)
             if (a.finishes[i]) key << i << '=' << a.finishes[i] << ',';
     }
-    key << a.aa << a.draftAA << a.mode << a.hasModel << a.keyPage << '|' << a.picking;
+    key << a.aa << a.draftAA << a.mode << a.hasModel << a.keyPage << a.controllerPage << '|' << a.picking;
     for (auto v : a.hands)
         key << '|' << v;
     for (auto v : a.draftKeys)

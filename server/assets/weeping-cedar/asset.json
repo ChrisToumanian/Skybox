@@ -4,6 +4,13 @@
   "name": "Weeping Cedar",
   "kind": "foliage",
   "species": "weeping-cedar",
+  "spawn": {
+    "biomes": ["forest", "alpine"],
+    "spawnrate": 1.1,
+    "size": 1,
+    "card": 1,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.18,
   "height": 7.6,
   "icon": "icon.png"

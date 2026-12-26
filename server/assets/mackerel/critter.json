@@ -1,0 +1,27 @@
+{
+  "model": "mackerel",
+  "biomes": [
+    "coast",
+    "alpine"
+  ],
+  "spawnrate": 0.16,
+  "schoolSize": [
+    4,
+    7
+  ],
+  "depth": [
+    1.5,
+    11.0
+  ],
+  "temperament": "shy",
+  "hopSpeed": 0.82,
+  "runSpeed": 2.9,
+  "fleeDistance": 3,
+  "roamRadius": 10,
+  "runChance": 0.04,
+  "size": 1,
+  "coats": {
+    "coast": "FFFFFF",
+    "alpine": "FFFFFF"
+  }
+}

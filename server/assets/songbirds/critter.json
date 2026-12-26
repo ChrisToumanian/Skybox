@@ -1,0 +1,20 @@
+{
+  "model": "songbird",
+  "biomes": ["desert", "meadow", "forest", "alpine", "snow", "dunes"],
+  "spawnrate": 0.6,
+  "temperament": "shy",
+  "hopSpeed": 0.8,
+  "runSpeed": 7,
+  "fleeDistance": 6,
+  "roamRadius": 27,
+  "runChance": 0.1,
+  "size": 1,
+  "coats": {
+    "desert": "C78E4F",
+    "meadow": "548DCA",
+    "forest": "C9573A",
+    "alpine": "647994",
+    "snow": "DEE6EC",
+    "dunes": "CFAD78"
+  }
+}

@@ -78,10 +78,12 @@ enum Button {
     PlayerClose, MenuBody, MenuClose, MenuButton, BackpackButton, UtilityBody, AttachedItem,
     Control = 40,
     SizeField = 45,
-    Axis = 50,
+    Axis = 48,
     Garment = 60,
     KeyPanel = 70,
     Defaults,
+    KeyboardTab,
+    ControllerTab,
     KeyButton = 80,
     Swatch = 100,
     Hand = 110,
@@ -130,7 +132,7 @@ struct UiState {
     int solarMinute = 0, weatherSecond = 0, climate = 0;
     Forecasts radarFronts;
     KeySet bindings = defaultKeys, draftKeys = defaultKeys;
-    bool keyPage = false, admin = false, flying = false;
+    bool keyPage = false, controllerPage = false, admin = false, flying = false;
     int picking = -1;
     int physical(int logical) const {
         for (int i = 0; i < int(bindings.size()); ++i)
@@ -182,8 +184,7 @@ struct UiState {
     void applyVariant(int choice);
     int scroll = 0;
     bool showPalette() const {
-        return (page == Page::Edit && mode == 3) ||
-               (page == Page::Build && tool && material == 2 && canWood);
+        return page == Page::Edit && mode == 3;
     }
     bool woodPalette() const {
         return canWood && (page == Page::Edit ? edit.source.finish / 2 == 2 : material == 2);

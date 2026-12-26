@@ -1,9 +1,15 @@
 #include "renderer.hpp"
 #include "car_entry.hpp"
+#include "wheels.hpp"
+#include "gamepad.hpp"
+#include "wildlife_view.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
 #include "visuals.hpp"
 #include "sound.hpp"
+#include "mammal_mesh.hpp"
+#include "fish_mesh.hpp"
+#include "fauna_mesh.hpp"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <chrono>
@@ -191,6 +197,8 @@ class Game {
         regionReady = objectsDirty = false;
     }
     View view;
+    WildlifeView wildlife;
+    bool wildCapable=false,analogCapable=false;
     Vec previousFoot;
     UiState ui;
     Visuals visuals;
@@ -255,7 +263,9 @@ class Game {
     bool turning = false, scrolling = false;
     UINT cameraButton = 0;
     HCURSOR handHover = nullptr;
-    bool targetedRemove = false;
+    bool targetedRemove = false, canTurn = false, canUndo = false;
+    std::optional<int> bearing;
+    int turnWheel = 0;
     struct BuildPick {
         uint32_t object = 0;
         WildHit plant{};
@@ -268,6 +278,26 @@ class Game {
     } pressedBuild;
     int pressedSeat = 0;
     bool braking = false;
+    Gamepad gamepad;
+    VehiclePad pad;
+    double steering() const {
+        int digital=keys[ui.physical('D')]-keys[ui.physical('A')];
+        return digital ? digital : analogCapable ? pad.steer : std::round(pad.steer);
+    }
+    double driveInput() const {
+        int digital=forwardInput();
+        const double analog=pad.throttle-pad.brake;
+        return digital ? digital : analogCapable ? analog : std::round(analog);
+    }
+    void vehicleZoom(int steps) {
+        if (!steps || !zoomSteps) {
+            view.yaw=orbit=0.;
+            view.pitch=steps ? -.235 : -.15;
+        }
+        zoomSteps=steps;
+        updateCamera(1.);
+        syncCursor();
+    }
     uint32_t pressedObject = 0;
     LPARAM objectDown = 0;
     int turnX = 0, turnY = 0;
@@ -317,6 +347,9 @@ class Game {
         if (release && GetCapture() == win.hwnd) ReleaseCapture();
     }
     double facing() const { return view.yaw - orbit; }
+    double gazeYaw() const {
+        return view.self.driving && !view.self.vehicleSeat ? view.yaw : facing();
+    }
     static constexpr int followSteps = 4;
     int wheel = 0, zoomSteps = followSteps;
     double zoom = 0, stride = 0, walking = 0;
@@ -329,17 +362,21 @@ class Game {
         if ((body.foot-lastStance).length2() < .0081 && supportNormal.length2() > .5)
             return supportNormal;
         lastStance = body.foot;
+        return supportNormal=surfaceNormal(body);
+    }
+    Vec surfaceNormal(const Body& body) {
+        const Vec up=body.axes.y;
         double radius = body.foot.length();
         double floor = walkRadius(planet,up);
         // Honor platforms independently of the hillside beneath them.
-        if (fabs(radius-floor) > .09) return supportNormal=up;
+        if (fabs(radius-floor) > .09) return up;
         auto grade = [&](Vec v) {
             double a = walkRadius(planet,unit(body.foot+v*.237)) - floor;
             double b = walkRadius(planet,unit(body.foot-v*.237)) - floor;
             // A drop on just one side is a ledge, not a continuous slope.
-            return (a*b > .001 || fabs(a+b) > .183) ? 0. : std::clamp((a-b)/.474,-.92,.92);
+            return (a*b > .001 || fabs(a+b) > .183) ? 0. : std::clamp((a-b)/.474,-1.55,1.55);
         };
-        return supportNormal=unit(up-body.axes.x*grade(body.axes.x)-body.axes.z*grade(body.axes.z));
+        return unit(up-body.axes.x*grade(body.axes.x)-body.axes.z*grade(body.axes.z));
     }
     void updateSwimPose(Visitor& v, Vec velocity, bool active, double dt) {
         const double w = 1. - exp(-17.*dt);
@@ -373,7 +410,7 @@ class Game {
             v.advance=mix(v.advance,forward/length,w);
         }
         v.foot=b.foot;
-        v.forward=b.axes.forward(facing(),view.pitch);
+        v.forward=b.axes.forward(gazeYaw(),view.pitch);
         v.stride=stride;
         v.name=sessionName;
         v.outfit=ui.outfit;
@@ -383,10 +420,16 @@ class Game {
     }
     void updateCamera(double dt) {
         double target = zoomSteps ? std::min(24., 2.8*std::pow(1.22,zoomSteps-1)) : 0.;
+        if (boatId && !zoomSteps) {
+            zoom=0.;
+            view.cameraOffset={};
+            updateOutfitPose(dt);
+            return;
+        }
         if (view.self.driving) {
             const double speed=view.body.velocity.length();
             target=std::min(24.,std::max(5.7*std::max(1.,view.self.vehicleScale),target+1.47)+.075*speed);
-            if (!cameraButton && !middleWalk.dragged && speed>1.) {
+            if (!cameraButton && !middleWalk.dragged && !pad.lookX && !pad.lookY && speed>1.) {
                 view.yaw=std::remainder(view.yaw,6.28318530718)*exp(-3.8*dt);
                 orbit=0.;
                 view.pitch=mix(view.pitch,-.235,1.-exp(-2.4*dt));
@@ -403,6 +446,16 @@ class Game {
         updateOutfitPose(dt);
     }
     uint32_t continueId = 0;
+    std::deque<EditTool> previewHistory;
+    uint32_t awaitingEdit = 0;
+    void finishSubmittedEdit(uint32_t id=0) {
+        if (!awaitingEdit || (id && awaitingEdit!=id)) return;
+        if (renderer->editing.id==awaitingEdit) {
+            renderer->editing={};
+            renderer->changed(blocks);
+        }
+        awaitingEdit=0;
+    }
     void clearPreview() {
         view.hit = {};
         view.fade = 0;
@@ -412,13 +465,15 @@ class Game {
         keyTurn = {};
         middleWalk = {};
         win.capture(false);
-        wheel = 0;
+        wheel = turnWheel = 0;
+        ui.edit.shiftDown = false;
         jumpPressed = false;
         drop();
         clearPreview();
         ui.hover = 0;
     }
     void clearInput() {
+        finishSubmittedEdit();
         releaseControls();
         ui.chatting = false;
         ui.chatScroll = 0;
@@ -833,6 +888,12 @@ class Game {
             ui.canShareLight = bool(data >> capability) && capability == "FLASH";
             ui.travelCapable = bool(data >> capability) && capability == "TP";
             targetedRemove = bool(data >> capability) && capability == "TARGET";
+            canTurn = bool(data >> capability) && capability == "TURN";
+            canUndo = bool(data >> capability) && capability == "UNDO_DELETE";
+            wildCapable = bool(data >> capability) && capability == "WILD";
+            analogCapable = bool(data >> capability) && capability == "ANALOG";
+            planet.foliageRules.clear();
+            bearing.reset();
             ui.travelPins.clear();
             if (!ui.canFurnish)
                 for (auto& item : ui.hands)
@@ -892,8 +953,11 @@ class Game {
             if (body.empty()) return false;
             chatLine({sender.begin(),sender.end()},std::move(body));
         } else if (key == "NOTE") {
-            continueId = 0;
             const auto note=line.substr(5,80);
+            if (note=="Could not update that object.") {
+                finishSubmittedEdit();
+                continueId=0;
+            }
             chatLine(L"",std::wstring(note.begin(),note.end()),true);
             message(note,4);
         } else if (key == "FLIGHT") {
@@ -976,6 +1040,10 @@ class Game {
                     player.velocity = {};
                 else if (interval > .04)
                     player.velocity = displacement / interval;
+                if (!mount && !other.swim && (other.foot-view.body.foot).length2()<22.*22.) {
+                    other.groundNormal=displacement.length2()<.000001 && player.target.groundNormal.length2()>.5 ?
+                        player.target.groundNormal : surfaceNormal({northFrame(unit(other.foot)),other.foot});
+                }
                 player.target = other;
                 player.received = received;
             }
@@ -994,6 +1062,7 @@ class Game {
                 return false;
             resetStorm();
             if (ui.page == Page::Edit) endPreview();
+            finishSubmittedEdit();
             pressedObject = continueId = 0;
             blocks.swap(arrivingRegion->pieces);
             blockRows.swap(arrivingRegion->rows);
@@ -1063,6 +1132,7 @@ class Game {
                                                        : (b.finish % 2 ? "   Glow off" : "   Glow on")),
                             1.6);
                 previous = b;
+                finishSubmittedEdit(b.id);
                 if (continueId == b.id) {
                     continueId = 0;
                     if (ui.page == Page::Build && !ui.tool) {
@@ -1091,6 +1161,27 @@ class Game {
             while (data >> id)
                 if (++count > 48 || !renderer->removePlant(id, false)) return false;
             if (!count || !data.eof()) return false;
+        } else if (wildCapable && key.rfind("WILD",0)==0) {
+            return wildlife.packet(key,data,planet);
+        } else if (wildCapable && key=="GROWTH_RESET") {
+            planet.foliageRules.clear();
+        } else if (wildCapable && key=="GROWTH") {
+            FoliageRule r;
+            if (!(data>>r.species>>r.biomes>>r.spawnrate>>r.size>>r.color>>r.card) ||
+                !(((r.species>=0 && r.species<16) || (r.species>=34 && r.species<=41)) &&
+                  r.biomes>=1 && r.biomes<=511 && r.spawnrate>=0 && r.spawnrate<=(r.species<16 ? 100 : 2000) &&
+                  r.size>=.25 && r.size<=3. && r.color<=0xffffff && r.card>=0 && r.card<8 &&
+                  planet.foliageRules.size()<materialCount)) return false;
+            if (!(data>>r.silhouette) || !r.assignLayer(planet.foliageRules.size())) return false;
+            planet.foliageRules.push_back(std::move(r));
+        } else if (wildCapable && key=="GROWTH_END") {
+            renderer->updateGrowth(planet);
+        } else if (key == "RESTORE_PLANT" && canUndo) {
+            uint64_t id;
+            Vec point;
+            if (!(data>>id>>point) || !renderer->restorePlant(id,point)) return false;
+            double d=(point-view.body.eye()).length();
+            if (d<22.) sound.edit(true,d);
         } else if (key == "UPROOT") {
             uint64_t id;
             Vec point;
@@ -1107,6 +1198,7 @@ class Game {
             if (row == blockRows.end()) return true;
             if (ui.page == Page::Edit && id == ui.edit.source.id)
                 endPreview();
+            finishSubmittedEdit(id);
             if (continueId == id) continueId = 0;
             if (pressedObject == id) pressedObject = 0;
             if (pressedBuild.object == id) pressedBuild = {};
@@ -1137,6 +1229,10 @@ class Game {
                 transition = 0;
             }
             ui.setHome(view.body.foot,false);
+            wildlife={};
+            view.wildlife=&wildlife;
+            if (wildCapable) net->sendLine("WATCHWILD FISH");
+            if (canUndo) net->sendLine("WATCHPLANTS");
             if (ui.spawnCapable) net->sendLine("WATCHSPAWN");
             if (ui.travelCapable) net->sendLine("WATCHTP");
             if (ui.canShareLight)
@@ -1365,6 +1461,21 @@ class Game {
         ui.chatVisible = now() < chatUntil;
         view.seconds = now() - epoch;
         view.self.clock = view.seconds;
+        pad=gamepad.poll(!testing && boatId && ui.page==Page::Play && !ui.chatting && !ui.menu() &&
+                          !carEntry.active(view.seconds) && GetForegroundWindow()==win.hwnd);
+        if (boatId) {
+            if (pad.firstPerson) vehicleZoom(zoomSteps ? 0 : followSteps);
+            if (pad.exit) button(ActionSlot+ui.vehicleActions()-1);
+            else if (ui.drivingCar) {
+                if (pad.horn) button(ActionSlot+1);
+                if (pad.lights) button(ActionSlot);
+                if (pad.rightVehicle) button(ActionSlot+2);
+            }
+            if (pad.lookX || pad.lookY) {
+                view.yaw=remainder(view.yaw+pad.lookX*dt*2.75,6.28318530718);
+                view.pitch=std::clamp(view.pitch+pad.lookY*dt*1.98,-1.51,1.51);
+            }
+        }
         view.self.useLight(ui.flash,dt);
         if (ui.inWorld) {
             pruneForecasts(view.fronts,view.seconds);
@@ -1375,11 +1486,14 @@ class Game {
         sound.ambience(dt, audible, submerged);
         // A held S stops the car. Reverse requires releasing it and pressing
         // again from rest, including after a correction from the host.
-        if (!ui.drivingCar || !keys[ui.physical('S')]) braking=false;
-        else if (keys[ui.physical('W')] || dot(view.body.velocity,view.body.axes.forward(0.))>.01) braking=true;
-        sound.motor(dt,audible && view.self.driving,view.body,ui.passenger ? 0 : forwardInput(),braking);
+        if (!ui.drivingCar || !(keys[ui.physical('S')] || pad.brake>0.)) braking=false;
+        else if (keys[ui.physical('W')] || pad.throttle>0. ||
+                 dot(view.body.velocity,view.body.axes.forward(0.))>.01) braking=true;
+        int throttle=ui.passenger ? 0 : driveInput()>0 ? 1 : driveInput()<0 ? -1 : 0;
+        sound.motor(dt,audible && view.self.driving,view.body,throttle,braking);
         sound.television(dt, audible, submerged, view.body.eye(),
                          view.body.axes.world({cos(view.yaw),0,sin(view.yaw)}), blocks);
+        if (ui.inWorld && view.wildlife) sound.wildlife(*view.wildlife,view.seconds);
         view.visitors.clear();
         for (auto i = nearby.begin(); i != nearby.end();) {
             auto& remote = i->second;
@@ -1409,6 +1523,9 @@ class Game {
                 double motion = afloat ? smooth(.46,2.68,velocity.length()) : smooth(.005,.085,travel.length());
                 sample.movement = mix(sample.movement, motion, weight);
                 sample.foot = sample.foot + travel * weight;
+                Vec slope=dest.groundNormal.length2()>.5 ? dest.groundNormal : unit(goal);
+                sample.groundNormal=sample.groundNormal.length2()<.5 ? slope :
+                    unit(sample.groundNormal+(slope-sample.groundNormal)*weight);
                 sample.forward = unit(sample.forward + (dest.forward - sample.forward) * weight);
                 sample.stride += remainder(dest.stride - sample.stride, 6.283185307) * weight;
                 sample.sprint = mix(sample.sprint, afloat ? smooth(3.2,5.1,velocity.length()) : 0., weight);
@@ -1430,7 +1547,7 @@ class Game {
         if (notice < now())
             ui.message.clear();
         if (planet.avatars && now() - lastLook > .25) {
-            net->sendLine("LOOK", facing(), view.pitch);
+            net->sendLine("LOOK", gazeYaw(), view.pitch);
             lastLook = now();
         }
         if (carEntry.active(view.seconds)) {
@@ -1484,10 +1601,10 @@ class Game {
             previousFoot = view.body.foot;
             if (ui.passenger) continue; // driven entirely by the host's hull updates
             Motion m;
-            m.forward = walkInput;
-            m.strafe = strafeInput;
+            m.forward = boatId && !ui.passenger ? driveInput() : walkInput;
+            m.strafe = boatId && !ui.passenger ? steering() : strafeInput;
             m.sprint = view.self.driving ? braking : sprintInput();
-            if (braking) m.forward=0;
+            if (braking) m.forward=analogCapable && !keys[ui.physical('S')] ? -pad.brake : 0.;
             m.flying = ui.flying;
             // Turn on the fixed movement tick so prediction and the server
             // both follow the same arc at any render rate. A held left drag
@@ -1499,7 +1616,8 @@ class Game {
                 else
                     view.yaw = remainder(view.yaw + angle, 6.28318530718);
             }
-            m.vertical = ui.flying ? keys[ui.physical(VK_SPACE)] - keys[ui.physical(VK_SHIFT)]
+            m.vertical = ui.flying ? keys[ui.physical(VK_SPACE)] -
+                                      (keys[ui.physical(VK_SHIFT)] && !(ui.tool && ui.buildMode() && keys[VK_SHIFT]))
                          : view.body.swimming(planet)
                              ? keys[ui.physical(VK_SPACE)] - (keys[ui.physical(VK_CONTROL)] && !joining())
                              : int(jumpPressed);
@@ -1519,12 +1637,14 @@ class Game {
                 view.yaw -= correction;
                 orbit -= correction;
             }
-            m.yaw = facing();
+            m.yaw = gazeYaw();
             Body before = view.body;
             predict(m);
             if (!boatId && !ui.flying && !swimming && (m.forward || m.strafe)) {
                 Vec delta = view.body.foot-before.foot;
                 double distance = (delta-before.axes.y*dot(delta,before.axes.y)).length();
+                if (before.velocity.length2()<.001 && view.body.velocity.length2()<.001)
+                    distance=std::min(delta.length(),distance*1.8);
                 stride = std::remainder(stride+distance*2.73,6.28318530718);
             }
             if (!boatId && !ui.flying)
@@ -1556,7 +1676,7 @@ class Game {
         }
         const double size = !structural(ui.material) && (ui.material < tv || building(ui.material)) ? cell : 1.;
         Hit current = aim(view.body, yaw, pitch, planet, blocks, size,
-                          (ui.material < tv || building(ui.material)) ? reach : 7., ui.material, joining());
+                          (ui.material < tv || building(ui.material)) ? reach : 7., ui.material, joining(), joining() ? std::nullopt : bearing);
         bool active = current.valid && current.preview.center.length2()>1.;
         if (active) {
             current.preview.paint = ui.material==2 && ui.canWood ? woodPaint(ui.wood) : ui.finishes[ui.material];
@@ -1580,6 +1700,7 @@ class Game {
         }
         if (ui.page == Page::Edit) {
             auto& e = ui.edit;
+            if (e.handle < 0) e.shiftDown = keys[VK_SHIFT];
             if (e.handle < 0)
                 e.project(win.w, win.h, camera(), view.yaw, view.pitch);
             if (renderer->editing.id != e.preview.id || renderer->editing.paint != e.preview.paint ||
@@ -1596,8 +1717,8 @@ class Game {
         // mouse orientation immediate and use the predicted pose for actions.
         View shown = view;
         if (ui.drivingCar && ui.page==Page::Play && !carEntry.active(view.seconds)) {
-            shown.throttle=braking ? 0 : forwardInput();
-            shown.steeringInput=keys[ui.physical('D')]-keys[ui.physical('A')];
+            shown.throttle=braking ? 0 : driveInput()>0 ? 1 : driveInput()<0 ? -1 : 0;
+            shown.steeringInput=steering();
         }
         if ((ui.page == Page::Play || ui.page == Page::Build) && (previousFoot - view.body.foot).length2() < .25)
             shown.body.foot = previousFoot + (view.body.foot - previousFoot) * (elapsed / tick);
@@ -1657,6 +1778,15 @@ class Game {
             const auto& entry=it->second.entry;
             if (entry.active(shown.seconds))
                 if (auto* car=hull(blocks,entry.id)) entry.show(*car,shown,shown.seconds,other);
+        }
+        if (boatId && !zoomSteps && shown.self.driving && !carEntry.active(shown.seconds)) {
+            if (auto* car=hull(blocks,boatId)) {
+                // The cab follows the actual sprung chassis. Do not bank
+                // the simulation frame used to predict the next input.
+                shown.cockpit=true;
+                shown.body.axes={car->axes.x*-1.,car->axes.y,car->axes.z*-1.};
+                shown.cameraOffset=driverEye(*car,shown.self.vehicleSeat)-shown.pivot();
+            }
         }
         renderer->draw(shown, blocks, win.w, win.h, ui);
         for (auto& pose:poses) *pose.first=pose.second;
@@ -1800,9 +1930,9 @@ class Game {
         const Block* preview=ui.page==Page::Edit ? &ui.edit.preview : nullptr;
         auto contact=pickSurface(planet,blocks,origin,ray,zoom+limit,preview,!removing);
         const bool clearing=!ui.hasBlocks || ui.labels[2]!="-";
-        // Reconstruct procedural foliage only at press/release. It is not
-        // part of the placed object list, and can be in front of a building.
-        if (removing && clearing && renderer->canClearPlant()) {
+        // The target under the edit cursor wins over wild vegetation.
+        // A foreground branch must not steal a placed object's delete click.
+        if (removing && !contact.target && clearing && renderer->canClearPlant()) {
             const double distance=std::min(zoom+7.,(contact.point-origin).length());
             const auto plant=renderer->pickPlant(eye,origin,ray,distance);
             if (plant.id) {
@@ -1877,15 +2007,20 @@ class Game {
         double yaw, pitch;
         if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,
                         key==0 && canoe(ui.material))) return;
+        auto send = [&](auto... options) {
+            if (key==0 && bearing && !joining())
+                net->sendLine("ACT",key,yaw,pitch,ui.material,options...,"TURN",*bearing);
+            else
+                net->sendLine("ACT",key,yaw,pitch,ui.material,options...);
+        };
         if (key == 0 && ui.material == 2 && ui.canWood)
-            net->sendLine("ACT", key, yaw, pitch, ui.material, ui.wood);
+            send(ui.wood);
         else if (key == 0 && ui.finishes[ui.material])
-            net->sendLine("ACT", key, yaw, pitch, ui.material, joining() ? "JOIN PAINT" : "PAINT",
-                          ui.finishes[ui.material]);
+            send(joining() ? "JOIN PAINT" : "PAINT",ui.finishes[ui.material]);
         else if (key == 0 && joining())
-            net->sendLine("ACT", key, yaw, pitch, ui.material, "JOIN");
+            send("JOIN");
         else
-            net->sendLine("ACT", key, yaw, pitch, ui.material);
+            send();
     }
     void settings(bool apply) {
         bool rejoin = apply && ui.inWorld && ui.player != ui.draft;
@@ -1919,12 +2054,14 @@ class Game {
         if (hit.object) selectObject(blocks[blockRows.at(hit.object)],hit.yaw,hit.pitch,hit.point);
     }
     void selectObject(const Block& b, double yaw, double pitch, Vec point) {
+        finishSubmittedEdit();
         continueId = 0;
         pickYaw = yaw;
         pickPitch = pitch;
         clearPreview();
         jumpPressed = false;
         ui.page = Page::Edit;
+        previewHistory.clear();
         ui.edit = {};
         ui.edit.preview = ui.edit.source = b;
         ui.edit.pickedPoint = point;
@@ -1935,7 +2072,7 @@ class Game {
     void projectEdit() {
         auto& e = ui.edit;
         e.project(win.w, win.h, camera(), view.yaw, view.pitch);
-        e.valid = canFit(e.preview, blocks, planet) && !e.preview.overlaps(view.body.foot) &&
+        e.valid = canBuildAt(e.preview, blocks, planet) && !e.preview.overlaps(view.body.foot) &&
                   e.preview.withinReach(view.body.eye(), e.source.finish / 2 < tv || !e.preview.prop() ? reach : 7.);
         if (e.valid) {
             e.savedOffset = e.offset;
@@ -1945,6 +2082,38 @@ class Game {
             e.savedSize=e.preview.size;
         }
     }
+    // Store one pose per gesture, independent of how many mouse events
+    // arrive. Once saved, the server owns undo including conflicts.
+    void rememberPreview() {
+        if (previewHistory.size()==32) previewHistory.pop_front();
+        auto& pose=previewHistory.emplace_back(ui.edit);
+        pose.handle=pose.dimension=-1;
+        pose.input.clear();
+    }
+    void undoBuild() {
+        if (ui.drag>=0) return;
+        if (ui.page==Page::Edit) {
+            auto& e=ui.edit;
+            if (e.dimension>=0 && !e.input.empty()) {
+                e.input.clear();
+                return;
+            }
+            if (e.handle>=0) drop();
+            while (!previewHistory.empty()) {
+                auto pose=std::move(previewHistory.back());
+                previewHistory.pop_back();
+                if ((e.offset-pose.offset).length2()<1.e-14 && fabs(e.rotation-pose.rotation)<1.e-8 &&
+                    fabs(e.tilt-pose.tilt)<1.e-8 && (e.preview.stretch-pose.preview.stretch).length2()<1.e-14 &&
+                    fabs(e.preview.size-pose.preview.size)<1.e-8 && e.preview.paint==pose.preview.paint &&
+                    e.preview.finish==pose.preview.finish) continue;
+                e=std::move(pose);
+                e.shiftDown=keys[VK_SHIFT];
+                projectEdit();
+                return;
+            }
+        }
+        if (canUndo && net) net->sendLine("UNDO_DELETE");
+    }
     void finishDimension() {
         auto& e = ui.edit;
         if (e.dimension < 0) return;
@@ -1952,6 +2121,7 @@ class Game {
             // Centimetres for construction pieces, percent for props.
             const double value = std::stod(e.input);
             if (value > 0.) {
+                rememberPreview();
                 e.resize(e.dimension, value / 100.);
                 projectEdit();
             }
@@ -1959,9 +2129,20 @@ class Game {
         e.dimension = -1;
         e.input.clear();
     }
-    void endPreview() {
+    void endPreview(bool holdPose=false) {
         drop();
-        renderer->editing = {};
+        // Keep drawing exactly the pose sent to the server while the next
+        // tool waits for the authoritative BLOCK or a rejection.
+        if (holdPose) {
+            auto& e=ui.edit;
+            auto pose=transformed(e.source,e.savedOffset,e.savedRotation,e.savedTilt);
+            pose.paint=e.preview.paint;
+            pose.finish=e.preview.finish;
+            pose.stretch=e.savedStretch;
+            pose.size=e.savedSize;
+            renderer->editing=pose;
+            awaitingEdit=pose.id;
+        } else renderer->editing={};
         renderer->changed(blocks);
         ui.edit = {};
         ui.page = Page::Build;
@@ -1995,7 +2176,7 @@ class Game {
                               -2, e.source.size, e.savedSize,
                               e.preview.finish == e.source.finish ? -1 : 1 - e.preview.finish % 2);
         }
-        endPreview();
+        endPreview(changed && keepSelection);
     }
     void mouseDelta(int x, int y) {
         view.yaw = remainder(view.yaw + x * .00195, 6.28318530718);
@@ -2010,6 +2191,8 @@ class Game {
         ui.mode = 0;
         ui.tool = false;
         ui.toolsOpen = enabled;
+        bearing.reset();
+        turnWheel=0;
         ui.page = enabled ? Page::Build : Page::Play;
         if (enabled && !zoomSteps) {
             zoomSteps = followSteps;
@@ -2402,10 +2585,8 @@ class Game {
                     SetCapture(win.hwnd);
             } else if (ui.showPalette() && id >= Swatch && id < Swatch + ui.colors()) {
                 unsigned choice = id - Swatch;
-                if (ui.page == Page::Edit)
-                    ui.edit.preview.paint = ui.woodPalette() ? woodPaint(choice) : choice;
-                else
-                    ui.wood = choice;
+                rememberPreview();
+                ui.edit.preview.paint = ui.woodPalette() ? woodPaint(choice) : choice;
             } else if (id >= Control && id < Control + UiState::toolCount && ui.canBuild()) {
                 if (ui.mode != id - Control)
                     saveEdit(true);
@@ -2431,6 +2612,10 @@ class Game {
             } else if (isItem(id) && ui.canBuild()) {
                 if (!ui.buildMode()) setBuilding(true);
                 else saveEdit();
+                if (ui.material != id-Item-1) {
+                    bearing.reset();
+                    turnWheel=0;
+                }
                 ui.material = id - Item - 1;
                 if (ui.catalog() && ui.hover==id) expandItem(ui.material+1);
                 else ui.variantItem=0;
@@ -2438,7 +2623,8 @@ class Game {
                 clearPreview();
             } else if (ui.page == Page::Edit) {
                 if (id >= Axis && id < Axis + EditTool::handleCount) {
-                    ui.edit.start(id - Axis, ui.mx, ui.my);
+                    rememberPreview();
+                    ui.edit.start(id - Axis, ui.mx, ui.my, keys[VK_SHIFT]);
                     if (!testing)
                         SetCapture(win.hwnd);
                 } else if (id == None) {
@@ -2484,12 +2670,17 @@ class Game {
             ui.draftAA = ui.aa;
             ui.draftKeys = ui.bindings;
             ui.picking = -1;
-            ui.keyPage = false;
+            ui.keyPage = ui.controllerPage = false;
             ui.naming = ui.selectAll = true;
             ui.editing = false;
             return;
         }
         if (ui.page == Page::Settings) {
+            if (id==KeyboardTab || id==ControllerTab) {
+                ui.picking=-1;
+                ui.controllerPage=id==ControllerTab;
+                return;
+            }
             if (id == KeyPanel) {
                 ui.picking = -1;
                 ui.keyPage = !ui.keyPage;
@@ -2626,7 +2817,29 @@ class Game {
         if (bytes && net) net->sendLine("CHAT", std::string(buffer,bytes));
         else chatLine(L"",L"Message could not be sent.");
     }
+    void editShift(bool held) {
+        if (ui.page != Page::Edit || ui.edit.shiftDown == held) return;
+        auto& e=ui.edit;
+        e.shiftDown=held;
+        // A change of constraint starts at the current pose. A release must
+        // not replay all of the mouse travel with a different scale factor.
+        if (e.handle>=0) {
+            e.start(e.handle,ui.mx,ui.my,held);
+            if (held && e.handle<EditTool::firstStretch) {
+                e.drag(ui.mx,ui.my);
+                projectEdit();
+            }
+        }
+    }
     void keyDown(int key) {
+        if (ui.buildMode() && key==VK_SHIFT) {
+            editShift(true);
+            return;
+        }
+        if (ui.buildMode() && key=='Z' && keys[VK_CONTROL] && !ui.chatting && !ui.environment()) {
+            undoBuild();
+            return;
+        }
         if (ui.page == Page::Edit && ui.edit.dimension >= 0) {
             if ((key >= '0' && key <= '9') || (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) ||
                 key == VK_DECIMAL || key == VK_OEM_PERIOD || key == VK_OEM_COMMA)
@@ -2727,15 +2940,16 @@ class Game {
             else if (ui.page == Page::Edit) {
                 if (key == VK_ESCAPE || key == VK_RETURN)
                     saveEdit();
-                else if (key == 'R' && ui.edit.preview.furniture())
+                else if (key == 'R' && ui.edit.preview.furniture()) {
+                    rememberPreview();
                     ui.edit.preview.finish ^= 1;
-                else if (key == 'R')
+                } else if (key == 'R')
                     cycleColor();
             } else if (key == VK_ESCAPE)
                 panel(Page::Paused);
             else if (key == 'R') {
-                if (ui.showPalette())
-                    cycleColor();
+                if (ui.page==Page::Build && ui.tool && ui.material==2 && ui.canWood)
+                    ui.wood=(ui.wood+1)%woodCount;
                 else
                     action(2);
             }
@@ -2947,6 +3161,10 @@ class Game {
             if (wp < 256) {
                 keys[wp] = false;
                 if (wp==ui.physical('S')) braking=false;
+                if (wp==VK_SHIFT) {
+                    turnWheel=0;
+                    editShift(false);
+                }
                 const int key = ui.logical(int(wp));
                 if (key == 'A' || key == 'D') keyTurn = {};
             }
@@ -3009,6 +3227,21 @@ class Game {
                 return 0;
             }
             if (ui.scene() && ui.drag < 0 && ui.edit.handle < 0 && !ui.world.sliding) {
+                if (ui.tool && canTurn && (keys[VK_SHIFT] || (GET_KEYSTATE_WPARAM(wp)&MK_SHIFT)) && canPoint()) {
+                    // A fixed compass bearing stays put across surfaces and
+                    // successive placements, including a turn back to zero.
+                    if (!joining() && view.hit.valid) {
+                        turnWheel += GET_WHEEL_DELTA_WPARAM(wp);
+                        int n=turnWheel/WHEEL_DELTA;
+                        turnWheel%=WHEEL_DELTA;
+                        if (n) {
+                            const Frame& f=view.hit.preview.axes;
+                            int start=bearing.value_or(int(std::round(heading(f.x,f.y)/turnStep)));
+                            bearing=int(std::remainder(double(start+n),24.));
+                        }
+                    }
+                    return 0;
+                }
                 wheel += GET_WHEEL_DELTA_WPARAM(wp);
                 int n = wheel / WHEEL_DELTA;
                 wheel %= WHEEL_DELTA;
@@ -3024,7 +3257,11 @@ class Game {
                     constexpr int count=UiState::toolCount;
                     button(Control + (ui.tool ? (n < 0 ? 0 : count-1) : ((ui.mode - n) % count + count) % count));
                 } else {
-                    zoomSteps = std::clamp(zoomSteps - n, boatId ? 1 : 0, 12);
+                    if (boatId) {
+                        if (!carEntry.active(view.seconds)) vehicleZoom(std::clamp(zoomSteps-n,0,12));
+                        return 0;
+                    }
+                    zoomSteps = std::clamp(zoomSteps - n, 0, 12);
                     if (!zoomSteps && ui.buildMode()) setBuilding(false);
                     if (!zoomSteps) { orbit=0; updateCamera(1.); }
                     syncCursor();
@@ -3176,7 +3413,7 @@ class Game {
         testing = true;
         fs::create_directories(folder);
         std::ofstream report(folder / "probe.txt");
-        report << "Audio device, 18 clips and CRT noise ready (muted test): " << sound.ready() << std::endl;
+        report << "Audio device, 37 clips and CRT noise ready (muted test): " << sound.ready() << std::endl;
         report << glGetString(GL_RENDERER) << " / " << glGetString(GL_VERSION) << '\n';
         profile = folder / "probe-profile.txt";
         menu();
@@ -3345,6 +3582,21 @@ class Game {
             settle(6);
             if (ui.headlights==wasLit) throw std::runtime_error("Headlight toggle");
             capture("driver");
+            dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,5*WHEEL_DELTA),0);
+            settle(6);
+            if (!ui.firstPerson || zoomSteps!=0) throw std::runtime_error("Driver zoom");
+            capture("cockpit");
+            for (int key : {'A','D'}) {
+                keys[ui.physical(key)]=true;
+                settle(20);
+                capture(key=='A' ? "cockpit-left" : "cockpit-right");
+                keys[ui.physical(key)]=false;
+            }
+            dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,-3*WHEEL_DELTA),0);
+            if (ui.firstPerson) throw std::runtime_error("Leaving driver zoom");
+            view.yaw=2.30;
+            view.pitch=-.31;
+            settle(16);
             for (int key : {'A','D'}) {
                 keys[ui.physical(key)]=true;
                 settle(21);
@@ -3401,9 +3653,9 @@ class Game {
             travel("Dunes");
             if (sample(planet,unit(view.body.foot)).dune<.9)
                 throw std::runtime_error("Expected dune landing");
-            double bearing=atan2(dot(view.body.axes.x,duneWind(view.body.axes.y)),
+            double duneBearing=atan2(dot(view.body.axes.x,duneWind(view.body.axes.y)),
                                  -dot(view.body.axes.z,duneWind(view.body.axes.y)));
-            net->sendLine("ACT",0,bearing,-.37,model,"PAINT",3);
+            net->sendLine("ACT",0,duneBearing,-.37,model,"PAINT",3);
             waitFor([&](){
                 for (const auto& b:blocks) if (b.finish/2==model) {
                     testCar=b;
@@ -3748,6 +4000,20 @@ class Game {
         button(AntiAlias);
         button(KeyPanel);
         capture("bindings");
+        mouseClick(ControllerTab);
+        if (!ui.controllerPage) throw std::runtime_error("Controller tab");
+        capture("controller");
+        mouseClick(KeyboardTab);
+        XINPUT_GAMEPAD samplePad{};
+        samplePad.sThumbLX=-32768;
+        samplePad.bRightTrigger=255;
+        samplePad.sThumbRY=26500;
+        samplePad.wButtons=XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_RIGHT_THUMB;
+        auto axes=VehiclePad::read(samplePad,0);
+        if (axes.steer!=-1 || axes.throttle!=1 || axes.lookY<=.1 || !axes.horn || !axes.firstPerson ||
+            VehiclePad::read(samplePad,samplePad.wButtons).horn)
+            throw std::runtime_error("Gamepad axis or button mapping");
+        report<<"PASS: controller tab, synthetic stick, trigger and button edges"<<std::endl;
         button(KeyButton);
         keyDown('G');
         if (ui.draftKeys[0] != 'G')
@@ -3956,7 +4222,8 @@ class Game {
         capture("wood");
         if (ui.wood != 1)
             throw std::runtime_error("Wood selection");
-        mouseClick(Swatch + 5);
+        if (ui.showPalette()) throw std::runtime_error("Wood palette outside Paint");
+        mouseClick(VariantSwatch + 5);
         if (ui.wood != 5)
             throw std::runtime_error("Wood stain");
         keyDown('2');
@@ -4162,6 +4429,16 @@ class Game {
         if (cross(view.hit.preview.center - view.hit.point, view.hit.normal).length() > .0001)
             throw std::runtime_error("Building preview shifted away from cursor");
         capture("placing");
+        const int beforeZoom=zoomSteps;
+        const auto beforePlacementTurn=view.hit.preview.axes.x;
+        dispatch(WM_KEYDOWN,VK_SHIFT,0);
+        for (int i=0;i<2;i++) dispatch(WM_MOUSEWHEEL,MAKEWPARAM(MK_SHIFT,60),0);
+        dispatch(WM_KEYUP,VK_SHIFT,0);
+        simulate(.03);
+        if (!bearing || zoomSteps!=beforeZoom || (view.hit.preview.axes.x-beforePlacementTurn).length()<.1 ||
+            view.hit.preview.paint!=3 || !view.hit.canPlace)
+            throw std::runtime_error("Shift + wheel placement turn");
+        report<<"PASS: two half-detents set one compass turn without zooming"<<std::endl;
         dispatch(WM_LBUTTONDOWN, 0, MAKELPARAM(ui.mx,ui.my));
         dispatch(WM_LBUTTONUP, 0, MAKELPARAM(ui.mx,ui.my));
         waitFor([&]() { return blocks.size() == existing + 1; });
@@ -4272,11 +4549,25 @@ class Game {
         };
         capture("editor");
         keyDown('6');
+        dispatch(WM_KEYDOWN,VK_SHIFT,0);
+        if (!ui.edit.shiftDown) throw std::runtime_error("Shift stretch");
+        capture("stretch-all");
+        dispatch(WM_KEYUP,VK_SHIFT,0);
         for (int axis : {2,0,1}) {
             auto dir=ui.edit.stretchDirections[axis];
             handleDrag(dir*124.,dir*(axis==2?58.:151.),EditTool::firstStretch+axis);
         }
+        auto undoGesture=[&]() {
+            dispatch(WM_KEYDOWN,VK_CONTROL,0);
+            dispatch(WM_KEYDOWN,'Z',0);
+            dispatch(WM_KEYUP,'Z',0);
+            dispatch(WM_KEYUP,VK_CONTROL,0);
+        };
         auto dragged=ui.edit.preview.stretch;
+        undoGesture();
+        if (ui.edit.preview.stretch.y!=1. || ui.edit.preview.stretch.x!=dragged.x ||
+            ui.edit.preview.stretch.z!=dragged.z) throw std::runtime_error("Undo single stretch face");
+        handleDrag(ui.edit.stretchDirections[1]*124.,ui.edit.stretchDirections[1]*151.,EditTool::firstStretch+1);
         if (!ui.edit.valid || dragged.z>=.96 || dragged.x<=1.01 || dragged.y<=1.01)
             throw std::runtime_error("Invalid wall preview");
         auto typeDimension = [&](int axis, std::string value) {
@@ -4326,12 +4617,21 @@ class Game {
         handleDrag(ui.edit.directions[0] * 113, ui.edit.directions[0] * 159, 0);
         if (!ui.edit.valid || ui.edit.rotation < .5 || ui.edit.tilt < .3 || ui.edit.offset.x < .06)
             throw std::runtime_error("Invalid editing preview");
+        undoGesture();
+        if (fabs(ui.edit.offset.x)>.001 || ui.edit.tilt<.3) throw std::runtime_error("Undo move");
+        undoGesture();
+        if (fabs(ui.edit.tilt)>.001 || ui.edit.rotation<.5) throw std::runtime_error("Undo tilt");
+        turnRing(1,.39);
+        handleDrag(ui.edit.directions[0] * 113, ui.edit.directions[0] * 159, 0);
+        report << "PASS: Ctrl+Z reverses individual preview gestures" << std::endl;
         capture("editor-drag");
         auto changed = ui.edit.preview;
         Sleep(190);
         auto bar = locate(Control);
         pointer(GET_X_LPARAM(bar),GET_Y_LPARAM(bar));
         dispatch(WM_MOUSEWHEEL, MAKEWPARAM(0, 120), 0);
+        if (renderer->editing.id!=changed.id || (renderer->editing.center-changed.center).length()>.00001)
+            throw std::runtime_error("Tool switch lost pending edit");
         waitFor([&]() {
             return ui.page == Page::Edit && (blocks.back().axes.x - changed.axes.x).length() < .00001 &&
                    (blocks.back().axes.y - changed.axes.y).length() < .00001;
@@ -4357,6 +4657,18 @@ class Game {
         Sleep(190);
         action(1);
         waitFor([&]() { return blocks.size() == existing; });
+        Sleep(190);
+        dispatch(WM_KEYDOWN,VK_CONTROL,0);
+        dispatch(WM_KEYDOWN,'Z',0);
+        dispatch(WM_KEYUP,'Z',0);
+        dispatch(WM_KEYUP,VK_CONTROL,0);
+        waitFor([&]() { return blocks.size()==existing+1 && blocks.back().id==changed.id; });
+        if ((blocks.back().center-changed.center).length()>.00001)
+            throw std::runtime_error("Ctrl + Z changed the pose");
+        report<<"PASS: Ctrl + Z recovered the edited object"<<std::endl;
+        Sleep(190);
+        action(1);
+        waitFor([&]() { return blocks.size()==existing; });
         view.pitch = .96;
         simulate(.08);
         if (view.fade <= 0 || view.fade >= 1)
@@ -4974,11 +5286,87 @@ class Game {
         auto localSky = [&](double time) {
             planet.hour = wrapHour(time + atan2(view.body.foot.z,view.body.foot.x)/solarRad);
         };
+        if (fs::exists(folder/"portrait.plan")) {
+            // Same mesh, materials and camera as play, at a repeatable
+            // distance and time. Include the view uphill from below the jaw.
+            ui.aa=2;
+            ui.outfit=126;
+            view={};
+            planet=Planet{};
+            planet.weather=1;
+            planet.ocean=false;
+            planet.dayMinutes=0;
+            auto site=orient({1,0,0},{0,.69,.724});
+            view.body={site,site.y*(planet.radius+410.)};
+            previousFoot=view.body.foot;
+            view.seconds=.16;
+            view.lens=.34;
+            auto shot=[&](std::string name,double turn,double pitch,double hour) {
+                localSky(hour);
+                view.pitch=pitch;
+                view.cameraOffset=site.forward(0.,pitch)*(-.97)-site.y*.077;
+                view.self.forward=site.forward(turn,-.016);
+                renderer->reset(planet,view.body,{});
+                capture(name);
+            };
+            shot("front",3.14159,0.,9.6);
+            shot("quarter",2.47,0.,9.6);
+            shot("profile",1.58,.04,9.6);
+            shot("back",-.26,0.,9.6);
+            shot("uphill",2.29,.52,17.92);
+            shot("dusk",3.52,.04,17.6);
+            ui.outfit|=1;
+            shot("hat",2.89,-.02,11.5);
+            ui.outfit=126;
+            planet.ocean=true;
+            planet.seed=973121;
+            Vec n=unit({7685.76682909,31421.11998969,31426.43987404});
+            view.body={northFrame(n),surface(planet,n)};
+            previousFoot=view.body.foot;
+            view.yaw=5.2264;
+            view.pitch=-.17;
+            view.lens=.35;
+            localSky(16.6);
+            renderer->reset(planet,view.body,{});
+            view.self.forward=view.body.axes.forward(view.yaw+2.10);
+            view.cameraOffset=view.body.axes.forward(view.yaw,view.pitch)*(-1.36)-n*.084;
+            view.seconds=view.self.clock=.65;
+            capture("inhale");
+            view.seconds=view.self.clock=1.68;
+            capture("exhale");
+            view.cameraOffset={};
+            view.self={};
+            view.yaw=0.;
+            view.pitch=-.312;
+            view.lens=.48;
+            planet.seed=3081991;
+            view.body=destination(planet,Region::Meadow);
+            view.body.axes=northFrame(unit(view.body.foot));
+            auto f=view.body.axes;
+            auto ground=view.body.foot;
+            view.body.foot=ground-f.y*.87;
+            previousFoot=view.body.foot;
+            localSky(9.1);
+            renderer->reset(planet,view.body,{});
+            view.wildlife=&wildlife;
+            wildlife.models.emplace_back();
+            auto rabbit=[&](unsigned id,double x,double z,double yaw,unsigned coat) {
+                Vec at=surface(planet,unit(ground+f.x*x-f.z*z));
+                wildlife.animals[id]={0,coat,at,at,0.,0.,1.,yaw};
+            };
+            rabbit(1,-.30,1.78,.67,0xeae5dc);
+            rabbit(2,.43,2.32,-1.16,0xb49984);
+            rabbit(3,-.49,3.45,-.27,0x998379);
+            capture("rabbits");
+            return;
+        }
 #include "slope.inl"
 #include "dunes.inl"
 #include "canal.inl"
 #include "catalog.inl"
 #include "gear-gallery.inl"
+#include "wild-gallery.inl"
+#include "climb-gallery.inl"
 #include "starters.inl"
         planet.weather = 1;
         for (int i = 0; i < int(std::size(locations)); ++i) {

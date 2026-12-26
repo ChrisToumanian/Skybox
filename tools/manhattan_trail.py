@@ -181,7 +181,8 @@ def _door(m,s):
     m.box((s*.894,.959,-.337),(.036,.032,.207),CHROME,bevel=.009)
     for y in (.574,.924):
         m.box((s*.865,y,.564),(.027,.058,.105),ONYX)
-        _side(m,s*.88,.557,y,.038,.023,CHROME)
+        for bolt in (.535,.576):
+            _disc(m,lambda u,v:(s*.88,y+v,bolt+u),.009,CHROME,(s,0,0),6)
     # The shell is centred on both axes. Leave the body-side hinge pins
     # and cowl-mounted mirrors fixed when either door swings out.
     seat = 0 if s>0 else 1
@@ -189,6 +190,8 @@ def _door(m,s):
         m.uvs[face] = ((20.+6*seat+.876,.63),)*len(face)
     for y in (.574,.924):
         m.box((s*.862,y,.689),(.032,.058,.123),ONYX)
+        for bolt in (.672,.718):
+            _disc(m,lambda u,v:(s*.88,y+v,bolt+u),.009,CHROME,(s,0,0),6)
         m.profile(s*.876,.63,[(y-.044,.023),(y+.044,.023)],CHROME,8,turned=True)
 
 
@@ -223,10 +226,6 @@ def _front(m):
             _face(m,SAGE,(0,0,1),(x,.826-h,2.036),(x,.826+h,2.036),
                   (x+s*.023,.826+h,2.007),(x+s*.023,.826-h,2.007))
     _end(m,2.009,0,.814,.757,.018,CHROME)
-    _end(m,2.132,0,.437,.38,.125,CHROME)
-    _end(m,2.136,0,.437,.353,.109,ONYX)
-    for j in range(-3,4):
-        _end(m,2.138,.046*j,.437,.019,.064,TYRE)
     for s in (-1,1):
         # Recessed lamp with a machined stepped bezel, a narrow daylight
         # ring, dark reflector and warm inset projector.
@@ -275,6 +274,7 @@ def _rear(m):
         _end(m,-1.935,s*.682,.821,.12,.022,WHITE)
         _side(m,s*.86,-1.724,.739,.112,.051,TAIL)
         _end(m,-2.03,s*.706,.433,.145,.038,TAIL)
+    plate=len(m.faces)
     _end(m,-2.033,.138,.437,.524,.159,TYRE)
     _end(m,-2.037,.138,.437,.489,.13,WHITE)
     # A stamped TR-04 plate. Each vertical/horizontal is a single face.
@@ -292,6 +292,10 @@ def _rear(m):
                 u,v,w,h = lines[k]
                 _end(m,-2.04,x-u,.437+v,w,h,ONYX)
     _end(m,-2.04,.121,.437,.038,.012,ONYX)
+    # Offset rear mount, centred front mount. Turn the same stamping
+    # around so it reads correctly when approached from either direction.
+    for face,part in m.faces[plate:]:
+        _face(m,part,(0,0,1),*((.138-x,y,.097-z) for x,y,z in face))
     _wheel(m,lambda u,v,d:(u,.956+v,-2.147-d),(0,0,-1))
 
 
@@ -315,6 +319,10 @@ def _cargo(m):
         _tube(m,(s*.32,1.059,-1.214),(s*.38,1.059,-1.214),.17,TYRE,12)
         m.box((s*.35,1.226,-1.213),(.084,.024,.069),CHROME)
         m.box((s*.35,1.238,-1.213),(.055,.007,.045),HIDE)
+        # Steel buckle tongue and two polished leather fasteners.
+        m.box((s*.35,1.243,-1.22),(.009,.006,.038),CHROME)
+        for z in (-1.283,-1.145):
+            _disc(m,lambda u,v:(s*.35+u,1.216,z+v),.012,CHROME,(0,1,0),8)
     _skin(m,[(_section(.433,.57,-1.378,-.723,.065,.065),TYRE),
              (_section(.869,.57,-1.378,-.723,.065,.065),HIDE),
              (_section(.920,.532,-1.342,-.759,.065,.065),TYRE)])
@@ -324,7 +332,7 @@ def _bucket(m,x):
     """Round off the bolsters, then roll the leather over the shoulders."""
     def cushion(sections, panel=False, closed_base=False):
         rings = []
-        count = 16
+        count = 24
         def rounded(v):
             return copysign(abs(v)**.65,v)
         for y,w,z,d in sections:
@@ -340,9 +348,21 @@ def _bucket(m,x):
                     slope=tuple(a+b for a,b in zip(before,after))
                     m.normals[p]=unit(cross(slope,sub(ring[(i+1)%count],ring[i-1])))
                 if j:
-                    paint=SADDLE if panel and i in (3,4,9,10) else HIDE
+                    paint=SADDLE if panel and (4<=i<=9 or 16<=i<=21) else HIDE
                     m.quad(rings[j-1][i-1],ring[i-1],p,rings[j-1][i],paint,
                            uv=((0.,0.),)*4)
+        if panel:
+            # Piped leather where the lighter inset meets each bolster.
+            # Trace the cushion itself so the seams follow its shoulder.
+            for index in (3,9,15,21):
+                previous=None
+                for ring in rings:
+                    p=ring[index]
+                    n=m.normals[p]
+                    edge=tuple(v+.0017*d for v,d in zip(p,n))
+                    if previous:
+                        _tube(m,previous,edge,.0034,HIDE,5)
+                    previous=edge
         for j in ((0,-1) if closed_base else (-1,)):
             ring=rings[j]
             for i in range(2,count):
@@ -356,9 +376,11 @@ def _bucket(m,x):
              (1.276,.183,-.295,.076),(1.291,.137,-.297,.051)],panel=True)
     for u in (-.068,.068):
         _tube(m,(x+u,1.261,-.296),(x+u,1.361,-.306),.012,CHROME,6)
-    cushion([(1.318,.097,-.301,.047),(1.334,.133,-.305,.068),
-             (1.382,.143,-.309,.079),(1.453,.135,-.316,.076),
-             (1.484,.112,-.317,.066),(1.503,.066,-.318,.038)],closed_base=True)
+    cushion([(1.318,.097,-.301,.047),(1.327,.121,-.304,.061),
+             (1.348,.137,-.306,.073),(1.382,.143,-.309,.079),
+             (1.426,.141,-.314,.079),(1.457,.133,-.316,.074),
+             (1.483,.112,-.317,.064),(1.498,.081,-.318,.046),
+             (1.503,.052,-.318,.03)],closed_base=True)
 
 
 def _dashboard(m):

@@ -2,9 +2,8 @@
 from math import cos, sin, sqrt, pi, tau
 from random import Random
 
-from venice_mesh import Mesh
 from venice_cafe import add, blossom, lathe, leaf, sweep
-from starter_villa import pad, pin
+from starter_villa import Mesh, pad, pin
 
 
 def _stud(m,x,y,z,r=.016,part=11):
@@ -32,7 +31,9 @@ def crest():
     for z,r,depth,p,n in ((-.043,.595,.08,9,12),(.018,.562,.061,11,24),
                           (.048,.534,.034,8,32),(.068,.472,.016,31,32)):
         sweep(m,[(0,0,z-depth*.5),(0,0,z+depth*.5)],[r,r-.008],p,n,True)
-    _rosette(m,0,0,.105,.438,40)
+    _rosette(m,0,0,.105,.438,24)
+    # A stepped recess sits under the carved snowflake.
+    sweep(m,[(0,0,.074),(0,0,.083),(0,0,.09)],[.167,.167,.152],9,20,True)
     for i in range(12):
         t=tau*i/12
         _stud(m,.504*cos(t),.504*sin(t),.067,.014)
@@ -77,8 +78,8 @@ def pendant():
         sweep(m,[(r*cos(a),h,r*sin(a)) for h,r in ((.13,.134),(.2,.146),(.364,.178))],
               .013,7,6)
     lathe(m,[(.35,0),(.35,.183),(.368,.195),(.382,.23),(.397,.226),
-             (.41,.174),(.481,.089),(.49,.072),(.49,0)],9,12)
-    lathe(m,[(.381,.231),(.39,.235),(.4,.232),(.413,.176)],11,12)
+             (.41,.174),(.481,.089),(.49,.072),(.49,0)],7,24)
+    lathe(m,[(.381,.231),(.39,.235),(.4,.232),(.413,.176)],11,24)
     m.profile(0,0,[(.463,.073),(.486,.077),(.499,.051),(.527,.053),(.548,.033),
                    (.558,.021),(.794,.016),(.839,.081),(.868,.081),(.868,0)],7,16,True)
     lathe(m,[(.501,.054),(.511,.058),(.521,.055)],11)
@@ -121,7 +122,7 @@ def runner():
     m=Mesh()
     m.box((0,.011,0),(1.72,.022,1.124),21,bevel=.006)
     for s in (-1,1):
-        for d,w,p in ((.505,.024,40),(.453,.044,8),(.397,.011,23)):
+        for d,w,p in ((.505,.024,40),(.453,.044,20),(.397,.011,26)):
             m.box((0,.023,d*s),(1.68,.003,w),p)
         for j in range(39):
             x=(j-19)*.042
@@ -129,7 +130,7 @@ def runner():
     # Alternating nested lozenges woven into the central band.
     for i in range(-3,4):
         x=i*.232
-        for r,p in ((1.,40),(.67,8),(.41,23)):
+        for r,p in ((1.,40),(.67,20),(.41,26)):
             for s in (-1,1):
                 for sign in (-1,1):
                     m.beam((x+s*.118*r,.024,0),(x,.024,sign*.334*r),.015,.006,p)
@@ -261,7 +262,7 @@ def skis():
     for i in range(4):
         x=(i-1.5)*.206
         h=1.74 if i<2 else 1.92
-        part=21 if i<2 else 20
+        part=12 if i<2 else 31
         rows=[(.025,.061,.099),(.32,.073,.088),(.813,.061,.062),
               (h-.236,.082,.028),(h-.123,.085,.046),(h-.056,.077,.086),
               (h-.014,.049,.145),(h,.021,.174)]
@@ -273,7 +274,9 @@ def skis():
             m.box((x,y,z),(w*2,.013,.023),7,bevel=.003)
         for j in range(3):
             y=h-.303-j*.054
-            m.box((x,y,.04+.0019*j),(.148,.032 if j!=1 else .011,.013),40 if j!=1 else 11)
+            m.box((x,y,.04+.0019*j),(.148,.032 if j!=1 else .011,.013),24 if j!=1 else 11)
+        # Edge rail and narrow waist stripe between the bindings.
+        m.beam((x,.651,.079),(x,.811,.073),.021,.006,24)
         for y in (.568,.895):
             z=.061-(y-.81)*.03
             m.box((x,y,z+.024),(.097,.132,.038),7,bevel=.008)
@@ -298,15 +301,25 @@ def firewood():
             y=.219+j*.151+rng.uniform(-.004,.004)
             r=rng.uniform(.078,.088)
             z=rng.uniform(.216,.265)
-            sweep(m,[(x,y,-.226),(x,y,z)],r,rng.choice([6,9,27]),9,True)
+            bark=rng.choice([6,9,27])
+            sweep(m,[(x,y,-.226),(x,y,z)],r,bark,9)
             for side,p in ((z,1),(-.226,-1)):
-                sweep(m,[(x,y,side),(x,y,side+.004*p)],r*.882,
-                      rng.choice((23,10,23)),9,True)
-            # Off-centre heartwood and a radial checking crack.
-            sweep(m,[(x-.008,y,z+.003),(x-.008,y,z+.006)],r*.268,6,7,True)
+                # A fresh sawn end is flat. The rounded normals on a second
+                # capped cylinder carried the bark shadow right over the cut.
+                cut=rng.choice((23,10,23))
+                end=side+.004*p
+                ring=[(r*cos(k*tau/9),r*sin(k*tau/9)*p) for k in range(9)]
+                outer=[(x+a,y+b,side) for a,b in ring]
+                inner=[(x+.882*a,y+.882*b,end) for a,b in ring]
+                for k in range(9):
+                    m.quad(outer[k-1],outer[k],inner[k],inner[k-1],bark)
+                    face=((x,y,end),inner[k-1],inner[k])
+                    m.tri(*face,cut,uv=[(a,b) for a,b,_ in face])
+                    m.normals[inner[k]]=(0,0,p)
+            # Off-centre radial checking crack.
             a=rng.uniform(0,tau)
             m.tri((x-.008,y,z+.007),(x+r*.82*cos(a),y+r*.82*sin(a),z+.007),
-                  (x+r*.75*cos(a+.108),y+r*.75*sin(a+.108),z+.007),9)
+                  (x+r*.75*cos(a+.063),y+r*.75*sin(a+.063),z+.007),9)
     return m
 
 
@@ -319,7 +332,7 @@ def sled():
         sweep(m,rail,.028,10,9,True)
         sweep(m,[(a,y-.021,z) for a,y,z in rail[:8]],.011,45,6,True)
         for z in (-.484,.014,.368):
-            m.beam((x,.045,z-.036),(x,.231,z),.034,.044,21,.004)
+            m.beam((x,.045,z-.036),(x,.231,z),.034,.044,12,.004)
             pin(m,(x,.209,z),(1 if x>0 else -1,0,0),.014)
         m.beam((x,.055,-.498),(x,.204,-.274),.018,.031,9,.003)
         m.beam((x,.055,.328),(x,.204,.114),.018,.031,9,.003)
@@ -328,8 +341,10 @@ def sled():
         for z in (-.47,.368):
             m.profile(i*.095,z,[(.259,.007),(.263,.007),(.265,0)],11,7)
     for z in (-.484,.014,.368):
-        m.box((0,.211,z),(.51,.041,.047),21,bevel=.005)
-    sweep(m,[(-.26,.39,.412),(.26,.39,.412)],.025,21,10,True)
+        m.box((0,.211,z),(.51,.041,.047),12,bevel=.005)
+    sweep(m,[(-.26,.39,.412),(.26,.39,.412)],.025,12,10,True)
+    for s in (-1,1):
+        sweep(m,[(s*.181,.39,.412),(s*.201,.39,.412)],.026,11,10)
     sweep(m,[(-.19*cos(i*pi/18),.391-.196*sin(i*pi/18),.414+.307*sin(i*pi/18))
              for i in range(19)],.011,40,6)
     return m
@@ -341,17 +356,19 @@ def waypost():
     for h in (.19,.82,2.37):
         m.box((0,h,0),(.195,.066,.195),7,bevel=.006)
     m.profile(0,0,[(2.419,.163),(2.464,.163),(2.553,.021),(2.561,0)],9,4)
-    for s,h,p in ((-1,2.136,8),(1,1.732,21)):
+    for s,h,p in ((-1,2.136,8),(1,1.732,12)):
         m.box((s*.295,h,.125),(1.062,.301,.084),p,bevel=.012)
         m.box((s*.819,h,.125),(.211,.211,.081),p,roll=pi/4,bevel=.005)
         for d in (-1,1):
             _stud(m,0,h+d*.083,.173,.016)
-            m.beam((s*.714,h+.089*d,.173),(s*.815,h,.173),.031,.013,40,.003)
+            m.beam((s*.714,h+.089*d,.173),(s*.815,h,.173),.031,.013,24,.003)
+            m.box((s*.326,h+d*.129,.168),(.74,.009,.006),11)
         for j in range(3):
             y=h-.081
             x=s*(.206+j*.143)
             r=.137 if j==1 else .086
-            m.tri((x-r,y,.175),(x+r,y,.175),(x,y+r*1.42,.175),40)
+            m.tri((x-r,y,.175),(x+r,y,.175),(x,y+r*1.42,.175),24)
+            m.tri((x,y+r*1.42,.176),(x+r,y,.176),(x+.14*r,y,.176),23)
     return m
 
 
@@ -367,7 +384,21 @@ def beacon():
             m.box((s*.09,.575,t*.09),(.023,.237,.023),8,bevel=.003)
             m.beam((s*.084,.465,t*.099),(-s*.084,.691,t*.099),.01,.01,7)
     m.box((0,.703,0),(.258,.048,.258),7,bevel=.008)
-    m.profile(0,0,[(.712,.197),(.73,.197),(.837,.039),(.837,0)],8,4)
+    for y in (.112,.351):
+        m.box((0,y,0),(.199,.018,.199),11,bevel=.004)
+    for s in (-1,1):
+        for t in (-1,1):
+            # Folded sheet-metal return and bright rivets on the hood.
+            m.beam((s*.136,.731,t*.136),(s*.027,.836,t*.027),.014,.014,11)
+            pin(m,(s*.078,.701,t*.127),(0,0,t),.009)
+    # Align the four roof vertices to the corners of the glazing below.
+    for s in (-1,1):
+        m.quad((-.139,.725,s*.139),(.139,.725,s*.139),(.027,.837,s*.027),(-.027,.837,s*.027),8)
+        m.quad((s*.139,.725,-.139),(s*.139,.725,.139),(s*.027,.837,.027),(s*.027,.837,-.027),8)
+    m.box((0,.726,0),(.278,.026,.278),7,bevel=.006)
+    # Broad copper drip lip preserves the original lantern clearance.
+    lathe(m,[(.702,.135),(.71,.19),(.714,.197),(.721,.197),(.733,.138)],11,24)
+    m.profile(0,0,[(.83,.041),(.841,.041),(.841,0)],11,12)
     m.profile(0,0,[(.826,.024),(.856,.035),(.88,.032),(.903,0)],11,12,True)
     return m
 
@@ -385,6 +416,11 @@ def cowl():
             m.box((0,h,.346*s),(.731,.064,.055),7,bevel=.006)
             m.box((.341*s,h,0),(.054,.064,.654),7,bevel=.006)
     m.box((0,.399,0),(1.019,.039,1.019),9,bevel=.008)
+    # Louvred spark screen returns into the upright on either side.
+    for side in (-1,1):
+        for h in (.128,.209,.29):
+            m.box((0,h,.312*side),(.58,.018,.089),7,tilt=side*.33,bevel=.003)
+            m.box((.308*side,h,0),(.58,.018,.089),7,tilt=side*.33,yaw=pi/2,bevel=.003)
     for s in (-1,1):
         for t in (-1,1):
             m.beam((s*.511,.422,t*.511),(s*.038,.679,t*.038),.046,.043,11,.004)

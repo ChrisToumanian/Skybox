@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.mackerel",
+  "name": "Atlantic Mackerel",
+  "kind": "critter",
+  "config": "critter.json"
+}

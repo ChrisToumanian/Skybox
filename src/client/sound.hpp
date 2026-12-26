@@ -2,6 +2,7 @@
 #include "world.hpp"
 #include <memory>
 namespace skybox {
+struct WildlifeView;
 class Sound {
     struct Mixer;
     std::unique_ptr<Mixer> mixer;
@@ -16,6 +17,7 @@ public:
     void ambience(double dt, bool active, bool underwater);
     void motor(double dt, bool active, const Body& driver, int throttle, bool handbrake);
     void horn(Vec point);
+    void wildlife(const WildlifeView&, double clock);
     void television(double dt, bool active, bool underwater, Vec listener, Vec right, const Blocks&);
     double receiverLevel() const { return hiss; }
     void movement(const Body& before, const Body& after, const Planet&, const Blocks&, bool sprint);

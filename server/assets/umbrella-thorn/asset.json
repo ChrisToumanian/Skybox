@@ -4,6 +4,13 @@
   "name": "Umbrella Thorn",
   "kind": "foliage",
   "species": "umbrella-thorn",
+  "spawn": {
+    "biomes": ["desert"],
+    "spawnrate": 0.35,
+    "size": 1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.2,
   "height": 3.9,
   "icon": "icon.png"

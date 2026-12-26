@@ -15,7 +15,7 @@ struct AssetHost {
     void permissions();
     std::string scanAssets();
     std::string diagnostics();
-    std::string name;
+    std::string name, critters, growth;
     bool saveSeed(uint32_t current, uint32_t next, const std::string& newName);
     double range(int material) const { return (material < tv || building(material)) ? reach : 7.; }
     double cell(int material) const { return !structural(material) && (material < tv || building(material)) ? size : 1.; }

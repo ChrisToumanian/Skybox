@@ -4,6 +4,13 @@
   "name": "Aspen",
   "kind": "foliage",
   "species": "aspen",
+  "spawn": {
+    "biomes": ["meadow", "forest", "alpine"],
+    "spawnrate": 1.2,
+    "size": 1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.18,
   "height": 6.8,
   "icon": "icon.png"

@@ -1,9 +1,8 @@
 """The sun court. Sandstone, indigo and enamel fittings for a desert observatory."""
 from math import sin, cos, pi, tau
 
-from venice_mesh import Mesh
 from venice_cafe import lathe, sweep
-from starter_villa import pad, pin
+from starter_villa import Mesh, pad, pin
 
 
 def hoop(m, p, r, gauge, part, tilt=0., yaw=0., steps=32):
@@ -40,6 +39,11 @@ def arch():
         m.box((1.351*sign,.045,0),(.335,.115,.493),2,bevel=.019)
         m.box((1.351*sign,.128,0),(.355,.058,.514),1,bevel=.011)
     star(m,0,.837,.26,.088,11)
+    # Glazed lozenges under the stone moulding. Lay them directly on
+    # the flat front of each voussoir rather than floating a separate rail.
+    for i in (2,4,6,8,10,12,14,16):
+        a=pi*(i+.5)/19
+        m.quad(p(a-.036,1.12,.218),p(a,1.064,.218),p(a+.036,1.12,.218),p(a,1.178,.218),31)
     return m
 
 
@@ -62,6 +66,9 @@ def trellis():
                   11 if i%2 else 10,roll=a+pi/4,bevel=.008)
         hoop(m,(0,y,.04),.139,.019,10,steps=16)
         star(m,0,y,.057,.151,11)
+    for x in (-.308,.308):
+        for y in (.041,.645,1.251):
+            pin(m,(x,y,.065),(0,0,1),.017)
     return m
 
 
@@ -77,10 +84,12 @@ def valance():
             for k in range(2):
                 a,b=j/5,(j+1)/5
                 u,v=k/2,(k+1)/2
-                m.quad(pt(u,a),pt(u,b),pt(v,b),pt(v,a),mat)
+                m.quad(pt(u,a),pt(u,b),pt(v,b),pt(v,a),mat,
+                       uv=[(x+.2*r,t*1.17) for r,t in ((u,a),(u,b),(v,b),(v,a))])
         trim=[(x+j*.025,.147-.088*sin(j*pi/8),1.05+.018*sin(j*pi/8)) for j in range(9)]
         for j in range(8):
-            m.quad(pt(j/8,1),trim[j],trim[j+1],pt((j+1)/8,1),mat)
+            panel=(pt(j/8,1),trim[j],trim[j+1],pt((j+1)/8,1))
+            m.quad(*panel,mat,uv=[(px,.32-py) for px,py,_ in panel])
         sweep(m,trim,.011,11)
     for s in (-1,1):
         m.beam((s*1.15,0,.01),(s*1.15,.31,1.05),.033,.031,7,.005)
@@ -105,7 +114,9 @@ def flag():
         for k,(u,v) in enumerate(zip(rows,rows[1:])):
             a,b=j/20,(j+1)/20
             m.quad(cloth(a,u),cloth(a,v),cloth(b,v),cloth(b,u),
-                   (11,21,40,40,21,11)[k] if j!=2 else 22)
+                   (40,21,40,40,21,40)[k] if j!=2 else 22,
+                   uv=[(r*1.88,s*.748) for r,s in ((a,u),(a,v),(b,v),(b,u))])
+    lathe(m,[(.072,.16),(.081,.164),(.099,.144),(.102,.142)],11,20)
     return m
 
 
@@ -122,7 +133,7 @@ def telescope():
     def p(t):
         return 0,1.468+.24*t,t
     for a,b,r,part in ((-.61,-.39,.045,7),(-.479,-.25,.062,11),(-.27,.542,.094,10),
-                      (.49,.685,.119,11),(.685,.694,.098,34),(-.625,-.58,.053,11),
+                      (.49,.685,.119,11),(.685,.694,.098,31),(-.625,-.58,.053,11),
                       (-.258,-.223,.106,11),(.238,.27,.111,11),(-.063,.063,.12,7)):
         sweep(m,[p(a),p(b)],r,part,24,True)
     # Stepped lens ferrules and a knurled focus wheel on the side of
@@ -133,6 +144,9 @@ def telescope():
         sweep(m,[(x*side,1.468,0) for x in (.084,.131,.135,.147)],
               [.047,.047,.061,.059],11,16,True)
         pin(m,(.149*side,1.468,0),(side,0,0),.025)
+    for z in (-.19,-.129,.145,.205):
+        sweep(m,[p(z-.004),p(z+.004)],.096,11,20)
+    sweep(m,[p(.685),p(.692)],[.108,.104],7,24)
     return m
 
 
@@ -144,7 +158,7 @@ def sphere():
     hoop(m,center,.453,.03,11)
     hoop(m,center,.42,.018,11,0,pi/2)
     hoop(m,center,.493,.023,11,pi/2)
-    hoop(m,center,.39,.025,20,1.17,.6)
+    hoop(m,center,.39,.025,31,1.17,.6)
     for s in (-1,1):
         hoop(m,(0,1.085+s*.209,0),.316,.011,11,pi/2)
     m.profile(0,0,[(.966,0),(1,.087),(1.085,.121),(1.17,.087),(1.204,0)],22,20,True)
@@ -158,7 +172,7 @@ def sphere():
 def agave():
     m=Mesh()
     m.profile(0,0,[(0,0),(0,.2),(.065,.22),(.13,.347),(.25,.393),(.328,.404),
-                   (.359,.393),(.36,.361),(.247,.355),(.229,0)],20,24,True)
+                   (.359,.393),(.36,.361),(.247,.355),(.229,0)],31,24,True)
     for y,r in ((.245,.394),(.307,.406),(.376,.403)):
         m.profile(0,0,[(y-.012,r-.012),(y-.008,r+.01),(y+.008,r+.01),(y+.012,r-.012)],11,24)
     m.profile(0,0,[(.314,.362),(.32,0)],15,24)
@@ -179,7 +193,7 @@ def agave():
             a0,a1=j/6,(j+1)/6
             for u,v in ((-1,0),(0,1)):
                 m.quad(point(a0,u),point(a0,v),point(a1,v),point(a1,u),
-                       (5,31,13,20,31,5)[i%6])
+                       (13,31,13,30,31,13)[i%6])
     return m
 
 
@@ -189,13 +203,13 @@ def urn():
                    (.518,.337),(.67,.348),(.816,.311),(.944,.182),(.993,.145),
                    (1.099,.154),(1.124,.188),(1.178,.184),(1.19,.14),
                    (1.077,.121),(.939,.127),(.88,.229),(.86,0)],32,28,True)
-    for y,r,d,mat in ((.581,.35,.017,40),(.655,.355,.045,20),(.735,.344,.014,40),
-                      (1.148,.188,.024,20)):
+    for y,r,d,mat in ((.581,.35,.017,24),(.655,.355,.045,31),(.735,.344,.014,24),
+                      (1.148,.188,.024,31)):
         m.profile(0,0,[(y-d,r-.009),(y-d,r),(y+d,r),(y+d,r-.009)],mat,28)
     for s in (-1,1):
         sweep(m,[(s*x,y,0) for x,y in ((.135,1.064),(.235,1.066),(.303,1.039),
               (.338,.992),(.339,.928),(.292,.854))],.029,32,10)
-    lathe(m,[(.061,.19),(.071,.19),(.078,.159)],20,28)
+    lathe(m,[(.061,.19),(.071,.19),(.078,.159)],31,28)
     lathe(m,[(.977,.165),(.983,.166),(.991,.151)],11,28)
     # Brush diamonds on the central band, inset from the handles.
     for i in range(28):
@@ -204,7 +218,7 @@ def urn():
             t=a+j*tau/28
             r=.355*cos(pi/28)/cos(j*tau/28)+.0009
             return r*cos(t),.655+y,r*sin(t)
-        m.quad(at(-.36,0),at(0,.034),at(.36,0),at(0,-.034),40 if i%2 else 11)
+        m.quad(at(-.36,0),at(0,.034),at(.36,0),at(0,-.034),24 if i%2 else 11)
     return m
 
 
@@ -224,14 +238,14 @@ def divan():
     for j in range(-7,8):
         x=j*.13
         m.quad((x-.044,.17,.469),(x,.153,.469),(x+.044,.17,.469),
-               (x,.187,.469),11 if j%2 else 20)
+               (x,.187,.469),11 if j%2 else 31)
     for s in (-1,1):
         m.box((s*1.028,.382,.03),(.125,.341,.828),9,bevel=.024)
         m.box((s*1.028,.544,.025),(.139,.037,.859),10,bevel=.012)
         m.box((s*1.028,.394,.44),(.076,.207,.021),10,bevel=.009)
         for height in (.319,.469):
             pin(m,(s*1.028,height,.447),(0,0,1),.014)
-        pad(m,(s*.48,.389,.038),(.956,.221,.814),40,welt=10)
+        pad(m,(s*.48,.389,.038),(.956,.221,.814),40,welt=21)
         # Keep the piping level with the original 941.53 mm back.
         pad(m,(s*.48,.679709,-.218),(.953,.246,.51),21,tilt=pi/2-.23,welt=40)
         pad(m,(s*.708,.675,.038),(.423,.229,.423),20,
@@ -321,17 +335,20 @@ def fountain():
     m.profile(0,0,[(0,0),(0,.682),(.082,.682),(.108,.602),(.198,.589),
                    (.242,.644),(.302,.637),(.327,.591),(.327,.522),(.147,.452),
                    (.146,0)],2,12)
-    m.profile(0,0,[(.121,.618),(.197,.611)],20,12)
-    m.profile(0,0,[(.284,.514),(.284,0)],26,36)
+    m.profile(0,0,[(.121,.618),(.197,.611)],31,12)
+    m.profile(0,0,[(.284,.514),(.284,0)],36,36)
     m.profile(0,0,[(.251,.143),(.342,.155),(.41,.078),(.618,.077),
                    (.677,.162),(.741,.309),(.806,.336),(.835,.313),
-                   (.836,.273),(.781,.243),(.78,0)],20,24,True)
-    m.profile(0,0,[(.812,.277),(.812,0)],26,24)
+                   (.836,.273),(.781,.243),(.78,0)],31,24,True)
+    m.profile(0,0,[(.812,.277),(.812,0)],36,24)
     m.profile(0,0,[(.792,.11),(.886,.047),(.916,.069),(.991,0)],11,18,True)
     for i in range(6):
         a=i*tau/6
         sweep(m,[((.255+.218*t)*cos(a),.821+.116*t-.665*t*t,(.255+.218*t)*sin(a))
-                 for j in range(10) for t in [j/9]],.009,26)
+                 for j in range(10) for t in [j/9]],.009,36)
+        # Small rings of disturbed water receive the six arcs.
+        for r,y in ((.03,.288),(.058,.286)):
+            lathe(m,[(y,r-.004),(y+.002,r),(y,r+.004)],36,12,.441*cos(a),.441*sin(a))
     return m
 
 

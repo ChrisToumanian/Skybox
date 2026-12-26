@@ -4,10 +4,12 @@
 #include "console.hpp"
 #include "journal.hpp"
 #include "stream.hpp"
+#include "wildlife.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
 #include "inset.hpp"
 #include <chrono>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <list>
@@ -102,8 +104,24 @@ public:
                                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     }
 };
+struct BuildUndo {
+    Block piece{};
+    uint64_t plant = 0;
+    Vec point{};
+    std::vector<uint32_t> contacts;
+    Block edited{};
+};
 struct Peer {
     Channel net;
+    bool watchesPlants = false, watchesWild = false, watchesFish = false;
+    Vec wildCenter{};
+    double wildNext=0.;
+    std::unordered_map<unsigned,unsigned> seenWild;
+    std::deque<BuildUndo> history;
+    void remember(BuildUndo item) {
+        if (history.size() == 32) history.pop_front();
+        history.push_back(std::move(item));
+    }
     // A client requests only the visuals missing from its content cache.
     std::array<size_t, materialCount> offsets{};
     std::array<bool, materialCount> requested{};
@@ -615,13 +633,40 @@ class Server {
         while (std::getline(triangles, tri))
             p.net.sendLine("TRI", tri);
     }
+    Wildlife wildlife;
+    void sendGrowth(Peer& p) {
+        p.net.sendLine("GROWTH_RESET");
+        for (auto& r:world.planet.foliageRules)
+            p.net.sendLine("GROWTH",r.species,r.biomes,r.spawnrate,r.size,r.color,r.card,
+                           r.silhouette.empty() ? "-" : r.silhouette.c_str());
+        p.net.sendLine("GROWTH_END");
+    }
     void refreshAssets() {
+        const auto oldWild=cfg.critters, oldGrowth=cfg.growth;
         const auto oldTool = cfg.tool, oldPalette = cfg.palette;
         auto update = cfg.scanAssets();
         std::istringstream diagnostics(cfg.diagnostics());
         std::string text;
         while (std::getline(diagnostics,text)) console.log(text);
         if (update.empty()) return;
+        if (cfg.critters!=oldWild || cfg.growth!=oldGrowth) {
+            wildlife.reset(cfg.critters);
+            for (auto& p:players) if (p.ready && p.watchesWild) wildlife.subscribe(p);
+        }
+        if (cfg.growth!=oldGrowth) {
+            auto& rules=world.planet.foliageRules;
+            rules.clear();
+            std::istringstream data(cfg.growth);
+            for (std::string line; std::getline(data,line) && rules.size()<materialCount;) {
+                FoliageRule r;
+                std::istringstream row(line);
+                if (!(row>>r.species>>r.biomes>>r.spawnrate>>r.size>>r.color>>r.card)) continue;
+                row>>r.silhouette;
+                if (r.assignLayer(rules.size())) rules.push_back(std::move(r));
+            }
+            cfg.planet.foliageRules=rules;
+            for (auto& p:players) if (p.ready && p.watchesWild) sendGrowth(p);
+        }
         for (int slot=0; slot<materialCount; ++slot) {
             auto icon=cfg.payload(slot,true);
             if (icon==thumbnails[slot]) continue;
@@ -762,7 +807,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -798,8 +843,102 @@ class Server {
             p.net.sendLine("ERROR","World save failed");
             return;
         }
+        p.remember({{},id,point});
         for (auto& other : players)
             if (other.ready) other.net.sendLine("UPROOT",id,point);
+    }
+    // Undo only the submitting player's accepted edit. A later edit by
+    // somebody else, an occupied car or a new obstruction takes priority.
+    bool restoreEdit(Peer& p, const BuildUndo& entry) {
+        const auto& before=entry.piece;
+        const auto& after=entry.edited;
+        auto it=std::find_if(world.blocks.begin(),world.blocks.end(),[&](const auto& b){return b.id==before.id;});
+        if (it==world.blocks.end() || it->finish!=after.finish || it->paint!=after.paint ||
+            it->size!=after.size || (it->stretch-after.stretch).length2()>1.e-14 ||
+            (it->center-after.center).length2()>1.e-14 || (it->axes.x-after.axes.x).length2()>1.e-14 ||
+            (it->axes.y-after.axes.y).length2()>1.e-14) {
+            p.net.sendLine("NOTE","Object changed since your edit.");
+            return true; // Stale history must not block older, independent edits.
+        }
+        if (occupiedVehicle(before.id) || !canBuildAt(before,world.blocks,world.planet) ||
+            std::any_of(players.begin(),players.end(),[&](auto& q){return q.ready && before.overlaps(q.body.foot);})) {
+            p.net.sendLine("NOTE","Clear the object and try undo again.");
+            return false;
+        }
+        Blocks updated=world.blocks;
+        updated[it-world.blocks.begin()]=before;
+        if (building(before.finish/2) && !supportsDrivers(updated)) return false;
+        if (!writePlacements(updated,world.nextObject)) {
+            p.net.sendLine("ERROR","World save failed");
+            return false;
+        }
+        world.blocks.swap(updated);
+        ++world.revision;
+        world.regions.update(before);
+        for (auto& other:players) if (other.ready) {
+            other.checkFloor=true;
+            other.stream.change(other.net,other.body.foot,before);
+        }
+        return true;
+    }
+    void undoBuild(Peer& p) {
+        if (p.history.empty()) return;
+        auto& last=p.history.back();
+        if (last.edited.id) {
+            if (!restoreEdit(p,last)) return;
+        } else if (last.plant) {
+            if (!cfg.allowClear || !world.save.cleared.erase(last.plant)) return;
+            if (!writePlacements(world.blocks,world.nextObject)) {
+                world.save.cleared.insert(last.plant);
+                p.net.sendLine("ERROR","World save failed");
+                return;
+            }
+            for (auto& other : players)
+                if (other.ready && other.watchesPlants)
+                    other.net.sendLine("RESTORE_PLANT",last.plant,last.point);
+        } else {
+            auto& b=last.piece;
+            int material=b.finish/2;
+            // An intentional overlap is part of the original build. Do not
+            // restore into a new obstruction, occupied space or a recycled ID.
+            bool blocked=!canBuildAt(b,world.blocks,world.planet);
+            for (auto& o : world.blocks)
+                if (o.id==b.id || (solidsIntersect(b,o) &&
+                    std::find(last.contacts.begin(),last.contacts.end(),o.id)==last.contacts.end())) {
+                    blocked=true;
+                    break;
+                }
+            for (auto& other : players)
+                if (other.ready && b.overlaps(other.body.foot)) blocked=true;
+            if (blocked) {
+                p.net.sendLine("NOTE","That spot is occupied. Clear it and try undo again.");
+                return;
+            }
+            Hit h;
+            h.preview=b;
+            h.valid=h.canPlace=true;
+            size_t count=material<tv || building(material) ? blockCount() : world.blocks.size();
+            if (world.blocks.size()>=16384 || (material>=tv && !assets[material].ready) ||
+                (material==4 && cfg.triangles.empty()) || cfg.action(p.id,0,count,h,material)!="place") {
+                p.net.sendLine("NOTE","Can't restore that object right now.");
+                return;
+            }
+            Blocks updated=world.blocks;
+            updated.push_back(b);
+            if (!writePlacements(updated,world.nextObject)) {
+                p.net.sendLine("ERROR","World save failed");
+                return;
+            }
+            world.blocks.swap(updated);
+            ++world.revision;
+            world.regions.update(b);
+            for (auto& other : players)
+                if (other.ready) {
+                    other.checkFloor=true;
+                    other.stream.change(other.net,other.body.foot,b);
+                }
+        }
+        p.history.pop_back();
     }
     // Only the struck panel or its frame can toggle. Recast the same ray
     // the client used, so a request through a wall or on a distant floor
@@ -826,12 +965,12 @@ class Server {
             if (peer.ready) peer.stream.change(peer.net,peer.body.foot,*it);
     }
     void act(Peer& p, int key, double yaw, double pitch, int material, unsigned paint, bool join,
-             uint32_t expectedTarget = 0) {
+             uint32_t expectedTarget = 0, std::optional<int> bearing = {}) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return;
         p.action = Clock::now();
         Hit h = aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
-                    key == 0 ? cfg.range(material) : std::max(7., cfg.reach), key==0 ? material : 0, join);
+                    key == 0 ? cfg.range(material) : std::max(7., cfg.reach), key==0 ? material : 0, join, bearing);
         // An edit in flight may expose another object along the same ray.
         if (!h.valid || (expectedTarget && h.target != expectedTarget) || occupiedVehicle(h.target))
             return;
@@ -879,6 +1018,7 @@ class Server {
             if (it == updated.end())
                 return;
             if (cmd == "remove") {
+                change = *it;
                 updated.erase(it);
                 if (building(material) && !supportsDrivers(updated)) return;
             } else {
@@ -905,8 +1045,13 @@ class Server {
             if (surround.empty()) world.regions.erase(h.target);
             for (const auto& part:surround) world.regions.update(part);
         }
-        if (cmd=="remove") world.regions.erase(h.target);
-        else world.regions.update(change);
+        if (cmd=="remove") {
+            world.regions.erase(h.target);
+            BuildUndo removed{change};
+            for (const auto& o : world.blocks)
+                if (solidsIntersect(change,o)) removed.contacts.push_back(o.id);
+            p.remember(std::move(removed));
+        } else world.regions.update(change);
         for (auto& other : players)
             if (other.ready) {
                 if (cmd == "remove") {
@@ -955,7 +1100,7 @@ class Server {
         if (paint >= basicPaints && change.finish == 5)
             change.finish = 4;
         if (!change.withinReach(p.body.eye(), cfg.range(change.finish / 2)) ||
-            !canFit(change, world.blocks, world.planet))
+            !canBuildAt(change, world.blocks, world.planet))
             return false;
         for (auto& other : players)
             if (other.ready && change.overlaps(other.body.foot))
@@ -969,6 +1114,7 @@ class Server {
         if (building(change.finish/2) && !supportsDrivers(updated)) return false;
         if (!writePlacements(updated, world.nextObject))
             return false;
+        p.remember({*it,0,{},{},change});
         world.blocks.swap(updated);
         ++world.revision;
         world.regions.update(change);
@@ -1052,6 +1198,7 @@ class Server {
             if (!saved)
                 return fail("Check world.yaml for changes or write errors.");
             world = std::move(candidate);
+            wildlife.reset(cfg.critters);
             pendingParking.clear();
             coasting.clear();
             coastSteps=0;
@@ -1069,6 +1216,9 @@ class Server {
                 peer.seenLights.clear();
                 peer.body = arrivals.at(peer.id);
                 peer.stand();
+                peer.history.clear();
+                peer.watchesWild=false;
+                peer.seenWild.clear();
                 peer.vehicleMoved=false;
                 peer.checkFloor = true;
                 peer.flying = false;
@@ -1185,7 +1335,10 @@ class Server {
                 rider.groundedCar=p.groundedCar;
                 rider.pushed=true;
             }
-        p.yaw=p.pitch=0.;
+        // The VISITOR look vector is independent of the replicated car hull.
+        // Canoes still use the bow direction to orient their passengers.
+        if (p.inCar && m.seq) { p.yaw=m.yaw; p.pitch=m.pitch; }
+        else if (!p.inCar) p.yaw=p.pitch=0.;
     }
     bool message(Peer& p, const std::string& line, bool& moved) {
         std::istringstream s(line);
@@ -1304,6 +1457,19 @@ class Server {
             if (!(s >> p.yaw) || !(fabs(p.yaw) < 1000)) return false;
             s >> std::ws;
             return s.eof() || ((s >> p.pitch) && fabs(p.pitch) <= 1.571);
+        }
+        if (kind=="WATCHWILD") {
+            if (!p.watchesWild) {
+                std::string capability;
+                p.watchesFish=bool(s>>capability) && capability=="FISH";
+                wildlife.subscribe(p);
+                sendGrowth(p);
+            }
+            return true;
+        }
+        if (kind == "WATCHPLANTS") {
+            p.watchesPlants=true;
+            return true;
         }
         if (kind == "WATCHSPAWN") {
             if (!p.watchesSpawn && world.journal.spawnPoint)
@@ -1481,8 +1647,8 @@ class Server {
         if (kind == "MOVE") {
             Motion m;
             if (!(s >> m.seq >> m.yaw >> m.forward >> m.strafe >> m.sprint) || m.seq != p.seq + 1 ||
-                !(fabs(m.yaw) < 1000) || m.forward < -1 || m.forward > 1 || m.strafe < -1 ||
-                m.strafe > 1 || m.sprint < 0 || m.sprint > 1)
+                !(fabs(m.yaw)<1000 && fabs(m.forward)<=1 && fabs(m.strafe)<=1) ||
+                m.sprint < 0 || m.sprint > 1)
                 return false;
             if (!(s >> m.vertical >> m.pitch) || m.vertical < -1 || m.vertical > 1 ||
                 !(fabs(m.pitch) <= 1.571))
@@ -1495,6 +1661,12 @@ class Server {
                 p.swimCapable = true;
             }
             m.flying = p.flying;
+            // Last analog input may still be in flight when the vehicle
+            // disappears. Consume its sequence without walking on foot.
+            if (!p.vehicleId && (m.forward!=std::round(m.forward) || m.strafe!=std::round(m.strafe))) {
+                m.forward=m.strafe=0.;
+                m.vertical=0;
+            }
             if (!p.vehicleId && (m.forward || m.strafe || m.vertical)) p.stand();
             p.seq = m.seq;
             moved = true;
@@ -1570,6 +1742,11 @@ class Server {
                 p.net.sendLine("NOTE", "Could not update that object.");
             return true;
         }
+        if (kind == "UNDO_DELETE") {
+            if (!(s>>std::ws).eof()) return false;
+            undoBuild(p);
+            return true;
+        }
         if (kind == "UPROOT") {
             uint64_t id;
             Vec point;
@@ -1605,6 +1782,7 @@ class Server {
                 return false;
             unsigned paint = 0;
             bool join = false;
+            std::optional<int> bearing;
             uint32_t expectedTarget = 0;
             s >> std::ws;
             if (!s.eof()) {
@@ -1615,27 +1793,42 @@ class Server {
                         return false;
                     expectedTarget = uint32_t(id);
                 } else if (key != 0) return false;
-                else if (material == 2) {
-                    unsigned wood;
-                    if (!(s >> wood) || wood >= woodCount) return false;
-                    paint = woodPaint(wood);
-                } else {
+                else {
                     std::string option;
-                    if (!(s >> option)) return false;
-                    if (option == "JOIN") {
-                        if (!structural(material)) return false;
-                        join = true;
+                    auto nextOption = [&] {
                         s >> std::ws;
                         option.clear();
-                        if (!s.eof() && !(s >> option)) return false;
+                        if (!s.eof()) s >> option;
+                    };
+                    nextOption();
+                    if (material == 2 && option != "TURN") {
+                        // Wood uses a numeric finish in place of JOIN / PAINT.
+                        unsigned wood;
+                        std::istringstream finish(option);
+                        if (!(finish >> wood) || !finish.eof() || wood >= woodCount) return false;
+                        paint = woodPaint(wood);
+                        nextOption();
+                    } else {
+                        if (option == "JOIN") {
+                            if (!structural(material)) return false;
+                            join = true;
+                            nextOption();
+                        }
+                        if (option == "PAINT") {
+                            if (!(s >> paint) || paint >= basicPaints) return false;
+                            nextOption();
+                        }
                     }
-                    if (!option.empty() && (option != "PAINT" || !(s >> paint) || paint >= basicPaints))
-                        return false;
+                    if (!option.empty()) {
+                        int steps;
+                        if (option != "TURN" || join || !(s >> steps) || steps < -12 || steps > 12) return false;
+                        bearing = steps;
+                    }
                 }
                 s >> std::ws;
                 if (!s.eof()) return false;
             }
-            act(p, key, yaw, pitch, material, paint, join, expectedTarget);
+            act(p, key, yaw, pitch, material, paint, join, expectedTarget, bearing);
             return true;
         }
         return false;
@@ -1656,7 +1849,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.10.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.11.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -1689,6 +1882,7 @@ public:
             double steps = std::chrono::duration<double>(now - previous).count() / tick;
             previous = now;
             advanceCoasting(steps);
+            wildlife.tickNear(seconds(),world.planet,world.blocks,players,world.save.cleared);
             sockaddr_in address{};
             int size = sizeof address;
             SOCKET s = accept(listener.sock, (sockaddr*)&address, &size);
@@ -1748,7 +1942,7 @@ public:
                                             ? " 1" : " 0";
                                 }
                                 player.net.sendLine("VISITOR", other.id, other.body.foot,
-                                                    other.vehicleId ? other.body.axes.forward(0.) :
+                                                    other.vehicleId && (!other.inCar || other.vehicleSeat) ? other.body.axes.forward(0.) :
                                                         other.body.axes.forward(other.yaw, other.pitch), other.stride,
                                                     other.label, gear);
                             }

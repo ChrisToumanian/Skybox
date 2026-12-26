@@ -97,6 +97,10 @@ class Mesh:
 
     def profile(self,x,z,rings,part,steps=16,turned=False):
         prev=None
+        # Parameterize turned surfaces in metres, including the rolled lip.
+        # Restarting the grain on every facet made the rim look fluted.
+        girth=tau*max(r for _,r in rings)
+        travel=0.
         if turned:
             # Revolve the meridian normal too. Narrow spindles keep a
             # continuous highlight without needing a dense angular mesh.
@@ -108,8 +112,12 @@ class Mesh:
                 for t,pt in enumerate(layer):
                     self.normals[pt]=(cos(t*tau/steps)*radial,up,sin(t*tau/steps)*radial)
             if prev:
+                height=hypot(y-rings[j-1][0],r-rings[j-1][1])
                 for i in range(steps):
-                    self.quad(prev[i-1],layer[i-1],layer[i],prev[i],part)
+                    lo,hi=i*girth/steps,(i+1)*girth/steps
+                    self.quad(prev[i-1],layer[i-1],layer[i],prev[i],part,
+                              uv=((travel,lo),(travel+height,lo),(travel+height,hi),(travel,hi)))
+                travel+=height
             prev=layer
 
     def bake(self, weld=False):
@@ -139,8 +147,13 @@ class Mesh:
                 mean=unit(cross(sub(face[2],face[0]),sub(face[3],face[1])))
                 if dot(n,mean)>.5: n=mean
             faces.append((face,part,a,u,v,n))
-            for pt in face:
-                adjacent.setdefault(key(pt),[]).append(n)
+            for j,pt in enumerate(face):
+                # Weight smooth normals by corner angle so subdividing one
+                # side of a surface doesn't change its highlights.
+                l=unit(sub(face[j-1],pt))
+                r=unit(sub(face[(j+1)%len(face)],pt))
+                angle=acos(max(-1.,min(1.,dot(l,r))))
+                adjacent.setdefault(key(pt),[]).append((n,max(.001,angle)))
         for face,part,a,u,v,n in faces:
             coords=self.uvs.get(face)
             # Carry the grain along the long edge of a rail, stile or plank.
@@ -157,7 +170,7 @@ class Mesh:
                 rel=sub(pt,a)
                 neighbors=adjacent[key(pt)]
                 smooth=n if len(neighbors)==1 else unit(tuple(map(sum,zip(
-                        *(d for d in neighbors if dot(d,n)>.735)))))
+                        *(tuple(c*w for c in d) for d,w in neighbors if dot(d,n)>.735)))))
                 smooth=self.normals.get(pt,smooth)
                 st=coords[j] if coords else (dot(rel,u),dot(rel,v))
                 if projected: st=(0.,0.)

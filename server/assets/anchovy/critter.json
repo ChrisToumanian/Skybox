@@ -1,0 +1,29 @@
+{
+  "model": "anchovy",
+  "biomes": [
+    "coast",
+    "alpine",
+    "island"
+  ],
+  "spawnrate": 0.19,
+  "schoolSize": [
+    6,
+    8
+  ],
+  "depth": [
+    0.6,
+    4.0
+  ],
+  "temperament": "shy",
+  "hopSpeed": 0.45,
+  "runSpeed": 1.65,
+  "fleeDistance": 3,
+  "roamRadius": 10,
+  "runChance": 0.04,
+  "size": 1,
+  "coats": {
+    "coast": "FFFFFF",
+    "alpine": "FFFFFF",
+    "island": "FFFFFF"
+  }
+}

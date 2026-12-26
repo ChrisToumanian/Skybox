@@ -2,11 +2,13 @@
 #include "gl.hpp"
 
 namespace skybox {
+GLuint loadCoatMaps(bool aquatic=false);
 // One GPU copy of each model, texture and animation per session, independent
 // of how many instances of the object have been placed in the world.
 class Furniture {
     struct Model {
         Mesh mesh, distant;
+        size_t steeringIndices=0;
         GLuint maps[2]{};
         std::vector<Vec> light;
         std::vector<double> ends;
@@ -26,7 +28,9 @@ public:
         return assets[slot].kind == 22 && metres > 160.;
     }
     void add(Mesh&, const Chart&, const Block&, bool distantPlant = false,
-             double rollDistance = 0., double steering = 0., const std::array<double,4>* doors = nullptr, double opening = -1.) const;
+             double rollDistance = 0., double steering = 0., const std::array<double,4>* doors = nullptr,
+             double opening = -1., double cockpitSpeed = -1.,
+             const std::array<double,4>* travel = nullptr) const;
     Vec lightAt(int slot, double seconds) const;
     void bind(const gl::Program&, double seconds, int slot = -1) const;
 };

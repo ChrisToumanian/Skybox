@@ -684,10 +684,10 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         Vec d = displacement ? *displacement :
             unit(f * m.forward + cross(f, up) * m.strafe) * ((m.sprint ? p.sprint : p.walk) * tick);
         // Measure the local grade across the direction of travel as well as
-        // along it. Traversing diagonally must not bypass the 45 degree limit.
+        // along it. Traversing diagonally must not bypass the scramble limit.
         double land = p.radius + sample(p, unit(b.foot + d)).height;
         const double run = d.length();
-        constexpr double maxGrade = 1.; // tan(45 degrees)
+        constexpr double maxGrade = 1.45; // about 55 degrees
         if (run > 1.e-8 && land > bare + .000001 && (land > start - .045 || !walking)) {
             Vec across = unit(cross(up, d));
             Vec mid = b.foot + d * .5;
@@ -705,8 +705,13 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         }
         if (walking && fabs(start - here.terrain) < .04 && d.length2() > 1.e-12) {
             double rise = walkRadius(p, unit(b.foot + d), land) - start;
-            if (rise > -1.5 * d.length() && fabs(rise) > .24 * d.length())
-                d = d * (d.length() / sqrt(d.length2() + rise * rise));
+            double grade = rise / d.length();
+            if (grade > -1.5 && fabs(grade) > .24) {
+                // Trade speed for short, hand-assisted steps up steep banks.
+                // Leave descents and ordinary walks at their surface speed.
+                double pace = 1.-.49*smooth(.68,1.36,(land-bare)/d.length());
+                d = d * (pace / sqrt(1.+grade*grade));
+            }
         }
         const double step = walking ? stepHeight : 0.;
         Vec target = up * height + d;
@@ -1002,7 +1007,7 @@ void paddle(Body& rider, Block& boat, const Motion& m, const Planet& p, const Bl
     const Frame axes=rider.axes;
     Vec forward=axes.forward(m.strafe*1.68*tick);
     double speed=dot(rider.velocity,forward);
-    double target=m.forward>0 ? 10.8 : m.forward<0 ? -4.5 : 0.;
+    double target=m.forward*(m.forward>0 ? 10.8 : 4.5);
     double response=m.forward ? (speed*target<0 ? 4.2 : 1.58) : 1.12;
     Vec side=rider.velocity-forward*speed;
     Vec velocity=forward*mix(speed,target,1.-exp(-response*tick))+side*exp(-7.*tick);
@@ -1239,6 +1244,20 @@ void leaveCar(Body& driver, const Block& car, const Planet& p, const Blocks& blo
     place(roof+up*.018);
 }
 } // namespace
+
+std::array<double,4> tyreSupport(const Planet& p,const Block& car,const Blocks& blocks,
+                                 double track,double rearZ,double frontZ) {
+    Road road(p,car,blocks);
+    const auto up=unit(car.center);
+    const double normal=std::max(.0,dot(up,car.axes.y));
+    const Vec origin=car.center-car.axes.y*car.halfExtents().y;
+    std::array<double,4> offsets{};
+    for (int i=0;i<4;++i) {
+        const Vec point=origin+car.axes.world({i%2?track:-track,0.,i<2?rearZ:frontZ})*car.size;
+        offsets[i]=road.support(point,up,.29*car.size)*normal/car.size;
+    }
+    return offsets;
+}
 
 bool boardable(const Planet& p, const Block& object, const Blocks& blocks) {
     if (canoe(object.finish/2)) return afloat(p,object,blocks);
@@ -1511,7 +1530,10 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     double v=dot(horizontal,forward);
     bool braking=m.forward*v<0;
     if (!m.forward || braking || m.sprint) {
-        double drag=m.sprint ? 12.3 : braking ? 15. : .94+.0038*v*v;
+        // The original keyboard brake sends zero drive with the brake bit.
+        // Analog drivers also send the negative trigger depth.
+        double pressure=m.sprint && m.forward<0. ? -m.forward : 1.;
+        double drag=m.sprint ? mix(.94,12.3,pressure) : braking ? 15. : .94+.0038*v*v;
         v=std::copysign(std::max(0.,fabs(v)-drag*traction*tick),v);
     } else {
         double top=m.forward>0 ? 24. : 7.4;
@@ -1835,31 +1857,43 @@ static bool partsIntersect(const Block& a, const Block& b, bool trim) {
         }
     return true;
 }
-bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
+static bool solidContact(const Block& a, const Block& b, double radiusSquaredA, bool trim) {
+    if ((a.center - b.center).length2() > 2.*(radiusSquaredA + solidRadius2(b))) return false;
+    return eachSolid(a, [&](const Block& first) {
+        return eachSolid(b, [&](const Block& second) { return partsIntersect(first, second, trim); });
+    });
+}
+bool solidsIntersect(const Block& a, const Block& b) {
+    return solidContact(a, b, solidRadius2(a), false);
+}
+static bool placementFits(const Block& next, const Blocks& blocks, const Planet& p, bool allowOverlap) {
     int slot = next.finish / 2;
     Vec up = unit(next.center);
     double burial = .44 * next.size;
-    if (structural(slot)) {
-        // Let a piling reach into the bed without allowing a completely
-        // buried post, thin deck or timber that could never be selected.
+    if (allowOverlap || structural(slot)) {
+        // Builds and pilings may sink into the ground. Keep a sliver
+        // selectable even on thin or tilted pieces.
         double visible = next.support(up);
         double limit = visible - std::min(.02 * next.size, .2 * visible);
-        burial = assets[slot].kind == pileKind ? limit : std::min(burial, limit);
+        burial = (allowOverlap || assets[slot].kind == pileKind) ? limit : std::min(burial, limit);
     }
     if (next.center.length() < walkRadius(p, up) - burial)
         return false;
     const double bound=solidRadius2(next);
     for (const auto& o : blocks) {
-        if (foliage(o.finish/2)) continue;
-        Vec d = next.center - o.center;
-        if (o.id == next.id || d.length2() > 2.*(solidRadius2(o)+bound))
-            continue;
-        const bool trim=architecture(slot) || architecture(o.finish/2) || door(slot) || door(o.finish/2);
-        if (eachSolid(next,[&](const Block& a) {
-            return eachSolid(o,[&](const Block& b){return partsIntersect(a,b,trim);});
-        })) return false;
+        if (allowOverlap ? !vehicle(o.finish/2) : foliage(o.finish/2)) continue;
+        if (next.id && o.id == next.id) continue;
+        const bool trim=!allowOverlap &&
+            (architecture(slot) || architecture(o.finish/2) || door(slot) || door(o.finish/2));
+        if (solidContact(next,o,bound,trim)) return false;
     }
     return true;
+}
+bool canFit(const Block& next, const Blocks& blocks, const Planet& p) {
+    return placementFits(next, blocks, p, false);
+}
+bool canBuildAt(const Block& next, const Blocks& blocks, const Planet& p) {
+    return placementFits(next, blocks, p, !vehicle(next.finish/2));
 }
 // Intersect in the block's own tangent frame, retaining the actual hit face.
 static double raySolid(const Block& block, Vec origin, Vec dir, Vec& normal, double margin, bool collision) {
@@ -1973,8 +2007,15 @@ Hit pickSurface(const Planet& p, const Blocks& blocks, Vec o, Vec dir, double re
     return hit;
 }
 Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
-        double reach, int material, bool join) {
+        double reach, int material, bool join, std::optional<int> bearing) {
     Hit h;
+    // Turn in the placement plane before computing contact, clearance or flotation.
+    auto turned = [&](Frame axes) {
+        if (!bearing) return axes;
+        auto compass = northFrame(axes.y);
+        double c = cos(*bearing*turnStep), s = sin(*bearing*turnStep);
+        return Frame{compass.x*c + compass.z*s, axes.y, compass.z*c - compass.x*s};
+    };
     Vec o = b.eye(), dir = b.axes.forward(yaw, pitch);
     double end = reach;
     auto found=traceSurface(p,blocks,o,dir,end,h.normal,nullptr,false);
@@ -1992,7 +2033,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
                 boat.finish=material*2;
                 boat.size=size;
                 boat.center=h.normal*(p.radius+canoeFreeboard*boat.size);
-                boat.axes=orient(h.normal,cross(h.normal,b.axes.forward(yaw)));
+                boat.axes=turned(orient(h.normal,cross(h.normal,b.axes.forward(yaw))));
                 h.canPlace=!boat.overlaps(b.foot) && afloat(p,boat,blocks);
                 return h;
             }
@@ -2010,7 +2051,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     auto facePlayer = [&](Vec up, Vec at) {
         Vec east = cross(up, o - at);
         if (east.length2() < 1.e-8) east = cross(b.axes.forward(yaw), up);
-        return orient(up, east);
+        return turned(orient(up, east));
     };
     if (join && !terrain && (door(material) || glazing(material)) && std::abs(dot(h.normal,unit(h.point)))<.35) {
         h.target=found->id;
@@ -2036,9 +2077,9 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         if (terrain)
             depth -= size * (foliage(material) ? .012 : next.furniture() ? .022 : material == 3 ? .07 : .05);
         else if ((door(material) || glazing(material)) && fabs(dot(h.normal,up))<.35) {
-            // Keep the frame flush to the wall, with the finished side
-            // facing the person placing it, including on the reverse face.
-            next.axes=orient(up,cross(up,h.normal));
+            // Start flush to either side of a wall. A turn changes the
+            // required clearance, unlike the fitted opening handled above.
+            next.axes=turned(orient(up,cross(up,h.normal)));
             depth=next.support(h.normal);
         } else if (dot(h.normal, up) <= .65) {
             // Side placement offsets the center horizontally. Turn toward
@@ -2058,7 +2099,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         // Place the base at the actual intersection. A small inset keeps a
         // thin board grounded without burying it as the slope changes.
         h.normal = unit(h.point);
-        next.axes = northFrame(h.normal);
+        next.axes = turned(northFrame(h.normal));
         double half = next.halfExtents().y;
         next.center = h.point + h.normal * (half - std::min(.04 * size, .16 * half));
     } else {
@@ -2066,13 +2107,14 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         // Only an explicit kit join can move a piece to a mating edge.
         h.target = found->id;
         next.axes = found->axes;
-        if (!join || !joinStructure(h, *found, blocks))
+        if (!join || !joinStructure(h, *found, blocks)) {
+            next.axes = turned(next.axes);
             next.center = h.point + h.normal * next.support(h.normal);
-        else if (!next.withinReach(o, reach))
+        } else if (!next.withinReach(o, reach))
             return h;
     }
     h.canPlace = (!automobile(material) || parked(p,next,blocks)) &&
-                 !next.overlaps(b.foot) && canFit(next, blocks, p);
+                 !next.overlaps(b.foot) && (join ? canFit(next, blocks, p) : canBuildAt(next, blocks, p));
     return h;
 }
 } // namespace skybox

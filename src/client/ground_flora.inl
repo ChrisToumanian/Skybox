@@ -29,9 +29,11 @@ struct GroundFlora {
     // the edges of the larger tropical leaves.
     void blade(Vec origin, Vec end, Vec side, double width, double arch, Vec tint) {
         bool wide=width>.07;
-        leaf(m, Blade, tint*hue, at(origin), at(end), side*(width*h), up*(arch*h),
+        double age=std::clamp(.53+.47*dot(side,ray(0.)),0.,1.);
+        Vec pigment=tint*(hue*(.92+.14*age))+Vec{.041,.025,.003}*age+Vec{0.,.008,.022}*(1.-age);
+        leaf(m, Blade, pigment, at(origin), at(end), side*(width*h), up*(arch*h),
              0, detail ? (wide?8:5) : close ? (wide?5:3) : middle?2:1,
-             detail || (close && wide) ? width*h*.29 : 0.);
+             detail || (close && wide) ? width*h*(.21+.17*age) : 0.);
     }
     void rosetteLeaves(int count, double reach, double rise, double width, Vec tint) {
         int n=close?count:middle?(count+1)/2:4;
@@ -83,9 +85,9 @@ struct GroundFlora {
                 Vec p=a+(b-a)*(t+lobe)+d*(radius*(r+.93*lobe+.047*scallop+flare));
                 Vec n=unit(d+dir*(bell?-.79*cos(t*2.43):-.29-.45*rim)
                               +cross(dir,d)*(.24*sin(5.*angle+.37)));
-                Vec tint=(low+(high-low)*t)*(.93+.11*scallop);
-                double vein=smooth(.83,1.,scallop)*(1.-.68*rim);
-                point(p,n,tint+Vec{.152,.139,.12}*rim+Vec{.141,.15,.123}*vein);
+                Vec tint=(low+(high-low)*smooth(.0,.95,t))*(.886+.106*scallop+.064*t);
+                double vein=smooth(.68,1.,scallop)*(1.-.78*rim);
+                point(p,n,tint+Vec{.168,.145,.119}*rim+Vec{.13,.154,.136}*vein);
                 if (j) {
                     uint32_t k=first+(j-1)*sides+i, q=first+(j-1)*sides+(i+1)%sides;
                     m.indices.insert(m.indices.end(),{k,q,k+sides,k+sides,q,q+sides});
@@ -157,7 +159,8 @@ struct GroundFlora {
                 Vec d=ray(theta);
                 Vec n=unit(d*cos(a)+up*sin(a)+cross(d,up)*(.51*cos(a)*sin(12.*tau*u)));
                 Vec p=d*(r*(1.+.098*rib))+up*(height*y-.087);
-                point(p,n,jade*(.64+.48*y+.127*rib),Pad,u,y);
+                Vec skin=jade*(.58+.49*y+.143*rib)+Vec{.014,.027,.061}*(1.-y);
+                point(p,n,skin+Vec{.104,.066,.008}*(y*y),Pad,u,y);
                 if (j && i) {
                     uint32_t k=uint32_t(m.vertices.size())-1,q=k-sides-1;
                     m.indices.insert(m.indices.end(),{q-1,q,k-1,k-1,q,k});

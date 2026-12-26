@@ -101,9 +101,14 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
     int index=0;
     Vec eye,target;
     double hour,lens;
+    // Optional surface study. One preset per camera (clear, rain, storm)
+    // makes matched comparisons without changing the packaged world.
+    std::ifstream weatherPlan(folder/"rain.plan");
     while(plan>>eye>>target>>hour>>lens){
         if(!(lens>.1 && lens<=2 && hour>=0 && hour<=24)) throw std::runtime_error("Invalid camera");
-        if(cityPlan && index>=5) {win.w=1920;win.h=1080;}
+        if(weatherPlan.is_open() && (!(weatherPlan>>planet.weather) || planet.weather<1 || planet.weather>3))
+            throw std::runtime_error("Expected a clear, rainy or stormy preset for each camera");
+        if(cityPlan && (index>=5 || weatherPlan.is_open())) {win.w=1920;win.h=1080;}
         view.body={site,origin+site.world(eye)-site.y*1.68};
         auto ray=unit(target-eye);
         view.pitch=asin(ray.y);

@@ -1,0 +1,18 @@
+{
+  "model": "squirrel",
+  "biomes": ["forest", "meadow", "alpine", "jungle"],
+  "spawnrate": 0.26,
+  "temperament": "shy",
+  "hopSpeed": 1.2,
+  "runSpeed": 4.6,
+  "fleeDistance": 5,
+  "roamRadius": 12,
+  "runChance": 0.2,
+  "size": 1,
+  "coats": {
+    "forest": "A7562D",
+    "meadow": "957B65",
+    "alpine": "91614B",
+    "jungle": "5F4733"
+  }
+}

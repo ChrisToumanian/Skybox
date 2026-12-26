@@ -71,6 +71,35 @@ if (std::ifstream db{folder/"catalog.plan"}; db) {
         obj(slot,{x,height/2.-.018,z},ang);
         blocks.back().size=scale;
     };
+    // Place a marine.plan marker beside catalog.plan to photograph the two
+    // aquatic species individually, plus the set. Keep natural growth behind
+    // the subjects without allowing a tall ribbon to obscure the lens.
+    if (fs::exists(folder/"marine.plan")) {
+        for (double z=6.;z<700.;z+=.75) {
+            Vec n=unit(island.axes.y*planet.radius-island.axes.z*z);
+            double h=sample(planet,n).height;
+            if (h> -3.4 || h< -6.8) continue;
+            Frame f=northFrame(n);
+            if (fabs(sample(planet,unit(n*planet.radius+f.x)).height-h)>.07 ||
+                fabs(sample(planet,unit(n*planet.radius+f.z)).height-h)>.07) continue;
+            setup(n,.45,.012);
+            break;
+        }
+        if (base.length()>=planet.radius-3.) throw std::runtime_error("No shallow marine shelf");
+        auto garden=buildLandscape(planet,{site,base},{});
+        for (const auto& patch:garden.plants) {
+            Vec p=garden.terrain.vertices[garden.terrain.indices[patch.first]].pos;
+            if (fabs(p.x)<1.85 && p.z> -1.45 && p.z<3.2) renderer->removePlant(patch.id,true);
+        }
+        sprout(63,-.415,.12,.57);sprout(69,-.025,-.13,1.19);sprout(70,.395,.09,.8);
+        still("water-wetlands-pack",2.09,.52,.19);
+        win.w=1600;win.h=900;
+        sprout(69,0.,0.,.92,-.63);
+        still("kelp",1.20,.42,.117);
+        sprout(70,0.,0.,.62,.35);
+        still("seagrass",.855,.275,.162);
+        return;
+    }
     sprout(31,0.,-.9,5.25,-.2);
     sprout(36,1.75,-.15,3.8);
     sprout(28,-1.46,-.9,2.85);

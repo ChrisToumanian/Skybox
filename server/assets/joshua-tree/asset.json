@@ -4,6 +4,13 @@
   "name": "Joshua Tree",
   "kind": "foliage",
   "species": "joshua-tree",
+  "spawn": {
+    "biomes": ["desert"],
+    "spawnrate": 0.9,
+    "size": 1,
+    "card": 2,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.18,
   "height": 3.3,
   "icon": "icon.png"

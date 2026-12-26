@@ -4,6 +4,13 @@
   "name": "Spruce",
   "kind": "foliage",
   "species": "spruce",
+  "spawn": {
+    "biomes": ["forest", "alpine"],
+    "spawnrate": 2.4,
+    "size": 1,
+    "card": 0,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.18,
   "height": 7.5,
   "icon": "icon.png"

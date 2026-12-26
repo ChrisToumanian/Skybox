@@ -7,6 +7,7 @@ out vec2 shape;
 out vec4 pigment;
 uniform int water;
 uniform vec3 tyreOrigin,tyreSide,tyreAxle,tyreSpeed;
+uniform vec3 mouth,exhale,breathPhase;
 #include "swell.glsl"
 
 uint scramble(uint x) {
@@ -20,6 +21,28 @@ void main(){
     uint id=uint(gl_VertexID/6)*7u+183u;
     vec3 seed=vec3(random(id),random(id+1u),random(id+2u));
     float speed=random(id+3u),size=random(id+4u);
+    if(water==3){
+        // A short series of overlapping wisps slows, rises and disperses.
+        // breathPhase contains seconds into exhalation, cold and exertion.
+        gl_Position=vec4(2.,2.,2.,1.);
+        float t=breathPhase.x-.052*float(gl_VertexID/6);
+        float age=t/(.74+.24*speed);
+        if(t<=0. || age>=1.)return;
+        float moving=clamp(breathPhase.z,0.,1.);
+        float travel=(.29+.084*speed)*(1.-exp(-4.*t))*(1.-.36*moving);
+        vec3 v=mouth-eye+exhale*travel;
+        v+=radial*(.052*t+.128*t*t)+vec3(.108,0.,.047)*t;
+        v+=t*(seed-.5)*vec3(.146,.121,.146);
+        float z=dot(v,front);
+        if(z<.18)return;
+        shape=corners[gl_VertexID%6];
+        float r=.032+(.15+.056*size)*sqrt(age);
+        v+=r*(rightDir*shape.x+upDir*shape.y*(.67+.24*age));
+        float alpha=.059*breathPhase.y*smoothstep(0.,.126,t)*(1.-smoothstep(.16,1.,age));
+        pigment=vec4(vec3(.898,.94,.986)*(.49+.51*climate.x),alpha*smoothstep(.18,.57,z));
+        gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,cameraClipZ(z),z);
+        return;
+    }
     if(water==2){
         // Cast drops from each contact patch along a short ballistic arc.
         // A second, low sheet spreads out from the leading edge of the tyre.

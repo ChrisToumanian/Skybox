@@ -38,10 +38,14 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
             vec2 joint=uv.xy*vec2(3.19,7.82);
             joint.x+=.5*mod(floor(joint.y),2.);
             vec3 firing=buildHash(floor(joint));
-            float bed=strip(buildEdge(joint),.044,.019+jointAA*3.);
+            vec2 gaps=abs(fract(joint+.5)-.5)/vec2(3.19,7.82);
+            float depth=min(gaps.x,gaps.y);
+            float bed=strip(depth,.0053,.0019+jointAA*.45);
             float brick=1.-smoothstep(.024,.117,jointAA);
             stone*=1.+brick*(.24*(firing.x-.5)+vec3(.105,.044,.013)*(firing.y-.5));
             stone=mix(stone,vec3(.633,.531,.419),bed*brick*.73);
+            float rim=strip(depth-.009,.0028,.002+jointAA*.38);
+            stone*=1.+.115*rim*(1.-smoothstep(.004,.026,jointAA))*(.71+.58*firing.z);
         }
         vec2 pane=id==46?vec2(.34,.34):id==47?vec2(.463,.411):id==51?vec2(.336,.496):
                   id==52?vec2(.319,.32):id==49?vec2(.277,.35):vec2(.245,.305);
@@ -93,28 +97,39 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
             interior*=.59+.81*r.z;
             float transmission=.299+.31*glancing+(curtain?.17:0.);
             vec3 litPane=mix(interior,reflectionColor,transmission);
-            float shade=1.-smoothstep(.006,.074,min(inset.x,pane.y-f.y));
-            litPane*=.99-.46*shade;
+            // Top rail and jambs cast a soft return into the reveal.
+            // A narrow reflection beneath the top rail follows the glass.
+            float reveal=min(inset.x,pane.y-f.y);
+            float shade=1.-smoothstep(.006,.074,reveal);
+            litPane*=.99-.44*shade;
+            float sill=strip(inset.y-.027,.005,.004+aa.y);
+            litPane+=reflectionColor*.117*sill*(1.-glancing);
             float transom=strip(f.y-pane.y*.5,.008,aa.y);
             float frame=clamp(mullion+transom,0.,1.);
             vec3 trim=mix(stone,vec3(.099,.088,.086),curtain?.61:.51);
             float edge=strip(f.y+.053,.005,aa.y)+strip(f.x+.013,.003,aa.x);
-            litPane=mix(litPane,trim*(.82+.52*edge),frame);
+            float slot=strip(f.y+.029,.004,aa.y)+strip(f.x-.011,.003,aa.x);
+            float trimFit=1.-smoothstep(.004,.026,max(aa.x,aa.y));
+            litPane=mix(litPane,trim*(.89+(.53*edge-.28*slot)*trimFit),frame);
             paneRGB=mix(paneRGB,litPane*(.49+.51*inside),close);
             if(!curtain){
                 // Soft recessed joints, return shadows and two darker
                 // vertical runoff stains under the ends of each sill.
                 vec2 course=uv.xy/vec2(1.41,.642);
                 course.x+=.5*mod(floor(course.y),2.);
-                float joint=strip(buildEdge(course),.013,.004+jointAA);
+                vec2 seam=abs(fract(course+.5)-.5)*vec2(1.41,.642);
+                float gap=min(seam.x,seam.y);
+                float joint=strip(gap,.007,.002+.56*jointAA);
+                float rim=strip(gap-.014,.006,.004+.53*jointAA);
                 float streak=layer(uv.xy*vec2(4.7,.63));
                 float run=strip(inset.x+.034,.035,.019+aa.x)
                          *(1.-smoothstep(.045,.205,abs(f.y+pane.y+.061)));
                 float apron=strip(f.x,pane.x+.066,aa.x)*strip(f.y+pane.y+.084,.026,aa.y);
                 float cap=strip(f.x,pane.x+.042,aa.x)*strip(f.y-pane.y-.042,.017,aa.y);
                 float patina=(streak-.52)*.18+(buildHash(floor(course)).x-.5)*.09;
+                float carving=(.086*rim-.264*joint)*(1.-smoothstep(.018,.071,jointAA));
                 stone*=1.+close*(.22*ledge+.096*cap-.29*apron-.166*run*streak+
-                            patina-(id==49?0.:.205*joint*(1.-smoothstep(.027,.126,jointAA))));
+                            patina+(id==49?0.:carving));
             }
         }
         float occupancy=smoothstep(.95-.14*(1.-climate.y)-.3*(1.-climate.x),1.01,r.y)*smoothstep(.35,.71,r.z);
@@ -153,6 +168,12 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
         bool head=id==58;
         vec3 lamp=head ? vec3(1.,.887,.711) : vec3(.89,.055,.026);
         if(mat.z>1.5){
+            // The cab's illuminated roof insert has a diffuse face, not
+            // the fluted optics or switched beams of its headlights.
+            if(head && uv.y>1.47 && abs(uv.z)<.46 && abs(uv.x)<.41){
+                glow=vec3(1.,.835,.56)*(.65-.36*climate.y);
+                return vec3(.86,.747,.485);
+            }
             float detail=1.-smoothstep(5.,23.,length(pos-eye));
             float groove=cos(uv.y*415.)*.053+cos(uv.x*143.)*.06;
             float optic=.53+.47*max(0.,-dot(normal,ray))+.28*smoothstep(.55,1.,abs(cos(uv.x*34.)));
@@ -207,16 +228,106 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
     float grain=(1.-smoothstep(.008,.038,footprint))*(.181*(chip-.5)+.223*(chaff-.5));
     float tar=strip(off+.14*(scuff-.5),.027,pixel);
     asphalt*=1.+grain+detail*(.174*(scuff-.56)+.134*(noise(st*7.)-.52)-.171*tar);
+    // Narrow patches of resurfacing follow the lane, with an edge darkened
+    // by the tar seal. Small centre reflectors fade out under minification.
+    float repair=noise(st*vec2(.72,.111)+.11*scuff);
+    asphalt*=1.-.118*smoothstep(.735,.794,repair)-.054*strip(repair-.735,.018,.007+pixel*.23);
+    float stud=strip(x,.039,pixel)*strip(mod(st.y+3.,6.)-3.,.068,.01+.42*fwidth(st.y))*detail;
+    asphalt=mix(asphalt,vec3(.77,.62,.42),.7*stud);
     float white=strip(off,.081,pixel)*step(.77,x)*step(.55,fract(st.y/6.));
     float yellow=strip(x-.113,.049,pixel*.56);
     float pigment=.921-detail*(.036+.44*smoothstep(.57,.81,.36*scuff+.64*chaff));
     return mix(mix(asphalt,vec3(.812,.783,.676),white*.82*pigment),vec3(.907,.593,.124),yellow*.855*pigment);
 }
 
+// The overhead shadow map also answers a much narrower question than the
+// diffuse canopy term: can a drop reach this specific point on the ground?
+uniform float snowFraction;
+float rainSkyAccess(vec3 p){
+    vec3 q=p-center;
+    float edge=max(abs(q.x),abs(q.z));
+    if(edge>=76.) return 1.;
+    vec3 at=.5+.5*vec3(q.x,q.z,-q.y-.26)/vec3(80.,80.,1100.);
+    return mix(textureLod(canopyMap,at,0.),1.,smoothstep(61.,76.,edge));
+}
+
+// Match the shaded storm bank and the narrow band of light under it. This
+// reflection is directional, so a turn carries the sunset across the paint.
+vec3 rainSky(vec3 r) {
+    float high=smoothstep(.016,.76,r.y);
+    float warm=(1.-climate.y)*pow(max(0.,dot(r,sun)),4.);
+    vec3 low=mix(vec3(.639,.714,.761),vec3(.948,.665,.445),warm);
+    vec3 sky=mix(low,vec3(.267,.334,.416),high);
+    float cloud=noise(r.xz*5.2+vec2(.18,.71)*r.y);
+    return sky*(.99-.23*weather.x+.21*(cloud-.5));
+}
+
+// Film over aggregate, softened edges of standing water and small rings at
+// a raindrop impact. The same planet chart as the dune ripples anchors the
+// marks as the camera moves. Keep the fine pattern local to the player.
+float rainFilm(inout vec3 rgb,inout vec3 n,vec3 ray,float d,float rain,float light,bool road){
+    float up=clamp(normalize(norm).y,0.,1.);
+    float open=rain*smoothstep(.05,.77,up);
+    if(!road && radius>0.) open*=smoothstep(.03,.34,uv.x);
+    if(open<.001) return 0.;
+    float paved=road ? (mat.y<61.5 ? 1. : .65) : 0.;
+    float pores=road ? .15 : smoothstep(.24,.62,uv.z);
+    float retention=smoothstep(.962,.999,up)*(1.-pores);
+    float close=1.-smoothstep(22.,66.,d);
+    float mottling=.5, pool=0.;
+    if(close>0.){
+        vec3 here=vec3(pos.xz,1.);
+        vec2 p=vec2(dot(sandU,here),dot(sandV,here));
+        float broad=noise(p*.5);
+        float broken=noise(p*2.+.73*broad);
+        float textureFade=1.-smoothstep(7.,26.,d);
+        float chips=textureFade*(noise(p*8.)-.5);
+        mottling+=close*(.63*(broad-.5)+.32*(broken-.5)+.14*chips);
+        float rim=.73-.087*paved-.083*open;
+        pool=retention*close*smoothstep(rim-.043,rim+.036,mottling);
+        if(pool>.001){
+            // A filled depression has a much flatter normal than the
+            // rough aggregate around it. Give each ring a quiet interval.
+            vec2 ripple=vec2(0.);
+            if(d<13.){
+                vec2 tile=p*3.;
+                vec2 seed=vec2(noise(floor(tile)),noise(floor(tile)+47.));
+                vec2 delta=fract(tile)-.5+.25*(seed-.5);
+                float age=fract(phase*.92+seed.x);
+                float radiusHere=length(delta);
+                float wave=radiusHere-.38*age;
+                float pulse=sin(53.*wave)*exp(-182.*wave*wave)*smoothstep(.04,.19,age)*(1.-smoothstep(.39,.83,age));
+                ripple=.076*pulse*delta/max(.045,radiusHere)*(1.-smoothstep(5.,13.,d));
+            }
+            vec3 waterNormal=normalize(vec3(ripple.x,1.,ripple.y));
+            n=normalize(mix(n,waterNormal,pool*smoothstep(.12,.8,open)*.92));
+        }
+    }
+    rgb*=1.-open*(.225+.125*mottling+.093*paved+.051*pool)*vec3(1.06,1.,.915);
+    vec3 r=reflect(ray,n);
+    float film=open*(1.-.68*pores)*(.19+.32*paved+.16*mottling+.57*pool);
+    float grazing=pow(1.-clamp(-dot(ray,n),0.,1.),4.);
+    float gloss=film*(.041+.49*grazing+.148*pool)*smoothstep(-.065,.21,r.y);
+    if(gloss>.005){
+        float sky=1.;
+        if(close>.01){
+            // Dark silhouettes beneath the trees follow the reflected ray.
+            float nearSky=rainSkyAccess(pos+3.4*r);
+            sky=mix(1.,.57*nearSky+.43*rainSkyAccess(pos+9.8*r),close);
+        }
+        vec3 reflected=mix(vec3(.102,.134,.166),rainSky(r),sky);
+        reflected=mix(vec3(.054,.081,.141),reflected,climate.x);
+        rgb=mix(rgb,reflected,gloss);
+    }
+    float key=pow(max(0.,dot(r,sun)),mix(29.,102.,pool));
+    rgb+=film*light*climate.x*key*(.45-.35*weather.x)*vec3(.97,.79,.61);
+    return film;
+}
+
 // A continuous reflected horizon over the whole vehicle. Both glazing and
 // clear coat see the same low-frequency sky, skyline and warm ground bounce.
 // Use the reflection vector rather than a stripe painted into the door UVs.
-vec3 roadReflection(vec3 r) {
+vec3 roadReflection(vec3 r,float wet) {
     float sky=smoothstep(.055,.94,r.y);
     float facing=dot(r.xz,vec2(1.61,-1.23))+.056*uv.z+.036*uv.x;
     float shape=noise(vec2(facing*4.7,3.8));
@@ -227,6 +338,7 @@ vec3 roadReflection(vec3 r) {
     vec3 haze=mix(vec3(.878,.924,.962),vec3(.956,.637,.413),1.-climate.y);
     vec3 daylight=mix(haze,zenith,sky);
     daylight+=.117*smoothstep(.49,.72,noise(r.xz*5.4+.51*r.y))*sky;
+    if(wet>.001) daylight=mix(daylight,rainSky(r),smoothstep(0.,.92,wet));
     vec3 street=vec3(.039,.057,.088)+vec3(.168,.185,.21)*shape;
     vec3 ground=mix(vec3(.061,.069,.088),vec3(.329,.264,.236),smoothstep(-.84,.0,horizon));
     vec3 reflection=mix(ground,mix(daylight,street,wall*.86),smoothstep(-.09,.105,horizon));
@@ -234,18 +346,41 @@ vec3 roadReflection(vec3 r) {
     return reflection;
 }
 
+// Seed on the vehicle itself. The bright lower lip of each bead catches
+// the sky, while the upper half picks up the dark reflection below it.
+vec2 rainBeads(vec2 p,float detail) {
+    vec2 cell=floor(p);
+    float seed=noise(cell);
+    vec2 drop=fract(p)-.5+.45*(vec2(seed,noise(cell+38.))-.5);
+    float size=.059+.123*seed*seed;
+    vec2 q=drop/size;
+    float body=(1.-smoothstep(.46,1.1,dot(q,q)))*detail;
+    return vec2(body,body*smoothstep(.03,.73,-q.y+.34*q.x));
+}
+
 vec4 roadGlass(vec3 n,vec3 ray,vec3 r) {
     float edge=1.-clamp(abs(dot(n,ray)),0.,1.);
     float fresnel=edge*edge*edge;
     float skylight=smoothstep(-.2,.56,r.y);
     vec3 tint=vec3(.046,.106,.146);
-    vec3 reflected=roadReflection(r);
+    float wet=weather.x*(1.-snowFraction);
+    if(wet>.001) wet*=rainSkyAccess(pos);
+    vec3 reflected=roadReflection(r,wet);
     // Laminated glass. Attenuate the view through the second pane so
     // the cockpit has depth even when parked in front of a bright wall.
     vec3 glass=mix(tint,reflected,.23+.36*skylight+.25*fresnel);
-    glass+=vec3(.92,.77,.54)*pow(max(0.,dot(r,sun)),150.);
-    glass*=.14+.86*climate.x;
+    glass+=(1.-.87*wet)*vec3(.92,.77,.54)*pow(max(0.,dot(r,sun)),150.);
     float opacity=.33+.08*skylight+.45*fresnel;
+    if(wet>.001){
+        float detail=wet*(1.-smoothstep(1.3,5.,length(pos-eye)));
+        if(detail>.001){
+            vec2 p=vec2(uv.x+.91*uv.z,uv.y)*vec2(53.,39.);
+            vec2 drops=rainBeads(p,detail);
+            glass=glass*(1.-.51*drops.x)+vec3(.73,.84,.91)*drops.y;
+            opacity+=.13*drops.x;
+        }
+    }
+    glass*=.14+.86*climate.x;
     return vec4(glass,opacity);
 }
 
@@ -280,18 +415,24 @@ vec3 rubberFinish(vec3 diffuse,float rim,float sunLobe) {
     return rubber;
 }
 
-vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float light,float cover,float rocker){
+vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float light,float cover,float rocker,float wet){
     float grazing=1.-clamp(abs(dot(n,ray)),0.,1.);
     float rim=grazing*grazing*grazing;
     vec3 r=reflect(ray,n);
     float sheen=clamp(dot(r,sun),0.,1.);
     float lit=light*smoothstep(-.07,.22,dot(n,sun));
     float lobe=pow(sheen,14.)*lit;
-    if(id==71) return rubberFinish(diffuse,rim,lobe);
-    vec3 reflected=roadReflection(r)*(1.-.39*cover);
+    if(id==71) return rubberFinish(diffuse,rim,lobe)*(1.-.15*wet)+wet*vec3(.062,.079,.097)*rim;
+    vec3 reflected=roadReflection(r,wet)*(1.-.39*cover);
     float spec=pow(sheen,151.)*lit;
     if(id==60) {
         // Opaque mirrors, privacy glass on low-detail traffic and roof glass.
+        if(abs(uv.x)>1.19 && uv.y>1.24){
+            float gap=smoothstep(.0,.26,min(uv.y-1.27,2.6-uv.y));
+            float lightBand=smoothstep(1.63,2.41,uv.y+.047*sin(uv.z*2.8));
+            vec3 cabin=mix(vec3(.036,.069,.105),vec3(.145,.244,.299),lightBand);
+            return mix(cabin,reflected,.22+.41*rim)*(.66+.34*gap)+key*.38*spec;
+        }
         return mix(vec3(.054,.096,.141),reflected,.35+.54*rim)+key*.54*spec;
     }
     if(id==62) {
@@ -319,6 +460,20 @@ vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float ligh
     float shade=(1.-smoothstep(-.23,-.02,n.y));
     varnish+=accent*rocker*(vec3(.094,.134,.181)*belt+vec3(.101,.069,.056)*shade);
     varnish+=vec3(.086,.104,.128)*grazing*grazing;
+    if(wet>.001) {
+        float film=wet*(.61+.39*top)*(.77+.23*rocker);
+        // Reflections sharpen over a darkened base, especially on the
+        // rolled shoulder. Keep cabin upholstery and lamps out of the coat.
+        varnish=mix(varnish*(1.-.105*film),reflected,film*(.125+.21*rim));
+        float lip=exp(-17.*abs(r.y-.165))*(.46+.54*accent);
+        varnish+=film*reflected*(.19*lip+.094*top);
+        float detail=film*(1.-smoothstep(1.65,5.7,length(pos-eye)));
+        if(detail>.001){
+            vec2 p=vec2(uv.z+.82*uv.x,uv.y+.71*uv.x)*65.;
+            vec2 drops=rainBeads(p,detail);
+            varnish+=reflected*(.32*drops.y-.089*drops.x);
+        }
+    }
     return varnish;
 }
 
@@ -326,8 +481,8 @@ vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float ligh
 // surfaces in front of the bumper, with no bright shaft or camera sprite.
 uniform int headCount;
 uniform vec3 headOrigin[4],headAxis[4],headSide[4];
-vec3 roadLight(vec3 point,vec3 n,vec3 base){
-    float light=0.;
+vec3 roadLight(vec3 point,vec3 n,vec3 base,vec3 ray,float film){
+    float light=0.,gloss=0.;
     for(int i=0;i<headCount;++i){
         float size=length(headAxis[i]);
         vec3 forward=headAxis[i]/size;
@@ -338,13 +493,23 @@ vec3 roadLight(vec3 point,vec3 n,vec3 base){
         vec3 side=headSide[i]/spacing;
         float slope=dot(delta,cross(forward,side))/(.38+z);
         float cone=smoothstep(-.52,-.165,slope)*(1.-smoothstep(-.042,.006,slope));
-        float offset=abs(dot(delta,side))-spacing;
+        float lateral=dot(delta,side);
+        float offset=abs(lateral)-spacing;
         float x=abs(offset)/(.17+.27*z);
         float width=.28*(1.-smoothstep(.5,1.7,x))+.72*(1.-smoothstep(.1,.83,x));
         float falloff=smoothstep(.12,1.4,z)*(1.-smoothstep(29.,43.,z))/(1.+.0019*z*z);
-        light+=cone*width*falloff*(.56+.81*max(0.,-dot(n,normalize(delta))));
+        float beam=cone*width*falloff;
+        light+=beam*(.56+.81*max(0.,-dot(n,normalize(delta))));
+        if(film>.001 && beam>.001){
+            vec3 mirrored=reflect(ray,n);
+            // The pair of highlights stretches toward an approaching
+            // driver. Resolve the two lenses separately, in scaled metres.
+            float a=dot(mirrored,normalize( headSide[i]-delta));
+            float b=dot(mirrored,normalize(-headSide[i]-delta));
+            gloss+=film*beam*(pow(max(a,0.),128.)+pow(max(b,0.),128.));
+        }
     }
-    return vec3(1.,.918,.79)*base*light*(1.61-.94*climate.x);
+    return vec3(1.,.918,.79)*(base*light+.42*gloss)*(1.61-.94*climate.x);
 }
 
 uniform int carCount;
@@ -366,7 +531,7 @@ float carShadow(vec3 point) {
     return 1.-.57*dark;
 }
 
-vec3 cityLight(vec3 n,vec3 ray,vec3 base,float glass,float light,float cover){
+vec3 cityLight(vec3 n,vec3 ray,vec3 base,float glass,float light,float cover,float rain){
     bool facade=mat.y<52.5;
     bool leaf=mat.y>52.5 && mat.y<56.5;
     float up=smoothstep(-.54,.91,n.y);
@@ -409,23 +574,19 @@ vec3 cityLight(vec3 n,vec3 ray,vec3 base,float glass,float light,float cover){
     }
     int finishId=int(mat.y+.5);
     if(finishId==61){
-        float wet=weather.x;
         float edge=1.-abs(dot(n,ray));
         vec3 reflection=reflect(ray,n);
         float gleam=pow(max(0.,dot(sun,reflection)),36.)*light;
-        float shine=.072+.39*wet;
-        color*=1.-.226*wet;
-        color+=shine*(.74+.26*up)*(1.-.71*cover)*
+        color+=.072*(.74+.26*up)*(1.-.71*cover)*
                (vec3(.215,.278,.361)*edge*edge+direct*.77*gleam);
     }
-    if((finishId==61 || finishId==66) && distance(pos,eye)<26.) color*=carShadow(pos);
     if(mat.z>1.5) {
         float distanceToEye=length(pos-eye);
         float closeUp=1.-smoothstep(31.,78.,distanceToEye);
         float rocker=smoothstep(.14,.91,uv.y);
         color*=mix(vec3(.51,.52,.62),vec3(1.035,1.,1.),rocker);
         if(closeUp>0.) {
-            vec3 finish=coachwork(finishId,n,ray,base,color,direct,light,cover,rocker);
+            vec3 finish=coachwork(finishId,n,ray,base,color,direct,light,cover,rocker,rain);
             color=mix(color,finish,closeUp);
         }
         return mix(base*vec3(.082,.135,.208)+.005,color,climate.x);

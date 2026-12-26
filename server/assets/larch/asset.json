@@ -4,6 +4,13 @@
   "name": "Larch",
   "kind": "foliage",
   "species": "larch",
+  "spawn": {
+    "biomes": ["forest", "alpine"],
+    "spawnrate": 0.8,
+    "size": 1,
+    "card": 1,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.17,
   "height": 7,
   "icon": "icon.png"

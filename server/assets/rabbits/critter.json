@@ -1,0 +1,25 @@
+{
+  "model": "rabbit",
+  "biomes": ["coast", "desert", "meadow", "forest", "island", "alpine", "dunes", "snow", "jungle"],
+  "spawnrate": 0.5,
+  "temperament": "shy",
+  "hopSpeed": 1.4,
+  "runSpeed": 5.5,
+  "fleeDistance": 5,
+  "roamRadius": 8,
+  "runChance": 0.15,
+  "size": 1,
+  "earLength": 1,
+  "tailSize": 1,
+  "coats": {
+    "coast": "B5A08B",
+    "desert": "D1A578",
+    "meadow": "B68A68",
+    "forest": "87624B",
+    "island": "C79870",
+    "alpine": "A59890",
+    "dunes": "DCB88B",
+    "snow": "F1F3F1",
+    "jungle": "755542"
+  }
+}

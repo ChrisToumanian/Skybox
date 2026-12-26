@@ -1,0 +1,86 @@
+"""Offline contracts for native wildlife, density and editable pack models."""
+import contextlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "tools"))
+from pack import objects, pack
+
+
+def check(folder):
+    # This ordering is shared with the client mesh dispatch. Species IDs in
+    # an individual world can change when packs are installed or removed.
+    models = "rabbit bear wolf cougar fox squirrel deer snake lizard songbird raptor gull parrot".split()
+    fish = "sardine anchovy mackerel snapper butterflyfish tang grouper barracuda mahi ray".split()
+    models += fish
+    birds = set()
+    seen = {}
+    density = dict.fromkeys(objects.biomes, 0.)
+    objects.base = folder
+    for source in sorted((root / "server/assets").glob("*/critter.json")):
+        manifest = json.loads((source.parent / "asset.json").read_bytes())
+        config = json.loads(source.read_bytes())
+        output = folder / "assets" / (manifest["name"].replace(" ", "-") + ".skypack")
+        pack(source.parent, output)
+        animal = objects.read(output)
+        header, _, swimming = animal.spec.partition("|")
+        fields = header.split()
+        model = config["model"]
+        if model in fish:
+            assert list(map(float, swimming.split())) == config["schoolSize"] + config["depth"]
+            assert config["schoolSize"][1] <= 8
+        else:
+            assert not swimming
+        assert len(fields) == 22 and fields[-2:] == ["0", str(models.index(model))]
+        assert int(fields[0]) == objects.biome_mask(config["biomes"])
+        assert set(config["coats"]) == set(config["biomes"])
+        assert model not in seen and animal.kind == -1
+        seen[model] = float(fields[1])
+        assert 0 < seen[model] <= .60
+        for biome, tint in config["coats"].items():
+            assert int(fields[9 + objects.biomes.index(biome)]) == int(tint, 16)
+            if model not in fish:
+                density[biome] += seen[model]
+        if model in ("songbird", "gull", "parrot"):
+            birds.update(config["biomes"])
+    assert set(seen) == set(models) and birds == set(objects.biomes)
+    assert seen["rabbit"] == .5 and max(density.values()) < 2
+    assert all(seen[m] < .02 for m in ("wolf", "bear", "cougar"))
+    with contextlib.chdir(folder):
+        assert objects.scan() == "UPDATE"
+        assert not objects.slots and not objects.active
+        assert len(objects.critters.splitlines()) == len(models)
+    print("PASS: 23 distinct wildlife packs, every biome has birds, no inventory slots used")
+
+    part = dict(center=[0, .1, 0], halfSize=[.15, .13, .25], color="ABCDEF", bone="hind")
+    custom = dict(biomes=["forest"], model="custom", parts=[part])
+    fields = objects.critter_spec(custom).split()
+    assert fields[20] == "1" and fields[-3:] == [str(0xABCDEF), "3", "0"]
+    assert objects.critter_spec({"biomes": ["meadow"]}).split()[-2:] == ["0", "0"]
+    for bad in ({"model": "unknown"}, {"model": "bear"}, {"parts": []},
+                {"spawnrate": -1}, {"biomes": ["river"]}, {"parts": [part] * 17}):
+        try:
+            objects.critter_spec({**custom, **bad})
+        except ValueError:
+            continue
+        raise AssertionError(f"Accepted invalid critter settings {bad}")
+    print("PASS: legacy default, native/custom separation and invalid model checks")
+    swimmer = {"biomes": ["coast"], "model": "sardine"}
+    for bad in ({"schoolSize": [0, 3]}, {"schoolSize": [5, 4]}, {"schoolSize": [2, 9]},
+                {"schoolSize": [True, 2]}, {"depth": [.1, 5]}, {"depth": [4, 2]},
+                {"depth": [1, 65]}, {"biomes": ["forest"]}, {"model": "fox", "depth": [1, 5]}):
+        try:
+            objects.critter_spec({**swimmer, **bad})
+        except ValueError:
+            continue
+        raise AssertionError(f"Accepted invalid fish settings {bad}")
+    print("PASS: water habitats, school-size bounds and depth intervals")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp))

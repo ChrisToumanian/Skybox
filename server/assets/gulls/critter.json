@@ -1,0 +1,16 @@
+{
+  "model": "gull",
+  "biomes": ["coast", "island"],
+  "spawnrate": 0.55,
+  "temperament": "shy",
+  "hopSpeed": 1.1,
+  "runSpeed": 8.5,
+  "fleeDistance": 7,
+  "roamRadius": 33,
+  "runChance": 0.16,
+  "size": 1,
+  "coats": {
+    "coast": "DFE6E9",
+    "island": "CFDBE0"
+  }
+}

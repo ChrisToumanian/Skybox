@@ -4,6 +4,13 @@
   "name": "Desert Grass",
   "kind": "foliage",
   "species": "desert-grass",
+  "spawn": {
+    "biomes": ["desert"],
+    "spawnrate": 110,
+    "size": 1,
+    "card": 7,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.18,
   "height": 0.36,
   "icon": "icon.png"

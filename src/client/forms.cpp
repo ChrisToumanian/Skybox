@@ -1,5 +1,6 @@
 #include "forms.hpp"
 #include "wardrobe.hpp"
+#include "wheels.hpp"
 #include <map>
 #include <array>
 #include <mutex>
@@ -389,16 +390,43 @@ const Vec explorerSkin{.936,.696,.542};
 #include "explorer_head.inl"
 #include "explorer_posture.inl"
 
+// Aim the wrist at the support plane and solve both arm segments together.
+// The opposite foot leads. During the loaded beat the palm sweeps back by
+// the distance traveled, then lifts clear of the bank to find a new hold.
+double scrambleGrip(double amount,double side,double stride,double time,Vec origin,Vec ground,
+                    Vec front,Vec shoulder,Vec& elbow,Vec& wrist) {
+    Vec across=unit(cross(front,ground))*side;
+    Vec along=cross(ground,across)*side;
+    double variation=sin(.89*time+side*1.81+.61*sin(1.58*time));
+    double phase=stride+(side<0. ? tau*.5 : 0.)+.12*variation;
+    double grip=smooth(-.35,.51,cos(phase))*(1.-.67*smooth(.72,1.,variation));
+    double raise=.042+.191*(1.-grip);
+    double swing=.105+.035*variation-.304*sin(phase)-.226*(1.-grip);
+    Vec planted=along*swing+across*(.079+.028*variation)
+               +ground*(raise-dot(shoulder-origin,ground));
+    Vec delta=GroundPose::blend(wrist-shoulder,planted,amount);
+    Vec line=unit(delta);
+    double span=std::clamp(delta.length(),.164,.536);
+    double reach=.5*(span+(.29*.29-.251*.251)/span);
+    Vec pole=GroundPose::blend(elbow-shoulder,across*.24-along*.15+ground*.13,amount);
+    elbow=shoulder+line*reach+unit(pole-line*dot(line,pole))*sqrt(std::max(0.,.29*.29-reach*reach));
+    wrist=shoulder+line*span;
+    return amount*grip;
+}
+
 // Match the inclined .175 m rim in manhattan_trail._cockpit. Both contacts
 // are seat-relative so tilting a car on a grade also tilts the driver's grip.
-Basis steeringGrip(const Basis& seat,double side,Vec shoulder,Vec& elbow,Vec& wrist) {
-    const Vec up=unit(seat.vertical*.958+seat.front*.287);
-    const Vec ahead=unit(seat.front*.958-seat.vertical*.287);
+Basis steeringGrip(const Basis& seat,double side,Vec shoulder,Vec& elbow,Vec& wrist,double steeringLock,
+                   Vec hub={0.,.35,.47},double wheelRadius=.175,Vec rake={0.,.958,.287}) {
+    const Vec up=unit(seat.vertical*rake.y+seat.front*rake.z);
+    const Vec ahead=unit(seat.front*rake.y-seat.vertical*rake.z);
     const Vec out=seat.right*side;
-    const Vec radius=out*cos(tau/12.)+up*sin(tau/12.);
-    const Vec along=up*cos(tau/12.)-out*sin(tau/12.);
-    Basis rim{seat.at(0,.35,.47)+radius*.175,radius,along,ahead};
-    wrist=rim.at(.009,-.018,-.096);
+    const double angle=tau/18.+side*steeringAngle(steeringLock);
+    const Vec radius=out*cos(angle)+up*sin(angle);
+    const Vec along=up*cos(angle)-out*sin(angle);
+    Basis rim{seat.at(hub.x,hub.y,hub.z)+radius*wheelRadius,radius,along,ahead};
+    // Let the wrist drop below the contact, including at full lock.
+    wrist=rim.at(.005,-.014,-.088)-seat.vertical*.017;
     // Two fixed-length bones meet at the elbow. Bend down and a little
     // outward to keep the sleeves inside the doors and clear of the knees.
     const Vec line=unit(wrist-shoulder);
@@ -571,7 +599,53 @@ HandLight firstPersonLight(Mesh& m,const Visitor& peer,Vec eye,Vec right,Vec fro
     return torchGrip(model,peer,wrist,right,aim);
 }
 
-static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail, int isolate) {
+void firstPersonDriver(Mesh& m,const Chart& chart,const Visitor& peer,const Block& car,double steeringLock) {
+    // No head or torso in the near plane. Use the same IK and curled
+    // fingers as the outside pose, in the car's banked coordinate frame.
+    const auto first=m.vertices.size();
+    Tailoring model{m,true};
+    const int slot=car.finish/2;
+    const auto wheel=steeringColumn(slot);
+    const auto seat=seatOffset(car,0)/car.size;
+    const Vec hub=wheel.hub-Vec{0.,assets[slot].half.y,0.}-seat;
+    const Basis floor{chart.toLocal(car.center+car.axes.world(seat*car.size)),
+                      chart.axes.local(car.axes.x*(-1.)),chart.axes.local(car.axes.y),chart.axes.local(car.axes.z)};
+    bool jacket=peer.outfit&4, gloves=peer.outfit&8;
+    Vec sleeve=jacket ? fabric(peer.wardrobe,cloth::Jacket,{.797,.319,.179}) :
+                (peer.outfit&2) ? fabric(peer.wardrobe,cloth::Shirt,{.873,.797,.677}) : explorerSkin;
+    Vec tint=gloves ? fabric(peer.wardrobe,cloth::Gloves,{.2,.174,.181}) : explorerSkin;
+    for(double side:{-1.,1.}) {
+        Vec elbow,wrist;
+        auto rim=steeringGrip(floor,side,floor.at(side*.166,.457,-.05),elbow,wrist,
+                              steeringLock,hub,wheel.radius,wheel.up);
+        const Vec line=unit(wrist-elbow);
+        model.material=1;
+        model.cord(sleeve,floor.right,{{elbow-line*.11,.064},{elbow,.061},
+            {elbow+line*.071,.058},{wrist-line*.119,.049,.052,.94},{wrist-line*.093,.054},
+            {wrist-line*.075,.048,.049,.88},{wrist-line*.058,.052,.05,1.06},
+            {wrist-line*.047,.05},{wrist-line*.039,.045,.044,.82},
+            {wrist-line*.035,.036,.034,.69}},24,
+            [side](Vec& p,double& light,int row,double x,double z) {
+                if(row<2) return;
+                double fold=.47*row+side*(x-.48*z);
+                p.y+=.007*sin(2.*fold);
+                p.x+=.004*sin(3.*fold);
+                light*=1.+.047*cos(4.*fold);
+            });
+        model.cord(sleeve*.62,floor.right,{{wrist-line*.052,.041},
+            {wrist-line*.039,.044},{wrist-line*.008,.039},{wrist,.037},
+            {wrist+line*.003,.028,.028,.63},{wrist+line*.004,.018}},24);
+        model.cord(sleeve*.85,floor.right,{{wrist-line*.013,.04},
+            {wrist-line*.011,.0405},{wrist-line*.009,.0395}},24);
+        model.material=gloves?3:4;
+        drivingHand(model,rim,wrist,tint);
+    }
+    if(car.size!=1.) for(auto i=first;i<m.vertices.size();++i)
+        m.vertices[i].pos=floor.origin+(Vec(m.vertices[i].pos)-floor.origin)*car.size;
+}
+
+static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer, bool lowDetail, int isolate,
+                               BreathSource* exhale = nullptr,double steeringLock=0.) {
     HandLight light;
     Tailoring model{m,!lowDetail};
     model.isolate=isolate;
@@ -624,20 +698,25 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     const double advance=std::clamp(peer.advance,-1.,1.);
     Vec travel=f*advance+x*strafe;
     Vec n=unit(chart.axes.local(peer.groundNormal));
-    Vec ground=dot(n,u)>.66 ? n : u;
+    Vec ground=dot(n,u)>.4 ? n : u;
     if (atBench) ground=chart.axes.local(peer.seatUp);
     GroundPose pose(peer,origin,ground,f,chart.axes.local(peer.seat));
+    double vertical=std::max(.4,dot(ground,u));
+    Vec gradient=u-ground/vertical;
+    double travelGrade=dot(gradient,travel);
+    double scramble=atBench ? 0. : motion*(1.-pose.down)*smooth(.62,1.04,dot(gradient,f))
+                                      *smooth(.32,.88,travelGrade)*smooth(.15,.75,advance);
     double grade=std::clamp(-dot(ground,travel),-.46,.52);
     const double stride=sin(peer.stride)*motion, weight=cos(peer.stride)*motion;
     const double reachPhase=stride*advance+.47*air;
     // The pelvis rises over a planted foot and dips on heel strike.
     const double bob=-.027*motion+(.029+.014*run)*cos(2.*peer.stride)*motion-.03*air;
     Vec sway=x*(-.032*weight+.031*ease)-f*(.019*rest+.024*run);
-    Vec hips=origin+u*bob+sway;
+    Vec hips=origin+u*(bob-.165*scramble)+sway+f*(.043*scramble);
     Vec acrossHip=unit(x+f*(.156*reachPhase+.113*rest)+u*(.069*ease-.048*weight));
     Vec shoulderLine=unit(x-f*(.214*reachPhase+.142*ease-.046*weight));
-    Vec spine=unit(u+f*(.083+.077*motion+.091*run+.133*motion*grade+.037*air-.012*breath)
-                     -x*(.046*ease-.039*weight-.081*strafe*motion));
+    Vec spine=unit(u+f*(.083+.077*motion+.091*run+.133*motion*grade+.037*air-.012*breath+.84*scramble)
+                     -x*(.046*ease-.039*weight-.081*strafe*motion-.075*scramble*stride));
     Vec forward=unit(cross(spine,shoulderLine));
     Vec lateral=cross(forward,spine);
     Basis body{hips+(u-spine)*.953+u*(.004*breath),lateral,spine,forward};
@@ -650,7 +729,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     }
     // Use the same curved trouser sections for a bent or swimming leg.
     GroundPose legPose=pose;
-    legPose.down=std::max(pose.down,swim.amount);
+    legPose.down=std::max({pose.down,swim.amount,scramble});
     // Hip and shoulder rotations oppose each other. Let the hem lag
     // behind the waist and lift over the leading knee.
     auto drape=[&](double a,double y) {
@@ -671,6 +750,9 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         double flight=std::max(0.,weight*side);
         double step=progress<=quarter ? -std::copysign(covered/2.73,phase)*motion
                                : maximum*swing*(1.+.15*flight*flight);
+        // A stride is measured along the bank. Its horizontal projection
+        // gets shorter as the leading knee lifts toward the chest.
+        step/=sqrt(1.+travelGrade*travelGrade);
         // A side shuffle widens, then closes to a boot-width gap. Keep
         // each foot on its own side even through a diagonal reversal.
         double stance=.127*rest+.085*motion+.115*air+.19*std::abs(strafe)*motion;
@@ -680,12 +762,21 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                    +f*(step*advance+s*(.087*rest+.222*air)-.023*rest-.16*air);
         Vec footForward=unit(f+x*(.146*s+.156*motion*strafe));
         double toeRoll=smooth(.59,quarter,progress);
-        double tilt=toeRoll*(.221+.082*run)*swing*advance-.31*flight-.46*air;
-        Vec shoeAxis=unit(cross(footForward,ground));
-        Vec toe=cross(ground,shoeAxis);
-        Vec footUp=unit(ground-toe*tilt);
-        double level=std::clamp(-dot(offset,ground)/dot(ground,u),-.166,.176);
-        double clearance=std::max(.078*tilt,-.163*tilt)+arc*(.131+.032*grade)
+        double tilt=toeRoll*(.221+.082*run)*swing*advance*(1.-.8*scramble)-.31*flight-.46*air;
+        // Hold the ankle within a comfortable pitch and a narrower lateral
+        // roll. On steep slopes support the uphill edge of the sole (the
+        // toes on an ascent) and let the unloaded edge lift off the ground.
+        Vec wide=cross(footForward,u);
+        double pitchGrade=std::clamp(dot(gradient,footForward),-.40,.26);
+        double rollGrade=std::clamp(dot(gradient,wide),-.16,.16);
+        Vec sole=unit(u-footForward*pitchGrade-wide*rollGrade);
+        Vec shoeAxis=unit(cross(footForward,sole));
+        Vec toe=cross(sole,shoeAxis);
+        Vec footUp=unit(sole-toe*tilt);
+        double gap=dot(cross(footUp,shoeAxis),ground)/vertical;
+        double edge=fabs(dot(shoeAxis,ground))/vertical;
+        double level=std::clamp(dot(offset,gradient),-.166-.15*scramble,.176+.20*scramble);
+        double clearance=std::max(.078*gap,-.163*gap)+.047*edge+arc*(.131+.032*grade)
                         +air*(.06+.069*(1.-s)+.022*climb);
         Basis foot{origin+offset+u*(level+clearance),shoeAxis,footUp,cross(footUp,shoeAxis)};
         Vec ankle=foot.at(0,.092,-.002);
@@ -905,9 +996,12 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                     +(forward*sin(lowerAngle)-spine*cos(lowerAngle))*(.251-.036*air);
         Vec palm{};
         Basis grip{};
-        if(steering) grip=steeringGrip(pose.floor,s,shoulder,elbow,wrist);
+        if(steering) grip=steeringGrip(pose.floor,s,shoulder,elbow,wrist,steeringLock);
         else if(pose.down>0.) pose.arms(s,shoulder,elbow,wrist,palm);
         if(swim.amount>0.) swim.arms(s,body,shoulder,elbow,wrist);
+        double brace=0.;
+        if (scramble>0. && !(side==1 && peer.drawLight>0.))
+            brace=scrambleGrip(scramble,s,peer.stride,time,origin,ground,f,shoulder,elbow,wrist);
         // Reach back to the belt, then bring the lamp forward. Swing the
         // upper arm and forearm separately, preserving both bone lengths.
         Vec aim{};
@@ -1039,6 +1133,12 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         if (swim.amount>0.) handUp=unit(GroundPose::blend(handUp,unit(elbow-wrist-forward*.036),swim.amount));
         Vec handFront=unit(cross(handUp,lateral)-lateral*(s*(.239+.085*relax+.073*idle)));
         Vec handRight=unit(cross(handFront,handUp));
+        if (brace>0.) {
+            Vec uphill=unit(f-ground*dot(f,ground));
+            handUp=unit(GroundPose::blend(handUp,uphill*(-1.),brace));
+            Vec palmOut=GroundPose::blend(handRight,ground*s,brace);
+            handRight=unit(palmOut-handUp*dot(palmOut,handUp));
+        }
         if (swim.amount>0.) {
             // Present the broad palm on the pull, then feather the
             // hand through recovery as the elbow rises.
@@ -1062,8 +1162,8 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         } else {
             for(int k=0;k<4;k++) {
                 double z=.03-.02*k, r=.0108-.0006*k;
-                double tip=.167+(k==1?.008:0.)-.022*smooth(1.,3.,k)-.033*run;
-                double curl=(.023+.006*k+.018*run+.003*idle)*(1.-.67*swim.amount);
+                double tip=.167+(k==1?.008:0.)-.022*smooth(1.,3.,k)-.033*run*(1.-brace);
+                double curl=(.023+.006*k+.018*run+.003*idle)*(1.-.67*swim.amount)*(1.-.49*brace);
                 model.cord(glove,hand.front,{
                     {hand.at(.002*s,-.076,z),r,r*1.35},
                     {hand.at(.005*s,-.104,z),r,r*1.23},
@@ -1173,8 +1273,8 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     // between the scarf and the jaw as the head turns.
     model.form(body,skin,{{1.37,.068,.067,0,0,.81},{1.42,.055,.056,.002,0,.90},
         {1.447,.048,.051,.003,0,.94},{1.469,.044,.048,.005,0,.97},
-        {1.49,.043,.047,.008,0,.93},{1.51,.044,.048,.011,0,.82},
-        {1.536,.051,.056,.015,0,.80},{1.568,.06,.066,.018,0,.77}},32,0.,
+        {1.49,.043,.047,.008,0,.84},{1.51,.044,.048,.011,0,.76},
+        {1.536,.051,.056,.015,0,.76},{1.568,.06,.066,.018,0,.77}},40,0.,
         [](Vec& p,double& light,int,double a,double b) {
             double rise=smooth(1.406,1.54,p.y);
             double x=(fabs(a)-.19-.72*rise)/.22;
@@ -1339,8 +1439,17 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             headFront=cross(headUp,headRight);
         }
     }
+    if (belted && steering) {
+        // Undo the seated torso's forward lean, retaining chassis bank
+        // and road grade. Only the head turns with the camera.
+        auto aim=driverLook(peer.forward,peer.seatFront,unit(peer.foot));
+        headRight=x*cos(aim.yaw)-f*sin(aim.yaw);
+        Vec ahead=cross(u,headRight);
+        headUp=unit(u-ahead*aim.rise);
+        headFront=cross(headUp,headRight);
+    }
     if(swim.amount>0.) swim.head(headUp,headRight,headFront,look);
-    explorerHead(model,peer,body,headUp,headRight,headFront,lateral,forward,stride,weight);
+    explorerHead(model,peer,body,headUp,headRight,headFront,lateral,forward,stride,weight,exhale);
     if(pose.down>0.) pose.compress(m,firstVertex);
     if (atBench && peer.vehicleScale>0. && peer.vehicleScale!=1.) {
         // The seat contact already includes the hull scale. Scale just
@@ -1351,11 +1460,13 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         for (size_t i=firstVertex;i<m.vertices.size();++i)
             m.vertices[i].pos=resize(m.vertices[i].pos);
         if (light.power>0.) light.lens=resize(light.lens);
+        if (exhale) exhale->mouth=resize(exhale->mouth);
     }
     return light;
 }
-HandLight traveler(Mesh& mesh, const Chart& chart, const Visitor& peer, bool lowDetail) {
-    return dressTraveler(mesh,chart,peer,lowDetail,-1);
+HandLight traveler(Mesh& mesh, const Chart& chart, const Visitor& peer, bool lowDetail, BreathSource* exhale,
+                   double steeringLock) {
+    return dressTraveler(mesh,chart,peer,lowDetail,-1,exhale,steeringLock);
 }
 
 Mesh studioGear(int slot, uint32_t wardrobe) {

@@ -4,13 +4,17 @@
 #include "furniture.hpp"
 #include "forms.hpp"
 #include "tire_tracks.hpp"
+#include "suspension.hpp"
 #include <map>
 #include <optional>
 #include <tuple>
 #include <unordered_map>
 namespace skybox {
 inline bool automaticHeadlights(double sunHeight) { return sunHeight < .12; }
+struct WildlifeView;
 struct View {
+    const WildlifeView* wildlife = nullptr;
+    bool cockpit = false;
     Body body;
     double yaw = 0, pitch = -.105;
     double lens = 1.;
@@ -28,7 +32,8 @@ struct View {
     }
     Vec eye() const { return pivot() + cameraOffset; }
     Visitor self{};
-    int throttle = 0, steeringInput = 0;
+    int throttle = 0;
+    double steeringInput = 0;
     std::map<uint32_t,std::array<double,4>> carDoors;
     std::unordered_map<uint32_t,bool> vehicleLights;
     Forecasts fronts;
@@ -62,16 +67,22 @@ class Renderer {
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
     double clock = 0, lastLight = -1, cityCover = 0;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
+    GLuint coatMaps=0, fishMaps=0;
     struct Instance {
         Block block;
         bool distant;
         std::optional<bool> headlights{};
         bool entrance=false;
+        bool cockpit=false;
         bool operator==(const Instance&) const;
     };
     std::vector<Instance> boatCache;
     std::map<uint32_t,std::array<double,4>> lastDoors;
-    struct WheelPose { double distance=0., steer=0., coastUntil=-1.; Vec sprayVelocity{}; };
+    struct WheelPose {
+        double distance=0., steer=0., coastUntil=-1.;
+        Vec sprayVelocity{};
+        Suspension suspension{};
+    };
     std::map<uint32_t,WheelPose> drivers;
     TireTracks tracks;
     struct Bounds {
@@ -113,7 +124,11 @@ class Renderer {
     std::future<Landscape> job;
     std::vector<PlantRange> plantRanges;
     std::vector<uint64_t> whileBuilding;
+    Vec landscapeFocus{};
+    bool refreshPlants = false, refreshCards = false;
+    std::vector<uint8_t> stagedCards;
     std::shared_ptr<ClearedPlants> cleared = std::make_shared<ClearedPlants>();
+    ClearedPlants& editGarden();
     void accept(Landscape&& result, const Blocks& blocks);
     void lighting(const gl::Program& program);
     void project(const gl::Program&, const View&, double aspect);
@@ -123,8 +138,13 @@ public:
     Furniture furniture;
     Block editing{};
     std::vector<Vec> model;
-    void newGarden() { cleared = std::make_shared<ClearedPlants>(); whileBuilding.clear(); }
+    void newGarden() { cleared = std::make_shared<ClearedPlants>(); whileBuilding.clear(); refreshPlants=false; }
+    void updateGrowth(const Planet& p) {
+        planet.foliageRules=p.foliageRules;
+        refreshPlants=refreshCards=true;
+    }
     bool removePlant(uint64_t id, bool live);
+    bool restorePlant(uint64_t id, Vec point);
     bool canClearPlant() const { return cleared->size()<maxClearedPlants; }
     WildHit pickPlant(Vec eye, Vec camera, Vec ray, double range) const {
         return wildPlant(planet,chart,eye,camera,ray,range,*cleared);

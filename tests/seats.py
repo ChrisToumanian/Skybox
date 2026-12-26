@@ -118,7 +118,7 @@ def check(driver, passenger, other):
     print("PASS: driver-only movement, replicated headlights and spatial horn")
 
     for i in range(68):
-        cruise = move(driver, 0, car, 1, int(i > 48))
+        cruise = move(driver, 0, car, .62 if i < 15 else 1, .65 if i > 48 else 0)
         time.sleep(.017)
     distance = math.dist(position(cruise), position(start))
     assert distance > 2., cruise
@@ -146,6 +146,9 @@ def check(driver, passenger, other):
     board(passenger, 1, parked)
     driver.send("ASHORE")
     driver_exit = pose(driver, None, parked)
+    # An in-flight controller message after unseating should not walk or disconnect.
+    late = move(driver, None, parked, .35, -.22)
+    assert math.dist(position(driver_exit), position(late)) < .02
     time.sleep(.25)
     assert ["LIGHTS", car[1], "-1"] in sync(other)
     still_seated = move(passenger, 1, parked, 1)

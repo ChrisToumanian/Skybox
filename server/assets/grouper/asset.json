@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.grouper",
+  "name": "Coral Grouper",
+  "kind": "critter",
+  "config": "critter.json"
+}

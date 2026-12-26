@@ -1,0 +1,23 @@
+{
+  "model": "raptor",
+  "biomes": ["coast", "desert", "meadow", "forest", "island", "alpine", "dunes", "snow", "jungle"],
+  "spawnrate": 0.025,
+  "temperament": "shy",
+  "hopSpeed": 1.1,
+  "runSpeed": 12,
+  "fleeDistance": 12,
+  "roamRadius": 50,
+  "runChance": 0.08,
+  "size": 1,
+  "coats": {
+    "coast": "6C5143",
+    "desert": "8E6045",
+    "meadow": "765140",
+    "forest": "5A453B",
+    "island": "765849",
+    "alpine": "5E493B",
+    "dunes": "AA8157",
+    "snow": "CFC8BD",
+    "jungle": "514238"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.squirrels",
+  "name": "Squirrels",
+  "kind": "critter",
+  "config": "critter.json"
+}

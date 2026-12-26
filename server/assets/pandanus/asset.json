@@ -4,6 +4,13 @@
   "name": "Pandanus",
   "kind": "foliage",
   "species": "pandanus",
+  "spawn": {
+    "biomes": ["coast", "island", "jungle"],
+    "spawnrate": 1.9,
+    "size": 1,
+    "card": 2,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.23,
   "height": 4.2,
   "icon": "icon.png"

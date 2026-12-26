@@ -67,6 +67,8 @@ std::string AssetHost::diagnostics() { return run("host.objects.drain()"); }
 std::string AssetHost::scanAssets() {
     auto result = run("host.objects.poll()");
     if (!result.empty()) {
+        critters = run("host.objects.critters");
+        growth = run("host.objects.growth");
         enabled = run("str(int(host.objects.blocks is not None))") == "1";
         allowClear = !enabled || run("str(int(host.objects.blocks.config['allow_remove']))")=="1";
         tool = enabled ? run("host.objects.blocks.tool") : "0";

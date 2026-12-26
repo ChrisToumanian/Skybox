@@ -4,6 +4,13 @@
   "name": "Coastal Tree",
   "kind": "foliage",
   "species": "coastal-tree",
+  "spawn": {
+    "biomes": ["coast", "island", "jungle"],
+    "spawnrate": 2.5,
+    "size": 1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.21,
   "height": 4.8,
   "icon": "icon.png"

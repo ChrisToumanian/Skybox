@@ -4,6 +4,13 @@
   "name": "Fan Palm",
   "kind": "foliage",
   "species": "fan-palm",
+  "spawn": {
+    "biomes": ["coast", "island", "jungle"],
+    "spawnrate": 2.1,
+    "size": 1,
+    "card": 2,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.19,
   "height": 5.4,
   "icon": "icon.png"

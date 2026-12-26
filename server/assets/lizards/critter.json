@@ -1,0 +1,19 @@
+{
+  "model": "lizard",
+  "biomes": ["coast", "desert", "dunes", "island", "jungle"],
+  "spawnrate": 0.18,
+  "temperament": "shy",
+  "hopSpeed": 0.65,
+  "runSpeed": 3.2,
+  "fleeDistance": 3.8,
+  "roamRadius": 9,
+  "runChance": 0.15,
+  "size": 1,
+  "coats": {
+    "coast": "A39C71",
+    "desert": "B38359",
+    "dunes": "CCA775",
+    "island": "6A9A49",
+    "jungle": "4D905E"
+  }
+}

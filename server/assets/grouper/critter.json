@@ -1,0 +1,27 @@
+{
+  "model": "grouper",
+  "biomes": [
+    "island",
+    "jungle"
+  ],
+  "spawnrate": 0.054,
+  "schoolSize": [
+    1,
+    1
+  ],
+  "depth": [
+    2.0,
+    13.0
+  ],
+  "temperament": "shy",
+  "hopSpeed": 0.48,
+  "runSpeed": 2.45,
+  "fleeDistance": 2.5,
+  "roamRadius": 18,
+  "runChance": 0.04,
+  "size": 1,
+  "coats": {
+    "island": "FFFFFF",
+    "jungle": "FFFFFF"
+  }
+}

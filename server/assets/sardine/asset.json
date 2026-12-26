@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.sardine",
+  "name": "Pacific Sardine",
+  "kind": "critter",
+  "config": "critter.json"
+}

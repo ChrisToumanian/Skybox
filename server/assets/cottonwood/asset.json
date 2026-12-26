@@ -4,6 +4,13 @@
   "name": "Cottonwood",
   "kind": "foliage",
   "species": "cottonwood",
+  "spawn": {
+    "biomes": ["coast", "forest"],
+    "spawnrate": 0.9,
+    "size": 1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.24,
   "height": 7.6,
   "icon": "icon.png"

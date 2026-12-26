@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Skybox VERSION 0.10.0 LANGUAGES CXX)
+project(Skybox VERSION 0.11.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The first build targets 64-bit Windows.")
 endif()
@@ -36,6 +36,12 @@ add_test(NAME RegionTests COMMAND RegionTests)
 add_executable(PlantTests tests/plant_tests.cpp)
 target_link_libraries(PlantTests PRIVATE scenery)
 add_test(NAME PlantTests COMMAND PlantTests)
+add_executable(FishTests tests/fish_tests.cpp)
+target_link_libraries(FishTests PRIVATE scenery)
+add_test(NAME FishTests COMMAND FishTests)
+add_executable(WildlifeAudioTests tests/wildlife_audio_tests.cpp)
+target_link_libraries(WildlifeAudioTests PRIVATE scenery)
+add_test(NAME WildlifeAudioTests COMMAND WildlifeAudioTests)
 add_executable(TextureTests tests/texture_tests.cpp)
 target_link_libraries(TextureTests PRIVATE scenery)
 add_test(NAME TextureTests COMMAND TextureTests)
@@ -48,6 +54,13 @@ install(FILES server/world.yaml server/admins.yaml DESTINATION . COMPONENT Examp
 install(DIRECTORY src/client/shaders DESTINATION engine)
 install(FILES src/client/assets/skybox.png DESTINATION engine/assets)
 install(DIRECTORY src/client/assets/gear DESTINATION engine/assets)
+# Native wildlife models are also available to clients joining a remote world
+# whose local server packs have been removed. Both use the same source art.
+foreach(species bears wolves mountain-lions foxes squirrels deer
+                sardine anchovy mackerel snapper butterflyfish tang grouper barracuda mahi ray)
+  install(DIRECTORY server/assets/${species} DESTINATION engine/assets/wildlife
+          FILES_MATCHING PATTERN "*.owm" PATTERN "*.jpg" PATTERN "coat.png")
+endforeach()
 install(DIRECTORY src/client/audio DESTINATION engine)
 install(FILES LICENSE DESTINATION engine)
 install(DIRECTORY DESTINATION worlds)

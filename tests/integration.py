@@ -23,6 +23,18 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.analog_capable = self.world[-1] == "ANALOG"
+        if self.analog_capable:
+            self.world.pop()
+        self.wild_capable = self.world[-1] == "WILD"
+        if self.wild_capable:
+            self.world.pop()
+        self.undo_capable = self.world[-1] == "UNDO_DELETE"
+        if self.undo_capable:
+            self.world.pop()
+        self.turn_capable = self.world[-1] == "TURN"
+        if self.turn_capable:
+            self.world.pop()
         self.target_capable = self.world[-1] == "TARGET"
         if self.target_capable:
             self.world.pop()
@@ -66,6 +78,8 @@ class Client:
             self.blocks.append(line)
         self.seq = 0
         self.drain_region()
+        if self.undo_capable:
+            self.send("WATCHPLANTS")
         self.send("PREVIEWS")
         while (row := self.packet())[0] != "PREVIEWS_OK":
             self.events.append(row)

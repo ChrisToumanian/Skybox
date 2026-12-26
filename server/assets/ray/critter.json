@@ -1,0 +1,27 @@
+{
+  "model": "ray",
+  "biomes": [
+    "island",
+    "jungle"
+  ],
+  "spawnrate": 0.042,
+  "schoolSize": [
+    1,
+    1
+  ],
+  "depth": [
+    1.0,
+    9.0
+  ],
+  "temperament": "shy",
+  "hopSpeed": 0.78,
+  "runSpeed": 2.75,
+  "fleeDistance": 2.5,
+  "roamRadius": 18,
+  "runChance": 0.04,
+  "size": 1,
+  "coats": {
+    "island": "FFFFFF",
+    "jungle": "FFFFFF"
+  }
+}

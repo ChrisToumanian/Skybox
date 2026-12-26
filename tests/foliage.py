@@ -5,11 +5,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from integration import host, edit_pack
+from driving import sync
+from integration import Client, host, edit_pack
 
 
 def run(stage, path):
@@ -20,12 +22,23 @@ def run(stage, path):
     (path / "world.yaml").write_text(f"seed: 3081991\nradius_m: 45000\nport: {port}\n"
                                      "bind: 127.0.0.1\nmax_players: 4\nwalk_mps: 4.4\nsprint_mps: 6.4\nocean: true\n"
                                      "allow_teleport: true\n")
-    exe = Path(__file__).resolve().parents[1] / "build/Release/PlantTests.exe"
-    lines = subprocess.check_output([exe, "--clearing"], text=True).splitlines()
-    hits = [line for line in lines if line.startswith("UPROOT ")]
-    wanted = {line.split()[1] for line in hits[:-1]}
-    assert len(wanted) >= 2
+    exe = stage.parent / "native/Release/PlantTests.exe"
+    if not exe.exists():
+        exe = Path(__file__).resolve().parents[1] / "build/Release/PlantTests.exe"
     with host(path, port, "Watcher") as (a, b):
+        # Ask a separate subscriber for the exact species, rates and scale
+        # factors that this server uses to reproduce a clicked plant.
+        with closing(Client(port, "Botanist")) as probe:
+            probe.send("WATCHWILD")
+            growth = [r for r in sync(probe) if r[0].startswith("GROWTH")]
+        assert growth[0] == ["GROWTH_RESET"] and growth[-1] == ["GROWTH_END"]
+        masks = [bytes.fromhex(r[7]) for r in growth[1:-1]]
+        assert len(masks) == len(set(masks)) == 24 and all(len(m) == 128 for m in masks)
+        rules = "\n".join(" ".join(r[1:]) for r in growth[1:-1])
+        lines = subprocess.check_output([exe, "--growth"], input=rules, text=True).splitlines()
+        hits = [line for line in lines if line.startswith("UPROOT ")]
+        wanted = {line.split()[1] for line in hits[:-1]}
+        assert len(wanted) >= 2
         # A real key from the meadow cannot clear a plant from across the planet.
         a.send("GO Cove")
         a.read("ARRIVE")

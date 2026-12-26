@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.barracuda",
+  "name": "Great Barracuda",
+  "kind": "critter",
+  "config": "critter.json"
+}

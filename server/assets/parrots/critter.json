@@ -1,0 +1,16 @@
+{
+  "model": "parrot",
+  "biomes": ["jungle", "island"],
+  "spawnrate": 0.55,
+  "temperament": "shy",
+  "hopSpeed": 0.9,
+  "runSpeed": 9,
+  "fleeDistance": 7,
+  "roamRadius": 31,
+  "runChance": 0.12,
+  "size": 1,
+  "coats": {
+    "jungle": "299FBE",
+    "island": "DE553D"
+  }
+}

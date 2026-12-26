@@ -4,6 +4,13 @@
   "name": "Oak",
   "kind": "foliage",
   "species": "oak",
+  "spawn": {
+    "biomes": ["meadow", "forest"],
+    "spawnrate": 2,
+    "size": 1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.26,
   "height": 5.8,
   "icon": "icon.png"

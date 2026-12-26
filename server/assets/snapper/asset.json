@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.snapper",
+  "name": "Yellowtail Snapper",
+  "kind": "critter",
+  "config": "critter.json"
+}

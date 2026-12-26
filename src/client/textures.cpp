@@ -144,18 +144,29 @@ std::vector<uint8_t> strata() {
     octave(warp, 35, .16f, rng);
     octave(crust, 64, .40f, rng);
     octave(crust, 173, .24f, rng);
-    // Offset each horizontal slice by the local dip of the beds and
-    // fracture them along two sets of diagonal bedding planes.
-    for (int frequency=4;frequency<=128;frequency*=2) {
+    // Vary the strike and period of each bed. Reusing integer shears on
+    // every octave lined up ridges in both diagonals, visible as a lattice
+    // even in the snow mask. Warp both coordinates continuously on a torus
+    // so the height gradients don't pick up whole-texel steps either.
+    auto sampleLayer=[](const Field& layer,float u,float v) {
+        const int x=int(std::floor(u)),y=int(std::floor(v));
+        float s=u-x,t=v-y;
+        float a=layer[at(x,y)],b=layer[at(x,y+1)];
+        return (a+(layer[at(x+1,y)]-a)*s)*(1-t)+(b+(layer[at(x+1,y+1)]-b)*s)*t;
+    };
+    struct Bed {int frequency,xx,xy,yx,yy;};
+    constexpr Bed beds[]={{6,1,1,-1,1},{9,2,-1,1,1},{17,1,0,1,2},
+                          {29,1,2,-1,1},{61,2,1,-1,1},{109,1,-1,1,1}};
+    for (auto [frequency,xx,xy,yx,yy]:beds) {
         Field layer(pixels);
-        octave(layer, frequency, 1.f, rng);
-        float scale=5.3f/frequency;
+        octave(layer,frequency,1.f,rng);
+        float scale=6.1f/frequency;
         for (int y=0;y<size;y++) for (int x=0;x<size;x++) {
             int k=at(x,y);
-            int u=2*x+y+int(24.f*warp[k]);
-            int v=y+int(20.f*warp[at(y,x)]);
-            // Integer shears wrap across both boundaries.
-            float a=layer[at(u,v)], b=layer[at(y+x,2*y-x)];
+            float u=x+28.f*warp[k]+8.f*warp[at(x+87,y-114)];
+            float v=y+22.f*warp[at(y,x)];
+            float a=sampleLayer(layer,xx*u+xy*v,yx*u+yy*v);
+            float b=sampleLayer(layer,u+89.f,v-u+71.f);
             float ridge=.25f-std::abs(a+.20f*b);
             lift[k]+=scale*(ridge+.29f*b);
             bedding[k]+=std::sqrt(scale)*(.36f*ridge+.19f*b);

@@ -1,0 +1,18 @@
+{
+  "model": "wolf",
+  "biomes": ["meadow", "forest", "alpine", "snow"],
+  "spawnrate": 0.011,
+  "temperament": "shy",
+  "hopSpeed": 1.8,
+  "runSpeed": 8.6,
+  "fleeDistance": 12,
+  "roamRadius": 38,
+  "runChance": 0.045,
+  "size": 1,
+  "coats": {
+    "meadow": "877560",
+    "forest": "70675D",
+    "alpine": "AFA697",
+    "snow": "D5D5CC"
+  }
+}

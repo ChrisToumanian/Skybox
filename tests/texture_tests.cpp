@@ -1,6 +1,7 @@
 #include "client/textures.hpp"
 #include "client/model_shade.hpp"
 #include "client/wheels.hpp"
+#include "client/suspension.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -45,9 +46,64 @@ static void checkModelShade() {
     shadeModel(m);
     if (m.vertices[0].material.z!=0) throw std::runtime_error("glass blocked ambient light");
 }
+static void checkSuspension() {
+    using namespace skybox;
+    Planet p;
+    for (double turn:{-1.55,0.,1.55}) for(double tilt:{-1.52,-.235,0.,.55,1.52}) {
+        Frame frame;
+        auto aim=driverLook(frame.forward(turn,tilt),frame.forward(0.),frame.y);
+        if (aim.rise<0. || aim.rise>.275 || (aim.rise>0.)!=(tilt>0.) ||
+            fabs(aim.yaw)>.256 || (turn && aim.yaw*turn<=0.))
+            throw std::runtime_error("driver gaze followed camera below windshield or turned too far");
+    }
+    const double road=p.radius+2000.; // Elevated road isolates the four tyre probes from terrain.
+    assets[25].kind=24;
+    assets[25].half={1.1495,1.05125,2.522};
+    Block car{1,{0.,road+assets[25].half.y,0.},{},1.,50};
+    Block deck{2,{0.,road-.5,0.}};
+    deck.stretch={40.,1.,40.};
+    Block step{3,{.96,road-.442,1.5}};
+    const Blocks flat{deck};
+    auto patch=tyreSupport(p,car,{deck,step},.96,-1.493,1.493);
+    for (int i=0;i<4;++i)
+        if (fabs(patch[i]-(i==3?.058:0.))>1.e-5)
+            throw std::runtime_error("raised road joint lifted the wrong tyre");
+    for (auto paint : {0x20232B,0x79AA74,0xFFB01C,0x203653}) for (int hz : {30,120}) {
+        assets[25].color=paint;
+        Body driver;
+        Suspension ride;
+        double t=0.;
+        auto frame=[&] {
+            t+=1./hz;
+            ride.step(car,p,flat,&car,&driver,t,1./hz,true);
+            for (double offset : ride.travel)
+                if (!(offset>-.151 && offset<.111)) throw std::runtime_error("suspension overtravel");
+        };
+        frame();
+        for (int i=0;i<hz/2;++i) {driver.velocity.z+=9./hz; frame();}
+        if (ride.chassis.axes.z.y<.013) throw std::runtime_error("no squat under acceleration");
+        for (int i=0;i<hz/2;++i) {driver.velocity.z-=9./hz; frame();}
+        if (ride.chassis.axes.z.y>-.013) throw std::runtime_error("no dive under braking");
+        driver.carMotion.airTicks=1;
+        driver.velocity.y=-6.;
+        for (int i=0;i<hz;++i) frame();
+        if (ride.travel[2]>-.08) throw std::runtime_error("no airborne droop");
+        driver={};
+        double low=0., high=0.;
+        for (int i=0;i<hz*2;++i) {
+            frame();
+            low=std::min(low,ride.chassis.center.y-car.center.y);
+            high=std::max(high,ride.chassis.center.y-car.center.y);
+        }
+        if (low>-.03 || high<.001 || fabs(ride.travel[2])>.001)
+            throw std::runtime_error("missing landing compression, rebound or settling");
+    }
+    assets[25]={};
+}
 int main() {
     try {
         checkModelShade();
+        checkSuspension();
         for (int input : {-1,1}) for (double travel : {-.1,.1}) {
             using namespace skybox;
             Frame before, after;

@@ -4,6 +4,13 @@
   "name": "White Daisies",
   "kind": "foliage",
   "species": "white-daisies",
+  "spawn": {
+    "biomes": ["meadow", "alpine"],
+    "spawnrate": 120,
+    "size": 1,
+    "card": 3,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.19,
   "height": 0.46,
   "icon": "icon.png"

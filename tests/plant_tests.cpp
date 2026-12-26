@@ -86,6 +86,47 @@ static void groundFloraCheck() {
     }
 }
 
+static void seaweedCheck() {
+    for (auto species:{"kelp","seagrass"}) {
+        Mesh nearPlant, farPlant;
+        require(plants::specimen(nearPlant,species,.86,0.) &&
+                plants::specimen(farPlant,species,.86,80.),"missing aquatic specimen");
+        require(farPlant.vertices.size()<=40 && nearPlant.vertices.size()<=480,
+                "aquatic mesh too dense");
+        for (const auto* mesh:{&nearPlant,&farPlant}) {
+            double top=0.;
+            for (auto index:mesh->indices) {
+                require(index<mesh->vertices.size(),"bad aquatic mesh index");
+                const auto& v=mesh->vertices[index];
+                require(int(v.material.x)==plants::Kelp && Vec(v.normal).length2()>.99,
+                        "bad ribbon normal or current material");
+                require(v.uv.z>=0. && (v.uv.y>0. || v.uv.z==0.),"moving seaweed root");
+                top=std::max(top,double(v.pos.y));
+            }
+            require(fabs(top-.43)<1.e-5,"aquatic pack height changed with detail level");
+        }
+    }
+
+    Planet p;
+    Body b=destination(p,Region::Coast);
+    // A player some distance from a chart rebase sees tilted local water.
+    // Test the entire sideways sway envelope against the deepest trough.
+    Chart chart{orient(unit(b.axes.y+b.axes.x*.048),b.axes.x),b.foot};
+    auto scene=buildLandscape(p,chart,{0.,0.,-28.});
+    Vec origin=chart.toLocal({});
+    bool shallow=false, tall=false;
+    for (const auto& v:scene.terrain.vertices) {
+        if (int(v.material.x)!=plants::Kelp) continue;
+        Vec d=Vec(v.pos)-origin;
+        double drift=.87*v.uv.z; // vegetation.glsl. Vertical sway is always down.
+        Vec bound{fabs(d.x)+drift,d.y,fabs(d.z)+.35*drift};
+        require(bound.length()<p.radius-.185,"wild seaweed breaches a wave trough");
+        if (v.uv.y==0. && p.radius-d.length()<1.2) shallow=true;
+        if (v.uv.z>.33) tall=true;
+    }
+    require(shallow && tall,"missing shallow grass or long kelp on the shelf");
+}
+
 static Mesh garden(double distance) {
     Mesh m;
     for (uint32_t i = 1; i <= 24; ++i) {
@@ -128,6 +169,18 @@ static void groveCheck() {
     for (size_t i = 0; i < seen.size(); ++i) {
         require(seen[i] > 0, "unreachable tree species");
         auto form = TreeForm(i);
+        Mesh cards;
+        plants::treeCards(cards,{},9.,231,form,.23,4);
+        require(cards.vertices.size()<=36 && !cards.indices.empty(),"tree cards exceeded skyline budget");
+        bool buried=false, canopy=false;
+        for (auto index:cards.indices) {
+            require(index<cards.vertices.size(),"bad tree card index");
+            const auto& v=cards.vertices[index];
+            require(Vec(v.normal).length()>.98 && Vec(v.pos).length()<17.,"invalid tree card");
+            buried |= v.pos.y<-.1;
+            canopy |= int(v.material.x)==plants::Brush && v.pos.y>1.5;
+        }
+        require(buried && canopy,"missing tree root or configured canopy card");
         if (form < TreeForm::Conifer)
             continue;
         Mesh a, b, farTree;
@@ -218,9 +271,126 @@ static void stretchedBlockCheck() {
     }
 }
 
-static void clearingCheck(bool report) {
+static void packAtlasCheck() {
+    FoliageRule a{5,511,6.,1.,0,1}, b=a;
+    require(plants::packAtlas({a}).empty(),"native cards should not require a pack atlas");
+    a.silhouette=b.silhouette=std::string(256,'0');
+    a.silhouette.front()='8'; // top left
+    b.silhouette.back()='1';  // bottom right, same species in another pack
+    require(a.assignLayer(0) && b.assignLayer(191),"valid silhouette rejected");
+    const auto atlas=plants::packAtlas({b,a});
+    auto pixel=[&](int x,int y) { return 2*(y*plants::textureSize+x); };
+    int top=pixel(16,47), bottom=pixel(15*64+47,11*64+16);
+    require(atlas.size()>size_t(bottom+1),"last layer missing from pack atlas");
+    for (size_t i=0; i<atlas.size(); i+=2) {
+        bool filled=i==size_t(top) || i==size_t(bottom);
+        require(atlas[i]==(filled ? 255 : 0) && (atlas[i+1]>0)==filled,
+                "wrong mask orientation, pack overlap or pigment in transparent pixel");
+    }
+    b.silhouette[17]='x';
+    require(!b.assignLayer(1),"invalid hex in pack silhouette accepted");
+}
+
+static void perchCheck(const Planet& p, const Landscape& scene) {
+    // Use an actual rendered parent, not its understory siblings.
+    const PlantRange* parent=nullptr;
+    Vec root{};
+    scenery::scatterCells(p,unit(scene.chart.origin),8.5,30.,3,
+        [&](Vec n,double,double,double,scenery::Random rng) {
+            if (parent) return;
+            for (const auto& range:scene.plants) if (range.id==rng.cell) {
+                parent=&range;
+                root=surface(p,n);
+                break;
+            }
+        });
+    require(parent!=nullptr,"no parent tree near the test chart");
+    auto hit=treePerch(p,root,{});
+    require(hit.id==parent->id && dot(hit.point-root,unit(root))>1.,"missing elevated perch");
+    Vec at=scene.chart.toLocal(hit.point);
+    bool attached=false;
+    for (size_t i=0;i<parent->count;++i) {
+        auto& vertex=scene.terrain.vertices[scene.terrain.indices[parent->first+i]];
+        if ((Vec(vertex.pos)-at).length()<.03) attached=true;
+    }
+    require(attached,"perch is detached from the rendered tree");
+
+    // Isolate this tree near the lookup boundary. The search radius must
+    // not act as a draw distance and shrink its canopy.
+    Vec edge=surface(p,unit(root+northFrame(unit(root)).x*11.75));
+    ClearedPlants cleared;
+    scenery::scatterCells(p,unit(edge),8.5,12.,3,
+        [&](Vec,double,double,double,scenery::Random rng) {
+            if (rng.cell!=hit.id) cleared.insert(rng.cell);
+        });
+    auto repeat=treePerch(p,edge,cleared);
+    require(repeat.id==hit.id && (repeat.point-hit.point).length()<.001,"perch changed with search distance");
+    cleared.insert(hit.id);
+    require(!treePerch(p,edge,cleared).id,"cleared parent still offers a perch");
+}
+
+static void growthCheck() {
+    Planet p;
+    Body b=destination(p,Region::Meadow);
+    Chart chart{b.axes,b.foot};
+    // Only two species can grow here. Include a disabled species and one
+    // restricted to open dunes where terrain scatter is suppressed.
+    p.foliageRules={{5,511,6.,1.,0x00FF00,1}, {35,511,735.,1.,0x0000FF,7},
+                    {3,511,0.,1.,0,2}, {4,1<<6,100.,1.,0,2}};
+    for (int i=0;i<2;++i) {
+        p.foliageRules[i].silhouette=std::string(256,i ? 'a' : 'F');
+        require(p.foliageRules[i].assignLayer(i),"could not assign pack card");
+    }
+    auto scene=buildLandscape(p,chart,{});
+    perchCheck(p,scene);
+    int trees=0, grasses=0;
+    for (const auto& range:scene.plants) {
+        int type=int(range.id>>46)/6;
+        if (type!=3 && type!=4) continue;
+        if ((range.id&15)!=0) continue;
+        auto& mesh=scene.terrain;
+        require(size_t(range.first)+range.count<=mesh.indices.size(),"scatter range outside mesh");
+        auto& vertex=mesh.vertices[mesh.indices[range.first]];
+        double distance=hypot(vertex.pos.x,vertex.pos.z);
+        if (distance<20. || (type==3 ? distance>184. : distance>77.)) {
+            float offset=distance<20. ? 0.f : type==3 ? 2.f : 4.f;
+            for (size_t j=0; j<range.count; ++j) {
+                const auto& v=mesh.vertices[mesh.indices[range.first+j]];
+                if (v.material.x<plants::Spruce || v.material.x>=plants::Blade) continue;
+                require(v.uv.x>=offset && v.uv.x<=offset+1.f && v.uv.y>=0 && v.uv.y<=1,
+                        "native or distant leaf UV outside its assigned card");
+            }
+        }
+        if (type==3 && distance>184.) {
+            bool matched=false;
+            for (size_t j=0;j<range.count;++j) {
+                auto mat=mesh.vertices[mesh.indices[range.first+j]].material;
+                if (int(mat.x)==plants::Fir && mat.y>.3 && mat.z==0.) matched=true;
+            }
+            require(matched && range.count<=60,"far tree did not use the pack cutout and tint");
+            ++trees;
+        }
+        if (type==4 && distance>77.) {
+            require(range.count==6 && int(vertex.material.x)==plants::Sedge &&
+                    vertex.material.y==0. && vertex.material.z>.3,"grass did not thin to one tinted card");
+            ++grasses;
+        }
+    }
+    require(trees>0 && grasses>0,"missing outer vegetation rings");
+}
+
+static void clearingCheck(bool report, bool configured=false) {
     using namespace std::chrono;
-    const Planet p;
+    Planet p;
+    if (configured) {
+        FoliageRule r;
+        while (std::cin>>r.species>>r.biomes>>r.spawnrate>>r.size>>r.color>>r.card>>r.silhouette) {
+            r.layer=-1;
+            require(r.assignLayer(p.foliageRules.size()),"invalid plant silhouette");
+            p.foliageRules.push_back(r);
+        }
+        require(std::cin.eof() && !p.foliageRules.empty(),"expected server growth rules");
+    }
     const Body b=destination(p,Region::Meadow);
     Chart chart{b.axes,b.foot};
     ClearedPlants removed;
@@ -240,7 +410,7 @@ static void clearingCheck(bool report) {
                              <<picked.point.y<<' '<<picked.point.z<<'\n';
     }
     require(removed.size()>=2,"no distinct meadow plants picked");
-    if (!report) return;
+    if (!report || configured) return;
     auto measure=[&](const ClearedPlants& cleared) {
         auto start=steady_clock::now();
         auto scene=buildLandscape(p,chart,{},cleared);
@@ -260,11 +430,13 @@ static void clearingCheck(bool report) {
 }
 int main(int argc, char** argv) {
     try {
-        if (argc==2 && std::string(argv[1])=="--clearing") {
-            clearingCheck(true);
+        if (argc==2 && (std::string(argv[1])=="--clearing" || std::string(argv[1])=="--growth")) {
+            clearingCheck(true,std::string(argv[1])=="--growth");
             return 0;
         }
         clearingCheck(false);
+        packAtlasCheck();
+        growthCheck();
         stretchedBlockCheck();
         groveCheck();
         auto map = plants::foliageAtlas();
@@ -281,6 +453,7 @@ int main(int argc, char** argv) {
             require(n > 500 && n < 120000, "missing foliage cutout");
         landscapeCheck();
         groundFloraCheck();
+        seaweedCheck();
         auto a = garden(4), b = garden(4), farMesh = garden(96);
         require(a.vertices.size() == b.vertices.size() && a.indices == b.indices,
                 "non-repeatable plant geometry");

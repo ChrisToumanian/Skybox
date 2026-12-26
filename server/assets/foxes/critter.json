@@ -1,0 +1,19 @@
+{
+  "model": "fox",
+  "biomes": ["meadow", "desert", "forest", "alpine", "snow"],
+  "spawnrate": 0.035,
+  "temperament": "shy",
+  "hopSpeed": 1.6,
+  "runSpeed": 7,
+  "fleeDistance": 9,
+  "roamRadius": 30,
+  "runChance": 0.06,
+  "size": 1,
+  "coats": {
+    "meadow": "D2753B",
+    "desert": "CF9864",
+    "forest": "B85431",
+    "alpine": "AD5D3B",
+    "snow": "EEEDE6"
+  }
+}

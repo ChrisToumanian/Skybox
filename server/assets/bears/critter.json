@@ -1,0 +1,18 @@
+{
+  "model": "bear",
+  "biomes": ["meadow", "forest", "alpine", "snow"],
+  "spawnrate": 0.006,
+  "temperament": "neutral",
+  "hopSpeed": 1.1,
+  "runSpeed": 6,
+  "fleeDistance": 10,
+  "roamRadius": 34,
+  "runChance": 0.025,
+  "size": 1,
+  "coats": {
+    "meadow": "734B37",
+    "forest": "49342E",
+    "alpine": "775038",
+    "snow": "967254"
+  }
+}

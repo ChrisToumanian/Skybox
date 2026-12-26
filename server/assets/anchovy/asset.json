@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.anchovy",
+  "name": "Silver Anchovy",
+  "kind": "critter",
+  "config": "critter.json"
+}

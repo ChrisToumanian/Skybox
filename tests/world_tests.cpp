@@ -3,6 +3,7 @@
 #include "doors.hpp"
 #include "scenery.hpp"
 #include "seating.hpp"
+#include "client/editor.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace skybox;
@@ -40,6 +41,187 @@ static void checkFacePlacement(const Planet& p, const Body& site) {
             }
         }
     }
+}
+static void checkFaceStretch(const Planet& p) {
+    // A moved and tilted preview still transmits offsets in its original frame.
+    EditTool base;
+    base.source = {7, {0., p.radius+8., 0.}, {}, 1.25, 0, 0, {2., 1., .5}};
+    base.offset = {.32, -.17, .48};
+    base.rotation = .72;
+    base.tilt = -.31;
+    base.preview = transformed(base.source, base.offset, base.rotation, base.tilt);
+    auto project = [](EditTool& e) {
+        e.pickedPoint = e.preview.center;
+        Body camera{{}, e.preview.center + Vec{0., -1.68, 6.}};
+        e.project(1920, 1080, camera, 0., 0.);
+    };
+    auto direction = [](const EditTool& e, int face) {
+        return e.stretchDirections[face%3] * (face < 3 ? 1. : -1.);
+    };
+    auto pull = [&](EditTool& e, int face, bool shift) {
+        Vec d = direction(e, face);
+        Vec start = (e.center+d*124.)*e.scale;
+        e.start(EditTool::firstStretch+face, int(start.x), int(start.y), shift);
+        return [&, start, d](double distance) {
+            Vec end = start + d*(distance*e.scale);
+            e.drag(int(end.x), int(end.y));
+        };
+    };
+    // Looking squarely at a face collapses an axis. Looking along a
+    // diagonal projects two different edges onto the same screen line.
+    for (double yaw : {0., .7853981633974483, -.7853981633974483}) {
+        EditTool e;
+        e.preview = e.source = transformed(base.source, {}, yaw, 0.);
+        project(e);
+        for (int face=0; face<6; ++face) {
+            Vec tip = e.center + direction(e,face)*124.;
+            check(e.hit(tip.x, tip.y, EditTool::stretchMode)==EditTool::firstStretch+face,
+                  "stretch handle hidden behind another face");
+        }
+    }
+    project(base);
+    const Block& b = base.preview;
+    for (int face=0; face<6; ++face) {
+        EditTool e = base;
+        auto drag = pull(e, face, false);
+        Vec normal = face%3==0 ? b.axes.x : face%3==1 ? b.axes.y : b.axes.z;
+        if (face>=3) normal = normal*-1.;
+        const Vec fixed = b.center - normal*b.support(normal);
+        for (double distance : {44., -9., -500., 0.}) {
+            drag(distance);
+            const Block& next = e.preview;
+            check((next.center-normal*next.support(normal)-fixed).length()<1.e-7,
+                  "opposite stretch face drifted");
+            Vec delta = b.axes.world(next.halfExtents()-b.halfExtents());
+            check(cross(delta,normal).length()<1.e-7, "stretch changed a perpendicular dimension");
+            check((transformed(e.source,e.offset,e.rotation,e.tilt).center-next.center).length()<1.e-7,
+                  "server offset would move stretched preview");
+            if (distance>0.) check(next.support(normal)>b.support(normal), "pulling outward shrank the face");
+            if (distance<0.) check(next.support(normal)<b.support(normal), "pulling inward grew the face");
+            if (distance==-500.) check(fabs(EditTool::component(next.stretch,face%3)-minStretch)<1.e-8,
+                                       "face did not clamp at minimum thickness");
+        }
+        check((e.preview.stretch-b.stretch).length()<1.e-8, "returning to press position lost initial shape");
+    }
+    const Vec foot = b.center - b.axes.y*b.halfExtents().y;
+    for (int face : {0, 4, 5}) {
+        EditTool e = base;
+        auto drag = pull(e, face, true);
+        for (double distance : {50., -30., 3000., -3000., 0.}) {
+            drag(distance);
+            double factor = e.preview.stretch.x/b.stretch.x;
+            check(validStretch(e.preview.stretch) && (e.preview.stretch-b.stretch*factor).length()<1.e-7,
+                  "proportional stretch distorted a non-cubic shape");
+            check((e.preview.center-b.axes.y*e.preview.halfExtents().y-foot).length()<1.e-7,
+                  "proportional stretch lifted the base");
+            check(distance>0. ? factor>1. : distance<0. ? factor<1. : fabs(factor-1.)<1.e-8,
+                  "proportional drag reversed or drifted");
+        }
+    }
+    base.resize(1, 2.125);
+    check(base.centimetres(1)=="212.5" &&
+          (base.preview.center-b.axes.y*base.preview.halfExtents().y-foot).length()<1.e-7,
+          "entered height moved the lower face");
+}
+static void checkEditSnapping(const Planet& p) {
+    const double degree = acos(-1.)/180.;
+    const Frame north = northFrame(unit({.43,.71,-.58}));
+    for (int slot : {0, 3}) {
+        Block level{7, north.y*(p.radius+8.), north, 1., slot*2};
+        // Reselect a tilted, turned piece, then rotate it again before pressing Shift.
+        EditTool base;
+        base.source = transformed(level, {}, 19*degree, -27*degree);
+        base.rotation = 6*degree;
+        base.tilt = 4*degree;
+        base.preview = transformed(base.source, {}, base.rotation, base.tilt);
+        base.pickedPoint = level.center;
+        Body camera{north, level.center + north.z*6. - north.y*1.68};
+        base.project(1920, 1080, camera, 0., 0.);
+        for (int handle : {3, 5}) {
+            EditTool e = base;
+            const auto& ring = e.rings[handle==3 ? 0 : 1];
+            auto point = [&](double angle) {
+                return (e.center + ring.at(angle*degree*ring.sign))*e.scale;
+            };
+            Vec start = point(0.);
+            auto rotate = [&](double delta, double yaw, double tilt, double tolerance = 1.e-8) {
+                Vec end = point(delta);
+                e.drag(int(lround(end.x)), int(lround(end.y)));
+                Frame expected = transformed(level, {}, yaw*degree, tilt*degree).axes;
+                check((e.preview.axes.x-expected.x).length()<tolerance &&
+                      (e.preview.axes.y-expected.y).length()<tolerance,
+                      "editor rotation lost absolute heading or horizon tilt");
+            };
+            e.start(handle, int(lround(start.x)), int(lround(start.y)), true);
+            if (handle==3) {
+                rotate(19., 45., -23.);
+                rotate(-25., 0., -23.);
+                rotate(158., 180., -23.);
+            } else {
+                rotate(-20., 25., -45.);
+                rotate(22., 25., 0.);
+                rotate(127., 25., 105.);
+            }
+            // A new ordinary drag must release the snap. Allow for whole cursor pixels.
+            e.start(handle, int(lround(start.x)), int(lround(start.y)));
+            rotate(10., handle==3 ? 190. : 25., handle==5 ? 115. : -23., .04);
+        }
+
+        // Face the source diagonally so a free screen drag moves all three local axes.
+        base.offset = {.03, -.03, .03};
+        base.preview = transformed(base.source, base.offset, base.rotation, base.tilt);
+        const Frame& f = base.source.axes;
+        camera = Body{f, base.preview.center + unit(f.x+f.z)*6. - f.y*1.68};
+        base.project(1920, 1080, camera, -45*degree, 0.);
+        auto move = [&](int handle, Vec delta, Vec expected) {
+            EditTool e = base;
+            e.start(handle, 960, 540, true);
+            Vec pixels = delta * (e.pixels*e.scale);
+            e.drag(960+int(lround(pixels.x)), 540+int(lround(pixels.y)));
+            check((e.offset-expected).length()<1.e-8 &&
+                  (e.preview.center-e.source.center-f.world(expected)).length()<1.e-8,
+                  "Shift move missed the source-relative 10 cm grid");
+        };
+        move(0, base.directions[0]*.29, {.3, -.03, .03});
+        move(1, base.directions[1]*-.29, {.03, -.3, .03});
+        move(2, base.directions[2]*.29, {.03, -.03, .3});
+        move(4, {.26*sqrt(2.), .26, 0.}, {.3, -.3, -.2});
+    }
+}
+static void checkOverlapPlacement(const Planet& p, const Body& site) {
+    const Frame& f = site.axes;
+    Block wall{101, site.foot + f.y * 15., f};
+    Body viewer{f, wall.center + f.z * 4. - f.y * 1.68};
+    // The aim ray clears the neighbour, but the new piece crosses its edge.
+    Block neighbour{102, wall.center + f.x * .73 + f.z, f};
+    for (int slot : {0, tv}) {
+        auto hit = aim(viewer, 0., 0., p, {wall, neighbour}, 1., 7., slot, false, 2);
+        const auto& piece = hit.preview;
+        check(hit.target == wall.id && hit.canPlace && solidsIntersect(piece, neighbour),
+              "static overlap prevented placement");
+        check(!solidsIntersect(piece, wall) &&
+                  (piece.center - hit.point - f.z * piece.support(f.z)).length() < 1.e-5,
+              "turned piece lost flush face contact");
+        check(canBuildAt(piece, {neighbour}, p) && !canFit(piece, {neighbour}, p),
+              "overlap permission leaked into strict fit");
+    }
+
+    constexpr int vehicleSlot = 56;
+    const auto saved = assets[vehicleSlot];
+    for (int kind : {20, 24}) {
+        assets[vehicleSlot].kind = kind;
+        assets[vehicleSlot].half = {.5, .5, .5};
+        neighbour.finish = vehicleSlot * 2;
+        auto hit = aim(viewer, 0., 0., p, {wall, neighbour}, 1., 7.);
+        check(hit.target == wall.id && !hit.canPlace && !canBuildAt(neighbour, {hit.preview}, p),
+              "vehicle overlap allowed");
+    }
+    assets[vehicleSlot] = saved;
+
+    Block pillar{103, site.foot - f.y * 1., f, 1., 0, 0, {1., 3., 1.}};
+    check(canBuildAt(pillar, {}, p) && !canFit(pillar, {}, p), "partly embedded pillar rejected");
+    pillar.center = pillar.center - f.y;
+    check(!canBuildAt(pillar, {}, p), "completely buried pillar accepted");
 }
 static void checkStructuralSnapping(const Planet& p) {
     // Deliberately mix the catalog slots. It is the package kind that
@@ -434,8 +616,8 @@ static void checkMovement(const Planet& p) {
 }
 static void checkSlopes(const Planet& p) {
     auto site = destination(p, Region::Desert);
-    bool steep = false, rock = false, downhill = false;
-    for (int i = 0; i < 12000 && (!steep || !rock || !downhill); ++i) {
+    bool steep = false, rock = false, downhill = false, scramble = false;
+    for (int i = 0; i < 12000 && (!steep || !rock || !downhill || !scramble); ++i) {
         Vec up = unit(site.foot + site.axes.x * (int(hash32(i) % 300) - 150) +
                       site.axes.z * (int(hash32(i + 1) % 270) - 135));
         auto f = northFrame(up);
@@ -459,6 +641,23 @@ static void checkSlopes(const Planet& p) {
                 move(walker,m,p,{});
                 check(dot(walker.velocity,walker.axes.y)>6.,"jump on descending terrain");
                 downhill = true;
+            }
+        }
+        if (!scramble && normal.length()>1.15 && normal.length()<1.30 && ground-q.length()<.001) {
+            // Find a continuous bank above the old walking limit, excluding
+            // ledges and boulders that could be mistaken for a climb.
+            Vec ahead=unit(q+unit(normal)*.16);
+            double rise=surface(p,ahead).length()-ground;
+            if (rise>.18 && rise<.21 && walkRadius(p,ahead)-ground-rise<.001) {
+                Body walker{f,q};
+                Motion m;
+                m.forward=1;
+                m.yaw=atan2(dot(normal,f.x),-dot(normal,f.z));
+                for (int j=0;j<3;++j) move(walker,m,p,{});
+                check(walker.foot.length()>ground+.05 && walker.velocity.length2()==0.,
+                      "did not scramble up a climbable bank");
+                check((walker.foot-q).length()<.9*3.*tick*p.walk,"sprinted up a steep bank");
+                scramble=true;
             }
         }
         if (!steep && normal.length() > 1.7 && ground - q.length() < .001) {
@@ -493,8 +692,8 @@ static void checkSlopes(const Planet& p) {
             }
         }
     }
-    check(steep && rock && downhill, "failed to exercise slope and boulder traversal");
-    std::cout << "Steep terrain and natural boulder traversal passed.\n";
+    check(steep && rock && downhill && scramble, "failed to exercise slope and boulder traversal");
+    std::cout << "Steep terrain, scrambling and natural boulder traversal passed.\n";
 }
 static void checkEnvironment(Planet p) {
     p.hour=12;
@@ -702,6 +901,26 @@ static void checkAutomobile(const Planet& p) {
         else check(slip>2. && slip<6. && -dot(f.x,car.axes.z)>.7 && driver.velocity.length()>20.,
                    "speed-sensitive controlled slide");
     }
+
+    // Analog steering, gas and braking must not quantize to keyboard states.
+    auto sampleDriver=[&](double throttle,double steering,bool brake) {
+        car=road[1];
+        driver=occupied(car);
+        if (brake) driver.velocity=f.z*10.;
+        Motion input;
+        input.forward=throttle;
+        input.strafe=steering;
+        input.sprint=brake;
+        advance(24,input);
+        return std::pair<double,double>{driver.velocity.length(),-dot(car.axes.z,f.x)};
+    };
+    auto half=sampleDriver(.5,.5,false);
+    auto full=sampleDriver(1.,1.,false);
+    check(half.first>1. && half.first<.65*full.first && half.second>0. &&
+          half.second<.6*full.second,"partial throttle and steering");
+    auto light=sampleDriver(-.25,0.,true);
+    auto heavy=sampleDriver(-1.,0.,true);
+    check(light.first>heavy.first+1. && light.first<9.7,"partial trigger braking");
 
     // The level deck and shallow curb must be traversable. The thin wall
     // and other cars should stop the vehicle even at maximum speed.
@@ -1207,6 +1426,8 @@ int wmain() {
         checkCoastalDriving();
         checkEnvironment(p);
         checkExpedition(p);
+        checkFaceStretch(p);
+        checkEditSnapping(p);
         checkStructuralSnapping(p);
         checkPackSeats(p);
         checkFurnitureClearance(p);
@@ -1313,6 +1534,7 @@ int wmain() {
         p.ocean = false;
         auto a = spawn(p, 5678, {}), b = spawn(p, 5678, {});
         checkFacePlacement(p, a);
+        checkOverlapPlacement(p, a);
         check((a.foot - b.foot).length() < 1e-9, "repeatability");
         Planet other = p;
         other.seed++;

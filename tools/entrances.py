@@ -13,7 +13,7 @@ import zipfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pack
-from venice_mesh import Mesh
+from starter_villa import Mesh
 from venice_cafe import sweep
 from venice_windows import band, boss, curve, pane, relief
 
@@ -71,7 +71,7 @@ def casing(m, style, r):
                 m.box((s*(r+.061),1.17,d*.133),(.036,1.962,.016),23,bevel=.007)
             elif style=="oasis":
                 for y in (.33,.377,1.977,2.024):
-                    m.box((x,y,d*.136),(.139,.02,.024),20)
+                    m.box((x,y,d*.136),(.139,.02,.024),31,bevel=.003)
         m.box((x,.129,0),(.18,.158,.311),trim,bevel=.01)
         m.box((x,.217,0),(.18,.033,.318),inset,bevel=.006)
         m.box((x,2.232,0),(.18,.115,.301),trim,bevel=.013)
@@ -87,7 +87,7 @@ def casing(m, style, r):
             m.box((0,2.39,d*.131),(width-.046,.025,.018),inset,bevel=.006)
             if style=="oasis":
                 for i in range(-3,4):
-                    m.box((i*.124,2.337,d*.132),(.052,.052,.014),20,roll=pi/4)
+                    m.box((i*.124,2.337,d*.132),(.052,.052,.014),31,roll=pi/4,bevel=.004)
 
 
 def hardware(m, style, latch, side):
@@ -96,14 +96,22 @@ def hardware(m, style, latch, side):
     for d in (-1,1):
         if style=="oasis":
             m.box((latch,1.128,d*.068),(.147,.147,.032),7,roll=pi/4,bevel=.011)
+            for sign in (-1,1):
+                m.box((latch+sign*.067,1.128,d*.085),(.022,.022,.008),11,roll=pi/4,bevel=.003)
             m.box((latch,1.13,d*.1),(.043,.043,.052),11,bevel=.009)
             sweep(m,[(latch+.064*cos(i*tau/18),1.072+.064*sin(i*tau/18),
                       d*(.127-.009*sin(i*tau/18))) for i in range(19)],.011,11,7)
             continue
         m.box((latch,1.071,d*.049),(.068,.29,.024),iron,bevel=.011)
         for y in (.951,1.193):
-            m.box((latch,y,d*.063),(.016,.016,.009),24,roll=pi/4)
-        m.box((latch,.991,d*.063),(.013,.033,.01),15)
+            sweep(m,[(latch,y,d*z) for z in (.061,.064,.067)],[.009,.009,.006],45,8,True)
+            m.box((latch,y,d*.067),(.011,.002,.001),7,roll=side*.31)
+        # A turned key bezel, dark keyway and a separate escutcheon at
+        # the base of the handle. Both are in the moving leaf's frame.
+        sweep(m,[(latch,1.,d*z) for z in (.059,.065,.068)],[.024,.024,.019],11,12,True)
+        sweep(m,[(latch,1.006,d*z) for z in (.067,.069)],.009,7,9,True)
+        m.box((latch,.993,d*.069),(.009,.017,.002),7)
+        sweep(m,[(latch,1.11,d*z) for z in (.059,.071)],.027,iron,12,True)
         if style=="villa":
             sweep(m,[(latch+side*x,y,d*z) for x,y,z in
                      ((0,1.11,.055),(0,1.11,.099),(.016,1.11,.113),
@@ -166,7 +174,7 @@ def panels(m, style, x, w):
     if style=="oasis":
         for i in range(5):
             m.box((x+(i-2)*(w-.105)/5,1.17,.044),((w-.105)/5-.002,2.1,.023),
-                  20 if i%3 else 5,bevel=.005)
+                  31 if i%3 else 5,bevel=.005)
         for y in (.166,.858,1.356,2.174):
             m.box((x,y,.057),(w-.012,.087,.044),8,bevel=.008)
             for i in range(-2,3):
@@ -178,7 +186,7 @@ def panels(m, style, x, w):
                     r=.185 if not k%2 else .09
                     return x+r*cos(k*pi/8),y+r*sin(k*pi/8),.078
                 m.tri(tip(i),tip(i+1),(x,y,.116),11 if i%2 else 23)
-            m.box((x,y,.117),(.047,.047,.01),20,roll=pi/4)
+            m.box((x,y,.117),(.047,.047,.01),31,roll=pi/4,bevel=.005)
     else:
         for y,h in ((.534,.696),(1.57,1.166)):
             relief(m,x,y,.039,w-.155,h,.018,11,6)
@@ -205,6 +213,11 @@ def model(key):
             woodwork(m,style,x,width,s)
         else:
             panels(m,style,x,width)
+        # A narrow overlap stops daylight between paired leaves without
+        # changing the clear opening or leaving a central post when open.
+        if double and s<0:
+            m.box((-.004,1.17,-.055),(.039,2.216,.029),9 if style!="oasis" else 8,bevel=.005)
+            m.box((-.008,1.17,-.071),(.009,2.177,.006),11)
         hardware(m,style,x-s*(width/2-(.122 if style=="oasis" else .063)),s)
         for y in (.28,1.17,2.07):
             m.profile(s*r,.04,[(y-.078,0),(y-.078,.021),(y+.078,.021),(y+.078,0)],7,8)

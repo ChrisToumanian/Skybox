@@ -4,6 +4,11 @@
 #include "plants.hpp"
 #include "textures.hpp"
 #include "wheels.hpp"
+#include "rabbit_mesh.hpp"
+#include "mammal_mesh.hpp"
+#include "fish_mesh.hpp"
+#include "fauna_mesh.hpp"
+#include "wildlife_view.hpp"
 #include <chrono>
 
 namespace skybox {
@@ -13,6 +18,16 @@ namespace {
 void texture(int i, GLuint tex) {
     ActiveTexture(texture0 + i);
     glBindTexture(GL_TEXTURE_2D, tex);
+}
+// Match the cold and melt-line masks in scene.frag. Use the terrain beneath
+// each avatar so jumping and individual patches of rock don't change climate.
+double snowAt(const Planet& planet, Vec foot) {
+    if (!planet.ocean) return 0.;
+    const Sample ground = sample(planet, unit(foot));
+    const double cold = 1. - smooth(.302, .414, ground.heat);
+    const double meltLine = 42. + 169. * ground.heat;
+    const double cover = cold * smooth(meltLine - 13., meltLine + 28., ground.height);
+    return smooth(.05, .50, cover);
 }
 void detailTexture(GLuint& id, int slot, GLenum format, const std::vector<uint8_t>& pixels) {
     glGenTextures(1, &id);
@@ -46,8 +61,10 @@ Renderer::Renderer() {
     glGenTextures(1, &foliageMap);
     texture(3, foliageMap);
     const auto& leaves = plants::foliageAtlas();
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::textureSize, plants::textureSize, 0, 0x8227,
-                 GL_UNSIGNED_BYTE, leaves.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::textureSize, 2*plants::textureSize, 0, 0x8227,
+                 GL_UNSIGNED_BYTE, nullptr);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, plants::textureSize, plants::textureSize, 0x8227,
+                    GL_UNSIGNED_BYTE, leaves.data());
     GenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -73,6 +90,8 @@ Renderer::~Renderer() {
     glDeleteTextures(1, &cloudMap);
     glDeleteTextures(1, &groundMap);
     glDeleteTextures(1, &rockMap);
+    glDeleteTextures(1, &coatMaps);
+    glDeleteTextures(1, &fishMaps);
 }
 void Renderer::resize(int w, int h) {
     width = w;
@@ -100,6 +119,9 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     editing = {};
     modelNormals = smoothModel(model);
     whileBuilding.clear();
+    landscapeFocus = body.foot;
+    refreshPlants = refreshCards = false;
+    stagedCards=plants::packAtlas(planet.foliageRules);
     incoming.reset();
     staged.clear();
     drivers.clear();
@@ -121,11 +143,13 @@ void Renderer::reloadModels(const Planet& p, const Blocks& blocks) {
     modelNormals = smoothModel(model);
     changed(blocks, 4);
 }
-bool Renderer::removePlant(uint64_t id, bool live) {
-    if (!id || cleared->size()>=maxClearedPlants) return false;
+ClearedPlants& Renderer::editGarden() {
     // A terrain worker may still be using the pre-edit snapshot.
     if (cleared.use_count()!=1) cleared=std::make_shared<ClearedPlants>(*cleared);
-    if (!cleared->insert(id).second) return false;
+    return *cleared;
+}
+bool Renderer::removePlant(uint64_t id, bool live) {
+    if (!id || cleared->size()>=maxClearedPlants || !editGarden().insert(id).second) return false;
     if (live) {
         if (job.valid() || incoming) whileBuilding.push_back(id);
         for (const auto& range : plantRanges) {
@@ -137,7 +161,35 @@ bool Renderer::removePlant(uint64_t id, bool live) {
     }
     return true;
 }
+bool Renderer::restorePlant(uint64_t id, Vec point) {
+    if (!id || !editGarden().erase(id)) return false;
+    // If the worker started before removal, its original mesh already
+    // contains the plant. Cancel the queued index-buffer patch.
+    auto queued = std::find(whileBuilding.begin(), whileBuilding.end(), id);
+    if (queued != whileBuilding.end()) {
+        whileBuilding.erase(queued);
+        return true;
+    }
+    // Otherwise the indices were zeroed or the root was omitted altogether.
+    // Rebuild the latest requested ring asynchronously, even while stationary.
+    // Outside the tree ring, only the ID changes. Allow a margin for
+    // contacts on branches away from their roots.
+    if ((unit(point) - unit(landscapeFocus)).length() * planet.radius < treeRange+30.)
+        refreshPlants = true;
+    return true;
+}
 void Renderer::accept(Landscape&& result, const Blocks& blocks) {
+    // Publish the masks with the matching mesh. A pack reload may reorder
+    // the layer IDs while the previous ring is still being drawn.
+    if (!stagedCards.empty()) {
+        texture(3,foliageMap);
+        int rows=int(stagedCards.size()/(2*plants::textureSize));
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,plants::textureSize,plants::textureSize,rows,0x8227,
+                        GL_UNSIGNED_BYTE,stagedCards.data());
+        GenerateMipmap(GL_TEXTURE_2D);
+        stagedCards.clear();
+        dirty=true;
+    }
     chart = result.chart;
     lastCenter = result.center;
     plantRanges=std::move(result.plants);
@@ -171,6 +223,7 @@ bool Renderer::Instance::operator==(const Instance& other) const {
     auto equal = [](Vec x, Vec y) { return x.x == y.x && x.y == y.y && x.z == y.z; };
     return a.id == b.id && a.finish == b.finish && a.paint == b.paint && a.size == b.size &&
            headlights == other.headlights && distant == other.distant && entrance==other.entrance &&
+           cockpit==other.cockpit &&
            equal(a.center,b.center) && equal(a.stretch,b.stretch) &&
            equal(a.axes.x,b.axes.x) && equal(a.axes.y,b.axes.y) && equal(a.axes.z,b.axes.z);
 }
@@ -480,12 +533,22 @@ void Renderer::lighting(const Program& p) {
     p.set("radius", planet.ocean ? planet.radius : 0.);
 }
 void Renderer::project(const Program& p, const View& v, double aspect) {
-    Vec front = chart.axes.local(v.body.axes.forward(v.yaw, v.pitch));
-    Vec right = chart.axes.local(v.body.axes.world({cos(v.yaw), 0, sin(v.yaw)}));
+    Vec eye=v.eye();
+    Frame frame=v.body.axes;
+    if (v.cockpit) {
+        auto it=drivers.find(v.self.seatId);
+        if (it!=drivers.end() && it->second.suspension.chassis.id) {
+            const auto& car=it->second.suspension.chassis;
+            frame={car.axes.x*-1.,car.axes.y,car.axes.z*-1.};
+            eye=driverEye(car,v.self.vehicleSeat);
+        }
+    }
+    Vec front = chart.axes.local(frame.forward(v.yaw, v.pitch));
+    Vec right = chart.axes.local(frame.world({cos(v.yaw), 0, sin(v.yaw)}));
     p.set("front", front);
     p.set("rightDir", right);
     p.set("upDir", cross(right, front));
-    p.set("eye", chart.toLocal(v.eye()));
+    p.set("eye", chart.toLocal(eye));
     p.set("scale", viewScale*v.lens);
     p.set("aspect", aspect);
     lighting(p);
@@ -591,6 +654,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         auto setting=v.vehicleLights.find(boat.id);
         if (distant && setting==v.vehicleLights.end()) continue;
         Instance instance{boat,distant};
+        instance.cockpit=v.cockpit && boat.id==v.self.seatId;
         if (automobile(boat.finish/2))
             instance.headlights=setting!=v.vehicleLights.end() ? setting->second :
                 automaticHeadlights(dot(solar,unit(boat.center)));
@@ -638,7 +702,28 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             steeringChanged=true;
         }
     }
-    if (afloat != boatCache || lastDoors!=v.carDoors || slip>0. || steeringChanged) {
+    // Keep boatCache on the authoritative wheel plane. Never feed the
+    // sprung pose back into steering, distance measurement or prediction.
+    bool springsChanged=false;
+    unsigned nearbyProbes=0;
+    for (const auto& item : afloat) {
+        const auto& car=item.block;
+        if (!automobile(car.finish/2)) continue;
+        auto& ride=drivers.at(car.id).suspension;
+        const bool local=car.id==v.self.seatId;
+        const double range=(car.center-v.eye()).length2();
+        if (!local && range>45.*45.) {
+            springsChanged|=ride.chassis.id!=0;
+            ride={};
+            continue;
+        }
+        const auto before=std::find_if(boatCache.begin(),boatCache.end(),
+            [&](const auto& i) { return i.block.id==car.id; });
+        const bool probe=local || (range<24.*24. && nearbyProbes++<3);
+        springsChanged|=ride.step(car,planet,blocks,before==boatCache.end()?nullptr:&before->block,
+                                  car.id==driver?&v.body:nullptr,clock,dt,probe);
+    }
+    if (afloat != boatCache || lastDoors!=v.carDoors || slip>0. || steeringChanged || springsChanged) {
         lastDoors=v.carDoors;
         Mesh hulls, glass;
         for (const auto& i : afloat) {
@@ -664,8 +749,10 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             }
             const auto first=hulls.vertices.size();
             auto doors=v.carDoors.find(car.id);
-            furniture.add(hulls,chart,car,i.distant,wheels.distance,wheels.steer,
-                          doors==v.carDoors.end() ? nullptr : &doors->second);
+            const auto& ride=wheels.suspension;
+            furniture.add(hulls,chart,ride.chassis.id?ride.chassis:car,i.distant,wheels.distance,wheels.steer,
+                          doors==v.carDoors.end() ? nullptr : &doors->second,-1.,
+                          i.cockpit?v.body.velocity.length():-1.,ride.chassis.id?&ride.travel:nullptr);
             // Keep the instance's fractional paint seed. The two higher
             // ranges distinguish unlit and lit optics from parked lamps.
             for (size_t j=first;j<hulls.vertices.size();++j) {
@@ -706,7 +793,13 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     lightY = cross(lightX, sun);
     double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
     Vec center = chart.toLocal(v.body.foot);
-    if (!job.valid() && !incoming && (center - lastCenter).length() > 9.) {
+    if (!job.valid() && !incoming && (refreshPlants || (center - lastCenter).length() > 9.)) {
+        landscapeFocus = v.body.foot;
+        refreshPlants = false;
+        if (refreshCards) {
+            stagedCards=plants::packAtlas(planet.foliageRules);
+            refreshCards=false;
+        }
         rebasing = center.length() > std::min(850., planet.radius * .072);
         Chart next = rebasing ? Chart{v.body.axes, v.body.foot} : chart;
         job = std::async(std::launch::async,
@@ -763,20 +856,64 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         drawObjects({shadowFocus,{},{1,.117,0},{0,.047,1},0,40.});
         dirty = false;
     }
-    const bool thirdPerson = v.cameraOffset.length2() > 0;
-    const double mobileSpan=v.self.driving ? std::max(1.24,4.2*v.self.vehicleScale) :
+    const bool thirdPerson = !v.cockpit && v.cameraOffset.length2() > 0;
+    double mobileSpan=v.self.driving ? std::max(1.24,4.2*v.self.vehicleScale) :
         drivers.empty() ? 1.24*std::max(1.,v.self.vehicleScale) : 12.;
     const bool mobileShadow=thirdPerson || !drivers.empty();
-    const bool drawPeople = mobileShadow || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
+    struct AnimalFootprint { Vec origin, axis; double d; };
+    std::array<AnimalFootprint,6> pads{};
+    int padCount=0;
+    bool castWild=false;
+    const bool wildlife = v.wildlife && !v.wildlife->animals.empty() && !v.studio;
+    const bool drawPeople = wildlife || mobileShadow || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
     // Keep the local beam plus the two nearest lamps, independently of how
     // many users are connected. A distant player still has a glowing lens.
     HandLight hand{}, nearby[2]{};
     double distance[2]={38.*38.,38.*38.};
+    struct Puff { BreathSource source; Vec phase; };
+    std::array<Puff, 16> breath;
+    size_t puffCount = 0;
+    const double snowFraction = rain > .01 ? snowAt(planet,v.body.foot) : 0.;
     if (drawPeople) {
         avatars.vertices.clear();
         avatars.indices.clear();
+        auto drawTraveler = [&](const Visitor& who, bool distant=false) {
+            BreathSource lips;
+            auto wheel=drivers.find(who.seatId);
+            Visitor seated;
+            const Visitor* rider=&who;
+            if (who.driving && wheel!=drivers.end() && wheel->second.suspension.chassis.id) {
+                const auto& car=wheel->second.suspension.chassis;
+                seated=who;
+                seated.foot=car.center;
+                seated.seat=car.axes.world(seatOffset(car,who.vehicleSeat));
+                seated.seatUp=car.axes.y;
+                seated.seatFront=car.axes.z;
+                rider=&seated;
+            }
+            auto light=traveler(avatars,chart,*rider,distant,&lips,wheel!=drivers.end()?wheel->second.steer:0.);
+            // Follow the chest's idle cycle, just after maximum inhalation.
+            const double age=fmod(clock+who.id*.827,6.28318530718/1.59)-1.20;
+            if (v.studio || !planet.ocean || distant || who.enclosed || who.swim>.05 ||
+                age<0. || age>1.35 || puffCount==breath.size()) return light;
+            const Vec mouth=chart.toWorld(lips.mouth);
+            const double range=(mouth-v.eye()).length2();
+            if (range>=14.*14. || mouth.length()<planet.radius+.09) return light;
+            const double snow=(&who==&v.self && rain>.01) ? snowFraction : snowAt(planet,who.foot);
+            if (snow>.01)
+                breath[puffCount++]={lips,{age,snow*(1.-smooth(49.,196.,range)),who.movement}};
+            return light;
+        };
         if (v.studio && v.studioGear) avatars=*v.studioGear;
-        else if (thirdPerson && !v.self.enclosed) hand=traveler(avatars, chart, v.self);
+        else if (thirdPerson && !v.self.enclosed) hand=drawTraveler(v.self);
+        else if (v.cockpit && driver) {
+            for (const auto& i:boatCache) if (i.block.id==driver) {
+                const auto& wheels=drivers.at(driver);
+                const auto& sprung=wheels.suspension.chassis;
+                firstPersonDriver(avatars,chart,v.self,sprung.id?sprung:i.block,wheels.steer);
+                break;
+            }
+        }
         else if (v.self.drawLight>0.) {
             Vec right=chart.axes.local(v.body.axes.world({cos(v.yaw),0,sin(v.yaw)}));
             hand=firstPersonLight(avatars,v.self,chart.toLocal(v.eye()),right,
@@ -786,17 +923,84 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         for (auto& peer : v.visitors) {
             if (peer.enclosed) continue;
             double d=(peer.foot-v.eye()).length2();
-            auto light=traveler(avatars, chart, peer,d>22.*22.);
+            auto light=drawTraveler(peer,d>22.*22.);
             if (light.power<=0. || d>=distance[1]) continue;
             int idx=d<distance[0] ? 0 : 1;
             if (!idx) { nearby[1]=nearby[0]; distance[1]=distance[0]; }
             nearby[idx]=light;
             distance[idx]=d;
         }
+        const GLsizei wildFirst=GLsizei(avatars.indices.size());
+        if (wildlife) {
+            const auto camera=Clip::camera(v,chart,aspect);
+            auto color=[](unsigned c){return Vec{double(c>>16),double(c>>8&255),double(c&255)}/255.;};
+            for (const auto& [id,a]:v.wildlife->animals) {
+                const auto& species=v.wildlife->models[a.type];
+                double t=a.duration>0 ? std::clamp((v.seconds-a.start)/a.duration,0.,1.) : 1.;
+                const bool fish=aquatic::fish(species.kind);
+                Vec pos=fish ? aquatic::position(a.from,a.to,a.bend,t) : a.from+(a.to-a.from)*t;
+                if (a.lift>0.) pos=pos+unit(pos)*(a.lift*4.*t*(1.-t));
+                Vec foot=chart.toLocal(pos);
+                Bounds box;
+                box.include(foot,(!species.parts.empty() ? 4. : species.kind ? 2.5 : .55)*a.size);
+                if (!camera.sees(box)) continue;
+                Vec vertical=unit(pos);
+                auto basis=northFrame(vertical);
+                Vec forward=chart.axes.local(basis.x*sin(a.yaw)+basis.z*cos(a.yaw));
+                Vec up=chart.axes.local(vertical);
+                if (a.startNormal.length2()>.5) {
+                    up=chart.axes.local(unit(a.startNormal*(1.-t)+a.endNormal*t));
+                    forward=unit(forward-up*dot(forward,up));
+                }
+                const double range2=(pos-v.eye()).length2();
+                bool distant=range2>13.*13.;
+                const double distance2=(pos-v.body.foot).length2();
+                if (distance2<10.*10.) {
+                    castWild=true;
+                    mobileSpan=std::max(mobileSpan,distance2<16. ? 6. : 12.);
+                }
+                if (range2<11.*11. && species.kind<7) {
+                    static constexpr double radius[]={.24,1.28,.86,.97,.59,.148,.78};
+                    const double span=radius[species.kind]*a.size;
+                    const int slot=padCount<6 ? padCount++ : int(std::max_element(pads.begin(),pads.end(),
+                        [](const auto& a,const auto& b){return a.d<b.d;})-pads.begin());
+                    if (pads[slot].d==0. || range2<pads[slot].d)
+                        pads[slot]={foot,forward*span,range2};
+                }
+                double speed=(fish || t<1) && a.duration>0 ? (a.to-a.from).length()/a.duration : 0.;
+                double idle=v.seconds+id*1.61;
+                if (fish) {
+                    Vec tangent=aquatic::tangent(a.from,a.to,a.bend,t);
+                    if (tangent.length2()>1.e-8) {
+                        forward=chart.axes.local(unit(tangent));
+                        up=unit(up-forward*dot(up,forward));
+                    }
+                    drawFish(avatars,species.kind,foot,forward,up,color(a.coat),speed,idle,a.size,sqrt(range2));
+                } else if (species.kind>=7) {
+                    double flight=a.lift>0. ? smooth(0.,.12,t)*(1.-smooth(.82,1.,t)) : 0.;
+                    drawFauna(avatars,species.kind,foot,forward,up,color(a.coat),t,speed,idle,distant,a.size,flight,a.groundBird && (!a.lift || t>=1.));
+                } else if (species.kind) {
+                    drawMammal(avatars,species.kind,foot,forward,up,color(a.coat),t,speed,idle,distant,a.size,(pos-v.eye()).length()/a.size);
+                } else if (species.parts.empty()) {
+                    drawRabbit(avatars,foot,forward,up,color(a.coat),t,speed,idle,distant,a.size,species.ears,species.tail);
+                } else {
+                    auto right=cross(forward,up);
+                    for (auto& part:species.parts) {
+                        Vec c=part.center;
+                        double lift=4.*t*(1.-t);
+                        if (part.bone) c.y+=lift*.09;
+                        if (part.bone>=2) c.z+=lift*(part.bone==2 ? .075 : -.075);
+                        auto at=foot+(right*c.x+up*c.y+forward*c.z)*a.size;
+                        drawCritterPart(avatars,at,right,up,forward,part.halfSize*a.size,
+                                        color(part.color ? part.color : a.coat),distant);
+                    }
+                }
+            }
+        }
         people.upload(avatars);
         // The car moves even while the sun is paused. Reuse the local
         // character map to ground the wheels without refreshing the city.
-        if (mobileShadow && sun.y > .01) {
+        if ((mobileShadow || castWild) && sun.y > .01) {
             BindFramebuffer(framebuffer, travelerShadow.fbo);
             glViewport(0,0,travelerShadow.res,travelerShadow.res);
             glClear(GL_DEPTH_BUFFER_BIT);
@@ -805,6 +1009,11 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             depth.set("center",center+Vec{0,.94,0});
             depth.set("span",mobileSpan);
             if (!drivers.empty()) boats.draw();
+            if (castWild) {
+                BindVertexArray(people.vao);
+                glDrawElements(GL_TRIANGLES,GLsizei(avatars.indices.size())-wildFirst,GL_UNSIGNED_INT,
+                               reinterpret_cast<void*>(size_t(wildFirst)*sizeof(uint32_t)));
+            }
             if (thirdPerson && localCount) {
                 BindVertexArray(people.vao);
                 glDrawElements(GL_TRIANGLES,localCount,GL_UNSIGNED_INT,nullptr);
@@ -886,6 +1095,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("grain", 0);
     scene.set("alpineAir",double(alpineAir));
     scene.set("sandAir",sandAir);
+    scene.set("snowFraction",snowFraction);
     scene.set("eyeHeight",v.eye().length()-planet.radius);
     // Linearize longitude and northing in the current tangent chart. Use
     // doubles for the planet-scale offset, retaining mm detail on the GPU.
@@ -909,7 +1119,13 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("localFoot", chart.toLocal(v.body.foot));
     scene.set("thirdPerson", int(thirdPerson));
     scene.set("mobileSpan", mobileSpan);
-    scene.set("mobileCars", int(!drivers.empty()));
+    scene.set("mobileCars", int(!drivers.empty() || castWild));
+    scene.set("padCount",padCount);
+    for (int i=0;i<padCount;++i) {
+        auto slot="["+std::to_string(i)+"]";
+        scene.set(("padOrigin"+slot).c_str(),pads[i].origin);
+        scene.set(("padAxis"+slot).c_str(),pads[i].axis);
+    }
     // A small soft contact under each chassis keeps the parked cars
     // grounded in deep shade. Keep only the nearest footprints.
     std::vector<std::pair<double,const Block*>> footprints;
@@ -935,7 +1151,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // to draw each driver. Limit the per-pixel cost for busy intersections.
     std::vector<std::pair<double,const Block*>> headlights;
     for (const auto& item : boatCache) if (item.headlights.value_or(false)) {
-        const auto& car=item.block;
+        const auto& sprung=drivers.at(item.block.id).suspension.chassis;
+        const auto& car=sprung.id?sprung:item.block;
         double d=car.id==v.self.seatId ? 0. : (car.center-v.eye()).length2();
         double reach=20.+45.*car.size;
         if (d<reach*reach) headlights.emplace_back(d,&car);
@@ -973,6 +1190,14 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("groundMap", 5);
     texture(11,rockMap);
     scene.set("rockMap",11);
+    ActiveTexture(texture0+14);
+    if (!coatMaps) coatMaps=loadCoatMaps();
+    glBindTexture(0x8C1A,coatMaps);
+    scene.set("coatMaps",14);
+    ActiveTexture(texture0+15);
+    if (!fishMaps) fishMaps=loadCoatMaps(true);
+    glBindTexture(0x8C1A,fishMaps);
+    scene.set("fishMaps",15);
     scene.set("tileColor", planet.tile);
     scene.set("leaves", 3);
     scene.set("nearMap", 1);
@@ -1030,7 +1255,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
         preview.draw();
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-        scene.set("propAlpha", v.fade*(v.hit.canPlace ? .72 : -.52));
+        scene.set("propAlpha", v.fade*(v.hit.canPlace ? .72 : .36));
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthFunc(GL_EQUAL);
         preview.draw();
@@ -1060,7 +1285,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // when the pixel behind it is sky. Compare against resolved scene
     // depth after aerial perspective, then blend at output resolution.
     double level = v.eye().length() - planet.radius;
-    if (!v.studio && (rain > .01 || sprayCount || (planet.ocean && level < .25))) {
+    if (!v.studio && (rain > .01 || sprayCount || puffCount || (planet.ocean && level < .25))) {
         particles.use();
         project(particles, v, aspect);
         texture(6, shelter.depth);
@@ -1073,17 +1298,6 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         particles.set("viewport",Vec{double(w),double(h),0.});
         particles.set("depthTex",1);
         if (rain > .01 && (!planet.ocean || level > -.25)) {
-            // Match the cold and melt-line masks in scene.frag. Use the
-            // terrain beneath the player so jumping, roofs and individual
-            // patches of exposed rock don't change the precipitation.
-            double snowFraction = 0.;
-            if (planet.ocean) {
-                const Sample ground = sample(planet, unit(v.body.foot));
-                const double cold = 1. - smooth(.302, .414, ground.heat);
-                const double meltLine = 42. + 169. * ground.heat;
-                const double cover = cold * smooth(meltLine - 13., meltLine + 28., ground.height);
-                snowFraction = smooth(.05, .50, cover);
-            }
             particles.set("snowFraction", snowFraction);
             particles.set("water", 0);
             glDrawArrays(GL_TRIANGLES, 0, 6 * 33400);
@@ -1101,6 +1315,16 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             particles.set("tyreAxle",chart.axes.local(car.axes.z)*(.63*r.z));
             particles.set("tyreSpeed",chart.axes.local(drivers.at(car.id).sprayVelocity));
             glDrawArrays(GL_TRIANGLES,0,6*4*256);
+        }
+        if (puffCount && level>0.) {
+            particles.set("water",3);
+            particles.set("breathNoise",2); // noiseMap still bound from the finish pass
+            for (size_t i=0;i<puffCount;++i) {
+                particles.set("mouth",breath[i].source.mouth);
+                particles.set("exhale",breath[i].source.forward);
+                particles.set("breathPhase",breath[i].phase);
+                glDrawArrays(GL_TRIANGLES,0,6*8);
+            }
         }
     }
     if (!channels.indices.empty() && (!planet.ocean || level>0)) {

@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.tang",
+  "name": "Blue Tang",
+  "kind": "critter",
+  "config": "critter.json"
+}

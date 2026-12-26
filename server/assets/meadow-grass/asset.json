@@ -4,6 +4,13 @@
   "name": "Meadow Grass",
   "kind": "foliage",
   "species": "meadow-grass",
+  "spawn": {
+    "biomes": ["coast", "meadow", "forest", "island", "alpine", "jungle"],
+    "spawnrate": 390,
+    "size": 1,
+    "card": 3,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.2,
   "height": 0.44,
   "icon": "icon.png"

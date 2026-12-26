@@ -4,6 +4,13 @@
   "name": "Scots Pine",
   "kind": "foliage",
   "species": "scots-pine",
+  "spawn": {
+    "biomes": ["forest", "alpine"],
+    "spawnrate": 1.2,
+    "size": 1,
+    "card": 0,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.17,
   "height": 7.1,
   "icon": "icon.png"

@@ -192,7 +192,10 @@ void main(){
             float core=exp(-lateral*lateral)+.116*exp(-.083*lateral*lateral);
             float trail=exp(-max(0.,along)*15.)*smoothstep(-.002,.001,along);
             float head=length(q)/.0027;
-            glow+=vec3(.824,.905,1.)*meteorPower*(1.61*exp(-head*head)+core*trail);
+            // The head and the tail both pass behind cirrus and cumulus.
+            // A trace of night sky still lights clouds, but never the streak.
+            float clearSky=(1.-smoothstep(.015,.67,cloud.a))*(1.-smoothstep(.0,.42,silk));
+            glow+=vec3(.824,.905,1.)*meteorPower*clearSky*(1.61*exp(-head*head)+core*trail);
         }
         night+=glow*smoothstep(.016,.164,y);
     }

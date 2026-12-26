@@ -1,0 +1,27 @@
+{
+  "model": "tang",
+  "biomes": [
+    "island",
+    "jungle"
+  ],
+  "spawnrate": 0.2,
+  "schoolSize": [
+    4,
+    7
+  ],
+  "depth": [
+    1.25,
+    7.0
+  ],
+  "temperament": "shy",
+  "hopSpeed": 0.47,
+  "runSpeed": 1.55,
+  "fleeDistance": 3,
+  "roamRadius": 10,
+  "runChance": 0.04,
+  "size": 1,
+  "coats": {
+    "island": "FFFFFF",
+    "jungle": "FFFFFF"
+  }
+}

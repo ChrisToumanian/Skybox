@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.mahi",
+  "name": "Mahi Mahi",
+  "kind": "critter",
+  "config": "critter.json"
+}

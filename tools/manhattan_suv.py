@@ -233,13 +233,6 @@ def _grille(m):
                   _end_point(1,x+b,1.057,e),_end_point(1,x+a,1.057,d))
     for h in (.851,.943):
         _end_band(m,1,(-.365,0,.365),h,h+.009,.027,NAVY)
-    # A small raised enamel badge over the grille, with a machined rim
-    # and a pair of wing facets. Keep it inside the plate's projection.
-    for r,d,mat in ((.079,.044,CHROME),(.069,.048,NAVY),(.053,.05,TYRE)):
-        _disc(m,lambda u,v:_end_point(1,u,.921+v,d),r,mat,(0,0,1),20)
-    for s in (-1,1):
-        _face(m,CHROME,(0,0,1),*(_end_point(1,s*u,y,.052) for u,y in
-              ((0.,.904),(.049,.947),(.013,.933),(0.,.928))))
     # Two distinct optical barrels in a smoked housing, flanked by an
     # amber side repeater and a hooked white daytime running light.
     for s in (-1,1):
@@ -257,6 +250,10 @@ def _grille(m):
         _face(m,HEAD,(s,0,1),*(_end_point(1,s*x,h,.024) for x,h in
               ((.833,.887),(.855,.915),(.833,.943),(.805,.91))))
         strip((.888,.919,.964,.991,1.),.942,.974,.021,AMBER)
+        # Wrap the lens around the front corner, matching the marker on
+        # the fender. The nose offsets longitudinally and the side laterally.
+        _face(m,AMBER,(s,0,1),_end_point(1,s,.942,.021),_end_point(1,s,.974,.021),
+              _side_point(s,.974,END,.008),_side_point(s,.942,END,.008))
         strip((.857,.919,.964),.893,.904,.018,CHROME)
         strip((.554,.737,.837),.434,.714,.017,TYRE)
         strip((.582,.737,.808),.455,.692,.021,NAVY)
@@ -449,8 +446,14 @@ def _sides(m):
             _face(m,TYRE,(s,0,0),_side_point(s,a,lo-.005,.003),_side_point(s,a,lo+.005,.003),
                   _side_point(s,b,hi+.005,.003),_side_point(s,b,hi-.005,.003))
         panel(.896,.982,.628,.894,.013,TYRE)
+        # A slim satin surround with louvers tucked behind the centre blade.
+        for edge in (.893,.981):
+            panel(edge,edge+.006,.622,.9,.016,CHROME)
+        for lip in (.626,.895):
+            panel(.894,.985,lip,lip+.006,.016,CHROME)
         panel(.927,.948,.648,.871,.018,CHROME)
         for i in range(5):
+            panel(.902,.924,.677+i*.038,.687+i*.038,.017,NAVY)
             panel(.95,.977,.677+i*.038,.687+i*.038,.017,NAVY)
         panel(.975,1.164,.934,.962,.008,CHROME)
         panel(2.021,END,.942,.974,.008,AMBER)

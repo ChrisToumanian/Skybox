@@ -1,4 +1,6 @@
 #include "furniture.hpp"
+#include "mammal_mesh.hpp"
+#include "fish.hpp"
 #include "model_shade.hpp"
 #include "wheels.hpp"
 #include "doors.hpp"
@@ -21,6 +23,7 @@ using std::min;
 namespace skybox {
 namespace {
 #include "city_lod.inl"
+#include "cockpit.inl"
 #include "tower_shell.inl"
 using namespace gl;
 constexpr GLenum array2D = 0x8C1A, bgra = 0x80E1;
@@ -174,6 +177,7 @@ bool Furniture::load(int slot, const std::string& bytes) {
     // only when a parked car or tree crosses its distance threshold.
     if (assets[slot].city && (automobile(slot) || assets[slot].kind==22))
         model->distant = cityLod(model->mesh, assets[slot]);
+    if (automobile(slot)) model->steeringIndices=prepareSteering(model->mesh,slot);
     if (display(slot)) {
         const auto* data = bytes.data() + 12 + mesh;
         if (jpg < 2 || gif < 10 || memcmp(data, "\xff\xd8", 2) || memcmp(data + jpg, "GIF8", 4))
@@ -187,6 +191,42 @@ bool Furniture::load(int slot, const std::string& bytes) {
     models[slot] = std::move(model);
     return true;
 }
+// Decode the bundled maps once into mipmapped layers. The same binding
+// covers every species in the animated character draw call.
+GLuint loadCoatMaps(bool fish) {
+    using namespace Gdiplus;
+    const int side=fish ? 512 : 768;
+    const size_t pixels=side*side;
+    std::vector<uint32_t> atlas((fish ? std::size(aquatic::models) : 2*std::size(wildlifeArt::species))*pixels);
+    size_t offset=0;
+    auto decode=[&](const char* species,const char* file) {
+        Bitmap source((home()/"assets"/"wildlife"/species/file).c_str());
+        if (source.GetLastStatus()!=Ok) throw std::runtime_error("Missing wildlife material");
+        Bitmap layer(side,side,side*4,PixelFormat32bppARGB,
+                     reinterpret_cast<BYTE*>(atlas.data()+offset));
+        Graphics draw(&layer);
+        draw.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        if (draw.DrawImage(&source,0,0,side,side)!=Ok)
+            throw std::runtime_error("Could not create wildlife texture layer");
+        offset+=pixels;
+    };
+    if (fish) {
+        for (auto model:aquatic::models) decode(model.name,"coat.png");
+    } else {
+        for (auto species:wildlifeArt::species) for (auto file:{"coat.jpg","normal.jpg"}) decode(species,file);
+    }
+    GLuint id=0;
+    glGenTextures(1,&id);
+    glBindTexture(array2D,id);
+    gl::TexImage3D(array2D,0,GL_RGBA8,side,side,GLsizei(offset/pixels),0,bgra,GL_UNSIGNED_BYTE,atlas.data());
+    gl::GenerateMipmap(array2D);
+    glTexParameteri(array2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(array2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(array2D,GL_TEXTURE_WRAP_S,gl::clampEdge);
+    glTexParameteri(array2D,GL_TEXTURE_WRAP_T,gl::clampEdge);
+    return id;
+}
+
 Furniture::Model::~Model() {
     glDeleteTextures(2, maps);
 }
@@ -214,7 +254,8 @@ void Furniture::bind(const gl::Program& program, double seconds, int slot) const
     }
 }
 void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distantPlant, double rollDistance,
-                    double steering, const std::array<double,4>* doors, double opening) const {
+                    double steering, const std::array<double,4>* doors, double opening,double cockpitSpeed,
+                    const std::array<double,4>* travel) const {
     int slot = b.finish / 2;
     if (!models[slot]) {
         // Preserve the saved object and its bounds when the pack is offline.
@@ -230,6 +271,16 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
     }
     const auto& model = distantPlant
                       ? models[slot]->distant : models[slot]->mesh;
+    const auto wheelCount=distantPlant?0:models[slot]->steeringIndices;
+    const bool cockpit=cockpitSpeed>=0. && wheelCount;
+    const auto wheel=wheelCount?steeringColumn(slot):SteeringColumn{};
+    const Vec wheelCenter=wheel.hub-Vec{0.,assets[slot].half.y,0.};
+    const double wheelAngle=steeringAngle(steering);
+    const double wheelSin=sin(wheelAngle),wheelCos=cos(wheelAngle);
+    auto turnWheel=[&](Vec p) {
+        double y=dot(p,wheel.up);
+        return p+wheel.up*(y*(wheelCos-1.)-p.x*wheelSin)+Vec{p.x*(wheelCos-1.)+y*wheelSin,0.,0.};
+    };
     uint32_t start = uint32_t(into.vertices.size());
     Vec s=b.stretch;
     auto resize=[&](const Vertex& v,double* derivative=nullptr){
@@ -253,17 +304,22 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
     if (movingDoor && opening<0.) opening=doorOpen(b) ? doorArc : 0.;
     const int enamel=factory==0x79AA74 ? 70 : factory==0x20232B ? 69 : factory==0xFFB01C ? 63 : 65;
     for (auto v : model.vertices) {
+        if (wheelCount && !cockpit && steering && v.uv.x==45.f) {
+            v.pos=wheelCenter+turnWheel(Vec(v.pos)-wheelCenter);
+            v.normal=turnWheel(v.normal);
+        }
         // Use the local derivative of the piecewise stretch. A carved
         // capital keeps its original light response when the shaft grows.
         // In a car mesh the wheel tag encodes radius and axle position.
         // Rotate the normal with the rim, then steer around its local kingpin.
-        if (automobile(slot) && (rollDistance || steering) && v.uv.x < -20.f) {
+        if (automobile(slot) && (rollDistance || steering || travel) && v.uv.x < -20.f) {
             double radius=std::clamp(-20.-v.uv.x,.05,2.);
             double axle=std::clamp(double(v.uv.y),-6.,6.);
             double angle=rollDistance/(radius*b.size);
             double lock=axle>0. ? steering : 0.;
             Vec pivot{copysign(assets[slot].half.x-.19,v.pos.x),radius-assets[slot].half.y,axle};
             v.pos=pivot+tyreRotation(Vec(v.pos)-pivot,angle,lock);
+            if (travel) v.pos.y+=float((*travel)[(axle>0.?2:0)+(pivot.x>0.?1:0)]);
             v.normal=tyreRotation(v.normal,angle,lock);
         }
         if (automobile(slot) && doors && v.uv.x>20.f && v.uv.x<44.f && fabs(v.uv.y)<6.) {
@@ -355,6 +411,7 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
             if (roadVehicle && (part==0 || part==7 || (part>=58 && part<=70))) {
                 if (part==7) out.material.y=71;
                 out.material.z=float(2.+salt);
+                if (part==0 && cockpitSpeed>=0.) out.material.z=11.f;
                 out.uv={v.pos.x,v.pos.y+assets[slot].half.y,v.pos.z};
                 // Measure tread around the axle in the original bind pose.
                 // Unlike a world projection it spins and steers with the tyre.
@@ -378,7 +435,9 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
             }
         }
     }
-    for (uint32_t i : model.indices)
-        into.indices.push_back(start + i);
+    const auto count=model.indices.size()-(cockpit?wheelCount:0);
+    for (size_t i=0;i<count;++i)
+        into.indices.push_back(start+model.indices[i]);
+    if (cockpit) addCockpit(into,chart,b,wheel,wheelAngle,cockpitSpeed);
 }
 } // namespace skybox

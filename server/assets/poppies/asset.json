@@ -4,6 +4,13 @@
   "name": "Poppies",
   "kind": "foliage",
   "species": "poppies",
+  "spawn": {
+    "biomes": ["meadow"],
+    "spawnrate": 160,
+    "size": 1,
+    "card": 3,
+    "silhouette": "distant.mask"
+  },
   "radius": 0.19,
   "height": 0.46,
   "icon": "icon.png"

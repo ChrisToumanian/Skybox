@@ -1,8 +1,34 @@
 """Lagoon house. Teak joinery, ivory canvas and glazed sea-green ceramics."""
 from math import cos, hypot, pi, sin, tau
 
-from venice_mesh import Mesh, unit
+from venice_mesh import Mesh as BaseMesh, unit, dot, sub
 from venice_cafe import lathe, sweep
+
+class Mesh(BaseMesh):
+    """Starter pack stock. Give each cut of timber its own measured grain."""
+    def _prism(self,p,part,bevel=0,through=None):
+        start=len(self.faces)
+        super()._prism(p,part,bevel,through)
+        if part not in (6,8,9,10,15,27):
+            return
+        # The same knot must not recur at the start of every louvre. Keep
+        # the grain parallel to the longest dimension even on mitres and
+        # narrow bevels. Offset in local space so moving the object is safe.
+        edges=sorted((sub(p[i],p[0]) for i in (1,2,4)),key=lambda v:hypot(*v),reverse=True)
+        along,across,deep=map(unit,edges)
+        u=dot(p[0],(.61,2.83,3.71))
+        v=dot(p[0],(1.17,.79,1.49))
+        for face,_ in self.faces[start:]:
+            # Two orthogonal projections let end cuts and returns retain
+            # their scale when the building tool stretches a beam.
+            offsets=[sub(pt,p[0]) for pt in face]
+            def span(axis):
+                values=[dot(o,axis) for o in offsets]
+                return max(values)-min(values)
+            a,b=span(across),span(deep)
+            x=along if span(along)>min(a,b) else deep
+            y=across if x is deep or a>b else deep
+            self.uvs[face]=[(dot(o,x)+u,dot(o,y)+v) for o in offsets]
 
 descriptions = {
     "chaise": "An angled teak sun lounger with piped cushions and a striped towel draped over the end.",
@@ -48,6 +74,8 @@ def pad(m, center, size, part, tilt=0, yaw=0, welt=None, roll=0):
     # Surface normals track the roll of the fabric independently of
     # tessellation. Keep the grain in local metres, including on a tilted back.
     previous = None
+    m.normals[point(0,h,0)]=rotate(0,1,0)
+    m.normals[point(0,-h,0)]=rotate(0,-1,0)
     for i,(height,width,outward) in enumerate([(-.91,.39,.19),(-.67,.89,.74),(-.18,1.,.98),
                                               (.2,1.,.98),(.74,.88,.70),(.94,.44,.19)]):
         row, panel = [], []
@@ -169,10 +197,17 @@ def side():
     lathe(m,[(.107,.014),(.129,.036),(.15,.036),(.16,.017),(.16,0)],11,12)
     # Two beach reads and an espresso cup.
     for j,c in enumerate((20,28)):
+        angle=.22-.328*j
         for dh,t,part in [(0,.006,c),(.017,.028,24),(.034,.006,c)]:
             page=part==24
             m.box((-.057,.417+.041*j+dh,.091),(.181 if page else .19,t,.126 if page else .133),
-                  part,yaw=.22-.328*j,bevel=.0016)
+                  part,yaw=angle,bevel=.0016)
+        # Rounded case binding, with two gilt ribs at the head and tail.
+        def spine(x):
+            return (-.057+x*cos(angle)-.061*sin(angle),.434+.041*j,.091-x*sin(angle)-.061*cos(angle))
+        sweep(m,[spine(-.093),spine(.093)],.019,c,9,True)
+        for end in (-.071,.071):
+            sweep(m,[spine(end-.003),spine(end+.003)],.020,11,9)
     m.box((-.052,.496,.094),(.101,.003,.031),11,yaw=-.108)
     m.box((-.052,.497,.094),(.096,.002,.026),24,yaw=-.108)
     lathe(m,[(.415,0),(.415,.051),(.462,.063),(.531,.072),(.534,.064),(.515,.06)],24,16,.084,-.113)
@@ -192,6 +227,10 @@ def coffee():
     m.box((0,.335,0),(1.402,.043,.608),6,bevel=.009)
     m.box((0,.357,0),(1.426,.021,.625),11,bevel=.006)
     m.box((0,.39,0),(1.54,.072,.74),2,bevel=.024)
+    # Flush brass stringing in a recessed teak apron.
+    for sign in (-1,1):
+        m.box((0,.369,.362*sign),(1.48,.009,.008),11,bevel=.002)
+        m.box((.76*sign,.369,0),(.008,.009,.675),11,bevel=.002)
     for x in (-.419,.419):
         lathe(m,[(.038,.209),(.043,.213),(.054,.212),(.058,.203)],11,24,x)
         lathe(m,[(.277,.166),(.286,.17),(.301,.166),(.303,.158)],11,24,x)
@@ -224,8 +263,15 @@ def shade():
                  pt(k,r+.012,1.932-.069*sag),pt(k,r+.014,1.917-.069*sag)]
             if prev:
                 for ix in range(1,len(row)):
-                    m.quad(prev[ix-1],row[ix-1],row[ix],prev[ix],1 if ix==4 else (40,20)[i%2])
+                    panel=(prev[ix-1],row[ix-1],row[ix],prev[ix])
+                    tex=[(p[0],p[2]) for p in panel] if ix<3 else [
+                        ((k-.25 if h in (0,3) else k)*1.36*tau/n,p[1])
+                        for h,p in enumerate(panel)]
+                    m.quad(*panel,40 if ix==4 else (40,20)[i%2],uv=tex)
             prev=row
+        # Rounded finial at the end of each exposed radial rib.
+        t=i*tau/n
+        pin(m,pt(0,1.361,2.002),(cos(t),0,sin(t)),.021)
     return m
 
 
@@ -271,7 +317,9 @@ def board():
     m.box((0,1.101,-.154),(1.34,.067,.07),10,bevel=.009)
     # Foiled edges, stringer, painted nose and tapering deck pinstripes.
     for i,s in enumerate((-1,1)):
-        col=(36,28)[i]
+        # The water finish animates on a stationary surfboard. Use cool
+        # glazed enamel and red lacquer over an ivory deck instead.
+        col=(31,12)[i]
         prev=None
         for j,(h,r) in enumerate([(0,.116),(.05,.159),(.2,.231),(.39,.275),(.62,.291),
                                   (.74,.279),(.83,.241),(.91,.168),(.976,.089),(1,.014)]):
@@ -285,12 +333,12 @@ def board():
             if prev:
                 for k in range(24):
                     band=min(k,23-k)
-                    part=col if j>6 or band in (2,9) else 40
+                    part=col if j>6 or band in (2,9) else 24
                     if j==6: part=11
-                    if j==1: part=20
+                    if j==1: part=31
                     m.quad(prev[k],prev[(k+1)%24],row[(k+1)%24],row[k],part)
             else:
-                for k in range(1,23): m.tri(row[0],row[k+1],row[k],20)
+                for k in range(1,23): m.tri(row[0],row[k+1],row[k],31)
             prev=row
         for k in range(1,23): m.tri(row[0],row[k],row[k+1],col)
         m.box((.332*s,.201,.166),(.37,.145,.074),10,bevel=.012)
@@ -398,6 +446,9 @@ def lantern():
     lathe(m,[(.451,.14),(.474,.158),(.544,.079),(.601,.076),(.617,0)],7,18)
     lathe(m,[(.538,.088),(.553,.089),(.561,.079)],11)
     sweep(m,[(.164*cos(i*pi/12),.48+.289*sin(i*pi/12),0) for i in range(13)],.013,10,8)
+    for s in (-1,1):
+        pin(m,(s*.155,.481,0),(s,0,0),.021)
+    lathe(m,[(.564,.077),(.572,.081),(.579,.076)],11,18)
     return m
 
 
@@ -411,6 +462,8 @@ def screen():
         for z in (-.062,.062):
             lathe(m,[(.066,.021),(2.84,.021)],11,8,x,z)
         m.box((x,1.45,0),(.085,2.692,.252),10,yaw=.431,bevel=.009)
+        for y in (.11,2.79):
+            m.box((x,y,0),(.09,.022,.254),11,yaw=.431,bevel=.004)
     m.cap=.14
     return m
 
@@ -426,12 +479,18 @@ def drape():
         row=[cloth(i/15,y,w,x,z) for i in range(-15,16)]
         if j:
             for k in range(30):
-                m.quad(prev[k],prev[k+1],row[k+1],row[k],40 if 0<k<29 else 1)
+                # Carry the weave through every fold and along the gathered waist.
+                a=(k-15)*.045
+                b=path[j-1][0]
+                m.quad(prev[k],prev[k+1],row[k+1],row[k],40 if 0<k<29 else 26,
+                       uv=((a,b),(a+.045,b),(a+.045,y),(a,y)))
         else:
             for i,(a,b,c) in enumerate(row):
                 sweep(m,[(a,b,c),(a,b+.064,c+.003)],.004,20,4)
         prev=row
     m.box((0,2.795,0),(1.218,.087,.159),10,bevel=.009)
+    for i in range(-5,6):
+        sweep(m,[(i*.108,2.795,.078),(i*.108,2.795,.086)],[.014,.009],11,7,True)
     lathe(m,[(.855,.169),(.867,.19),(.94,.19),(.958,.142)],20,16,-.237,.017)
     for i in range(2):
         x=-.249+i*.059
@@ -447,11 +506,15 @@ def rail():
         m.box((x,.05,0),(.109,.1,.145),7,bevel=.009)
         m.box((x,.521,0),(.058,1.025,.067),7,bevel=.008)
         m.box((x,.999,0),(.081,.031,.083),11)
+        m.box((x,.118,0),(.077,.036,.088),11,bevel=.006)
+        for side in (-1,1):
+            pin(m,(x,.055,side*.063),(0,0,side),.013)
     for j in range(6):
         y=.172+.147*j
         sweep(m,[(-.961,y,0),(.961,y,0)],.008,45,5)
         for s in (-1,1):
-            sweep(m,[(s*.874,y,0),(s*.945,y,0)],.016,11,6)
+            sweep(m,[(s*x,y,0) for x in (.859,.873,.946)],
+                  [.009,.015,.021],11,6)
     m.box((0,1.061,0),(2.032,.075,.114),10,bevel=.012)
     m.cap=.105
     return m
@@ -462,12 +525,12 @@ def rug():
     width,depth=1.62,.711
     m.box((0,.013,0),(2*width,.026,2*depth),40,bevel=.005)
     for s in (-1,1):
-        for inset,breadth,part in [(.043,.039,20),(.093,.009,10),(.27,.011,20)]:
+        for inset,breadth,part in [(.043,.039,20),(.093,.009,28),(.27,.011,20)]:
             m.box((s*(width-inset),.027,0),(breadth,.002,depth*2),part)
         for j in range(7):
             x=s*(width-.182)
             z=(j-3)*.193
-            for r,part,y in [(.076,20,.028),(.046,40,.029),(.023,11,.03)]:
+            for r,part,y in [(.076,20,.028),(.046,40,.029),(.023,28,.03)]:
                 m.quad((x-r,y,z),(x,y,z+r),(x+r,y,z),(x,y,z-r),part)
         for j in range(28):
             z=(j-13.5)*.051

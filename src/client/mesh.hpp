@@ -40,12 +40,15 @@ struct Landscape {
 };
 using ClearedPlants = std::unordered_set<uint64_t>;
 constexpr size_t maxClearedPlants = 65536;
+inline constexpr double treeRange = 328.;
 struct WildHit {
     uint64_t id = 0;
     Vec point{};
 };
 WildHit wildPlant(const Planet&, const Chart&, Vec eye, Vec origin, Vec ray, double limit,
                   const ClearedPlants&, uint64_t requested = 0);
+// World-space foot contact in a nearby natural tree, or id == 0.
+WildHit treePerch(const Planet&, Vec ground, const ClearedPlants&);
 Landscape buildLandscape(Planet planet, Chart chart, Vec center, const ClearedPlants& cleared = {});
 void addBlock(Mesh&, const Chart&, const Block&, bool ghost = false);
 } // namespace skybox

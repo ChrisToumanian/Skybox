@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.10.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.11.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.10.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.11.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -43,7 +43,7 @@ Cars and canoes keep coasting if the driver gets out or disconnects. Passengers 
 
 Shallow crossings throw spray from the wheels. Deep water stalls the engine. Press **4** to get out and swim while the vehicle sinks. The driver’s bar has **1 Headlights**, **2 Horn**, **3 Right vehicle** and **4 Exit**. Click a button or use its number. Passengers have **1 Exit**. The server saves the parked car. **F** stays assigned to your flashlight on foot.
 
-The [Motor Pool](https://www.zipfx.net/skybox-downloads.html#motor-pool-pack) includes the Yellow Cab, open Trail 4x4, paintable Midnight Sedan and black Midnight SUV. Find them under **Functional** in the backpack. Place one on a clear, solid surface. Pick a body color for any of the four cars from its swatches or repaint it later. The silver SUV and bus are decorative. Mix the [Skyline](https://www.zipfx.net/skybox-downloads.html#skyline-pack), [City Park](https://www.zipfx.net/skybox-downloads.html#city-park-pack) and [Avenue](https://www.zipfx.net/skybox-downloads.html#avenue-pack) collections to build another district. All nine tower styles have framed ground-level doors, windows you can look out of and an empty shell for building your own floors and rooms.
+The [Motor Pool](https://www.zipfx.net/skybox-downloads.html#motor-pool-pack) includes the Yellow Cab, open two-door Trail 4x4, Midnight Sedan and enclosed Midnight SUV. Find them under **Functional** in the backpack. Place one on a clear, solid surface. Pick a body color for any of the four cars from its swatches or repaint it later. Each wheel follows the road independently while the body settles over bumps. The silver SUV and bus are decorative. Mix the [Skyline](https://www.zipfx.net/skybox-downloads.html#skyline-pack), [City Park](https://www.zipfx.net/skybox-downloads.html#city-park-pack) and [Avenue](https://www.zipfx.net/skybox-downloads.html#avenue-pack) collections to build another district. All nine tower styles have framed ground-level doors, windows you can look out of and an empty shell for building your own floors and rooms.
 
 **Drive the dunes.** On a continental ocean planet, admins and players with free teleport enabled can use `/go Dunes`. Open the backpack with **E**, choose a vehicle from Functional and place it on a gentle slope. Switch back to Play with **Tab** and left-click the seat you want.
 
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.10.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.10.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.11.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.11.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -173,7 +173,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.10.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.11.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -186,11 +186,137 @@ After the first build, run the packer from the repository.
 
 </details>
 
+### Wildlife and wild plants
+
+Watch a deer lower its head to forage or a rabbit twitch its ears. Birds make longer flights between trees, land on branches and sometimes walk and peck on the ground. You can hear nearby calls and wingbeats from the direction of the animal. Rabbits wear different coats across all nine biomes.
+
+Dive near the shore to look for schools of small fish. They turn together, scatter when a swimmer approaches and gradually regroup. Larger fish and rays appear less often and swim alone. The server chooses the paths, so nearby players see the same animals move. A fish needs room between the seabed and the surface to spawn.
+
+The six imported mammals and ten fish use three levels of mesh detail. The client includes the meshes and maps under `engine/assets/wildlife` so it can show them even if its local server has a different pack selection. Editing `critter.json` changes behavior and coat tints on the server. Replacing the built-in geometry requires rebuilding the client. The offline tools are `tools/wildlife.py` for mammals and `tools/fish.py` for fish.
+
+Each species has its own pack. Open `assets/Rabbits.skypack` as a ZIP and edit `critter.json`. Change `spawnrate` from **0.5** to **0.25** to halve the rabbit population target, or use **0** to disable rabbits. Replace the archive in `assets/` with both JSON files at its root. The server picks up the change while players are connected.
+
+For animals and plants, `spawnrate` sets a target per **1,000 m²** of suitable habitat. Slopes, water, plant cover and population limits affect the actual count. Fish use **schools** as the unit, with one fish per school for solitary species. A server accepts up to 32 critter packs. They use no backpack slots.
+
+Choose one or more distinct names for `biomes` from `coast`, `desert`, `meadow`, `forest`, `island`, `alpine`, `dunes`, `snow` and `jungle` for land animals and birds.
+
+| Built-in model | Default rate | Habitat |
+| --- | ---: | --- |
+| `rabbit` | 0.5 | All biomes |
+| `squirrel` | 0.26 | Forest, meadow, alpine, jungle |
+| `lizard` | 0.18 | Coast, desert, dunes, island, jungle |
+| `snake` | 0.10 | Desert, dunes, island, forest, jungle, meadow |
+| `deer` | 0.10 | Meadow, forest, alpine, snow |
+| `fox` | 0.035 | Meadow, desert, forest, alpine, snow |
+| `wolf` | 0.011 | Meadow, forest, alpine, snow |
+| `bear` | 0.006 | Meadow, forest, alpine, snow |
+| `cougar` (mountain lion) | 0.004 | Forest, desert, alpine, meadow |
+| `songbird` | 0.60 | Desert, meadow, forest, alpine, snow, dunes |
+| `gull` | 0.55 | Coast, island |
+| `parrot` | 0.55 | Jungle, island |
+| `raptor` | 0.025 | All biomes |
+
+Fish use four water habitats. Choose `alpine` for cold water, `coast` for temperate water, `island` for warm water or `jungle` for warm water in humid regions.
+
+| Fish model | Schools per 1,000 m² | Fish per school | Depth in metres | Habitat |
+| --- | ---: | ---: | ---: | --- |
+| `sardine` | 0.21 | 5–8 | 0.8–6 | Coast, alpine |
+| `anchovy` | 0.19 | 6–8 | 0.6–4 | Coast, alpine, island |
+| `mackerel` | 0.16 | 4–7 | 1.5–11 | Coast, alpine |
+| `snapper` | 0.17 | 3–6 | 1–7 | Coast, island, jungle |
+| `butterflyfish` | 0.17 | 3–5 | 0.85–5 | Island, jungle |
+| `tang` | 0.20 | 4–7 | 1.25–7 | Island, jungle |
+| `grouper` | 0.054 | 1 | 2–13 | Island, jungle |
+| `barracuda` | 0.038 | 1 | 1.4–10 | Coast, island, jungle |
+| `mahi` | 0.045 | 1 | 2–12 | Coast, island, jungle |
+| `ray` | 0.042 | 1 | 1–9 | Island, jungle |
+
+<details>
+<summary>Adjust a school of fish</summary>
+
+Open the sardine pack as a ZIP. In `critter.json`, set `"schoolSize": [3, 5]` for smaller groups and `"depth": [1, 4]` to keep them one to four metres below the surface. Keep the other files at the root of the archive. Save it back to the server's `assets/` folder to apply the new settings.
+
+- Set `schoolSize` to two whole numbers from 1 to 8, smaller first. Use `[1, 1]` for solitary fish.
+- Set `depth` to two numbers from 0.35 to 64 metres, shallowest first. Shallow water can reduce a school's size or prevent it from spawning.
+- Use `hopSpeed` for cruising speed and `runSpeed` for escape speed, both in metres per second. A shy fish flees when a player comes within `fleeDistance` metres.
+- A coat tint of `FFFFFF` preserves the painted markings. Fish default to this tint when a habitat has no entry in `coats`.
+
+</details>
+
+<details>
+<summary>Make a meadow hare pack</summary>
+
+Save these two files in a new folder. ZIP the files together and name the archive `Meadow-Hares.skypack`. A new ID lets the hares live alongside the original rabbits.
+
+**`asset.json`**
+
+```json
+{
+  "format": 1,
+  "id": "example.meadow-hares",
+  "name": "Meadow Hares",
+  "kind": "critter",
+  "config": "critter.json"
+}
+```
+
+**`critter.json`**
+
+```json
+{
+  "model": "rabbit",
+  "biomes": ["meadow"],
+  "spawnrate": 0.25,
+  "coats": {"meadow": "AC754A"},
+  "size": 1.2,
+  "earLength": 1.4,
+  "tailSize": 0.8,
+  "temperament": "shy",
+  "fleeDistance": 7,
+  "roamRadius": 12,
+  "hopSpeed": 1.6,
+  "runSpeed": 7,
+  "runChance": 0.2
+}
+```
+
+- `spawnrate` ranges from 0 to 256. `coats` maps biome names to six-digit RGB colors. Missing colors for land animals and birds default to `B68A68`. The three size multipliers range from 0.25 to 3.
+- A `shy` animal runs away, a `curious` one approaches and a `neutral` one ignores players. `fleeDistance` sets the reaction distance from 0 to 32 metres. `roamRadius` sets how far the animal wanders from home before turning back, from 0.5 to 64 metres.
+- `hopSpeed` ranges from 0.1 to 8 m/s and `runSpeed` from 0.1 to 16 m/s. `runChance` is the probability of starting a spontaneous run, from 0 to 1.
+
+To shape another animal, set `model` to `custom` and add a `parts` array of 1–16 ellipsoids. One body part could be `{"center":[0,0.12,0],"halfSize":[0.09,0.12,0.18],"color":"000000","bone":"body"}`. Coordinates run right, up and forward in metres from ground level. Each center coordinate can range from −2 to 2 and each half-size from 0.001 to 2, rounded to millimetres. Use `000000` to inherit the coat or a fixed RGB color for markings. Choose `static`, `body`, `front` or `hind` for the part's motion. The built-in rabbit alone uses `earLength` and `tailSize`.
+
+</details>
+
+<details>
+<summary>Change wild trees and grass</summary>
+
+The 16 tree packs and eight grass and meadow flower packs have a `spawn` section in `asset.json`. In `assets/Oak.skypack`, replace the value of `spawn` with this object to grow smaller oaks only in forests. Manually placed oaks keep their original dimensions.
+
+```json
+{
+  "biomes": ["forest"],
+  "spawnrate": 4,
+  "size": 0.8,
+  "color": "688949",
+  "card": 4,
+  "silhouette": "distant.mask"
+}
+```
+
+Set `spawnrate` from 0 to 100 for trees or 0 to 2,000 for grass. A rate of 0 disables that rule. `size` scales wild plants from 0.25 to 3. Omit `color` or use `000000` for the natural leaf palette.
+
+**Distant shapes.** Each of these packs includes a 32 × 32 cutout in `distant.mask`. Draw just the cluster of leaves, a single palm frond or a tuft of grass. Skybox supplies the trunk and arranges the cutouts around it. To use the built-in texture, omit `silhouette`. The `card` values 0 through 7 select spruce, fir, frond, meadow, brush, fern, oats and sedge, respectively.
+
+The mask is a plain ASCII file at the archive root with 32 lines of eight hexadecimal digits, top row first. Each digit describes four pixels, with the high bit on the left. A 1 is opaque and a 0 is clear. For example, `80000001` shows only the two outer pixels and `000FF000` shows the middle eight.
+
+</details>
+
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| WASD / Shift | Walk / sprint |
+| WASD / Shift | Walk / sprint. On steep ground, keep moving uphill to scramble on hands and toes. The limit is about 55°. |
 | Left-click in Play | Sit on furniture, use a TV or take a seat in a car or canoe. Walk to stand up. |
 | 1 / 2 / 3 / 4 while driving | Headlights / horn / right vehicle / exit |
 | 1 in a canoe or passenger seat | Exit |
@@ -262,13 +388,15 @@ Drag a building item to Main hand or Off hand to save a shortcut. Click an occup
 
 | Placement preview | Move and rotate |
 | --- | --- |
-| ![Concrete placement with the inventory open](https://www.zipfx.net/images/skybox/guide/placing.jpg) | ![Gold Turn and teal Tilt controls on a selected block](https://www.zipfx.net/images/skybox/guide/rotation.jpg) |
+| ![Concrete placement with the inventory open](https://www.zipfx.net/images/skybox/guide/placing.jpg) | ![Turn and Tilt controls on a selected block](https://www.zipfx.net/images/skybox/guide/rotation.jpg) |
 
-The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate**, **5 Paint** and **6 Stretch**. Choose Select and click an existing object to see its move and rotation handles. Drag an arrow to move along its axis or the center to move in the view plane. The gold **Turn** ring rotates around the local vertical. The teal **Tilt** ring pitches the object about its right axis. Each shows its angle in degrees. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits. If the last position is blocked, the last valid one is used. Objects can only be selected in build mode.
+The selected item uses **1**. The controls to its right are **2 Select**, **3 Move**, **4 Rotate**, **5 Paint** and **6 Stretch**. Choose Select and click an existing object to see its move and rotation handles. Drag an arrow to move along its axis or the center to move in the view plane. The **Turn** ring rotates around the local vertical. **Tilt** pitches the object about its right axis. Hold **Shift** when dragging to align rotation to 15° steps from compass north or level, or to move in 10 cm increments. Move and Rotate isolate their respective handles. Paint offers eight colors and a reset swatch. Only you see the placement preview and unsaved edits. Changing tools with the wheel over the bar or the number keys saves your edits. **Esc** ends the selection, **E** toggles the backpack and **Tab** switches to Play. All three save edits.
+
+While placing an item, hold **Shift** and scroll to turn it in 15° steps without changing the camera distance. Static pieces can overlap. Surface snapping still works. Positions outside reach or obstructing a player can still be refused. Press **Ctrl+Z** in Build to step back through individual drags, dimension and finish changes. After switching tools you can also undo saved edits and deletions, including cleared plants. The server keeps the last 32 changes for this connection and world.
 
 Choose **6 Stretch** and click a placed plant, light, piece of furniture or vehicle. Drag the single diagonal handle or type a percentage from 25 to 400. The object scales evenly around its base. Canoes keep their waterline. Everyone must exit a vehicle before it can be edited.
 
-For a building block, choose **6 Stretch** and click the block. Drag **X** and **Z** to change width and depth around the center, or **Y** to change height while keeping the bottom in place. For an exact size, click an **X**, **Y** or **Z** field, type centimetres with up to two decimal places and press **Enter**. Press **Esc** or switch tools to save. Each axis can range from 5% to 256 times its original dimension. To make a thin wall, reduce one horizontal axis and extend the other. The surface pattern repeats at its original scale. Collision, picking and placement use the new dimensions.
+For a building block, choose **6 Stretch** and click the block. The six handles follow the object's axes. **X+ / X-** are red, **Y+ / Y-** are green and **Z+ / Z-** are blue. Pull a handle to move just that face. The opposite face stays put, even after a tilt. Hold **Shift** to light up all three axes and scale proportionally from the base. For an exact size, click an **X**, **Y** or **Z** field, type centimetres with up to two decimal places and press **Enter**. Press **Esc** or switch tools to save. Each axis can range from 5% to 256 times its original dimension. To make a thin wall, reduce one horizontal axis and extend the other. The surface pattern repeats at its original scale. Collision, picking and placement use the new dimensions.
 
 | Building materials | Stretch |
 | --- | --- |
@@ -292,7 +420,23 @@ For custom framing, scroll down to **2×4 Board**, **4×4 Timber**, **4×8 Beam*
 
 Tap **Space** once per jump. You can clear a metre-high block and fall without taking damage. Sprints top out at 6.4 m/s by default. Footfalls use quieter, surface-specific sounds timed to your stride. Rain and underwater particles move in the 3D scene. Badlands have eroded shelves and fine strata. Sun shadows fade between updates, and the flashlight has a warm central beam and a softer outer ring.
 
-In **Settings**, choose Off, Standard or High anti-aliasing. High renders at 1.5 times the width and height before filtering. **Key bindings** accepts letters, Tab, Shift, Ctrl and Space. Click a binding and press a key. Choosing an assigned key swaps the two actions. Save to keep your changes.
+In **Settings**, choose Off, Standard or High anti-aliasing. High renders at 1.5 times the width and height before filtering. Under **Key bindings → Keyboard**, click a binding and press a letter, Tab, Shift, Ctrl or Space. Choosing an assigned key swaps the two actions. Save to keep your changes.
+
+### Xbox controller
+
+Left-click the driver's seat in Play, then use an Xbox or compatible XInput controller. Open **Settings → Key bindings → Controller** to see the fixed driving controls.
+
+| Input | Action |
+| --- | --- |
+| Left stick | Steer |
+| RT | Accelerate. Release to coast. |
+| LT | Brake. Once stopped, release LT and squeeze it again to reverse. |
+| Right stick | Look around |
+| Press the right stick | Switch between first and third person |
+| A / X | Sound the horn / toggle headlights |
+| B / Y | Flip the car upright / exit the vehicle |
+
+In the middle seat of a canoe, use **RT** to paddle forward, **LT** to reverse and the **left stick** to steer. Passengers can look around and press **Y** to leave.
 
 ## Sky and ground
 
@@ -426,6 +570,9 @@ assets/
     Bridge-Post.skypack
     4X8-Beam.skypack
     Yucca.skypack
+    Rabbits.skypack
+    Songbirds.skypack
+    Deer.skypack
     ... additional materials, timbers and foliage
 engine/
     assets/     Skybox artwork and guide images
@@ -462,14 +609,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.10.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.11.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py` and `tools/starters.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.10.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.10.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.10.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.10.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.10.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py` and `tools/starters.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.11.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.11.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.11.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.11.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+
+Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.10.0"
+$package = ".\dist\Skybox-0.11.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\assets.py $package

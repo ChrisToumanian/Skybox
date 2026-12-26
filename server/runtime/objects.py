@@ -16,19 +16,29 @@ reserved = {"skybox.crt": 6, "skybox.table": 7}
 surfaces = {"fired-brick": 3, "fieldstone": 4, "sandstone": 5, "white-marble": 6,
             "slate-tile": 7, "parquet-oak": 8, "hammered-copper": 9,
             "weathered-bronze": 10, "terrazzo": 11, "shoji-panel": 12}
-# Native recipes use the same leaf atlas, wind and detail levels as wild plants.
-foliage = frozenset("""
+# The index is the species number in plants::specimen.
+foliage = """
     aspen coastal-tree oak joshua-tree coconut-palm spruce mesquite umbrella-thorn
     pandanus fan-palm weeping-cedar scots-pine larch birch cottonwood red-maple
     barrel-cactus ocotillo gentian paintbrush lupine black-eyed-susan lily-of-the-valley red-trillium
     heliconia spider-lily fir-sapling prickly-pear yucca agave wood-fern leafy-shrub
     sagebrush flowering-brush desert-grass meadow-grass sedge wild-oats buttercups white-daisies
     poppies violet-meadow kelp seagrass
-""".split())
+""".split()
+# Bit order shared with biomeMask in world.hpp.
+biomes = "coast desert meadow forest island alpine dunes snow jungle".split()
+# Stable numeric model IDs in WILD_TYPE. A custom model uses the part
+# list with model 0, leaving the native rabbit as the legacy default.
+fish_models = ("sardine", "anchovy", "mackerel", "snapper", "butterflyfish", "tang",
+               "grouper", "barracuda", "mahi", "ray")
+critter_models = ("rabbit", "bear", "wolf", "cougar", "fox", "squirrel", "deer",
+                  "snake", "lizard", "songbird", "raptor", "gull", "parrot") + fish_models
 limit = 192
 mib = 1024 * 1024
 active = {}
 blocks = None
+critters = ""
+growth = ""
 slots = None
 stamp = None
 messages = []
@@ -43,6 +53,106 @@ def drain():
 def check(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def biome_mask(names):
+    check(isinstance(names, list) and 0 < len(names) <= len(biomes)
+          and all(name in biomes for name in names) and len(set(names)) == len(names),
+          "expected a nonempty list of distinct biome names")
+    return sum(1 << biomes.index(name) for name in names)
+
+
+def number(value, name, low, high):
+    check(type(value) in (float, int) and low <= value <= high, f"{name} must be in [{low}, {high}]")
+    return value
+
+
+def rgb(value):
+    check(isinstance(value, str) and re.fullmatch("[a-fA-F0-9]{6}", value), "expected RRGGBB")
+    return int(value, 16)
+
+
+def growth_rule(species, spawn, take):
+    """Only tree and grass recipes participate in the wild scatter pass."""
+    index = foliage.index(species)
+    check(index < 16 or 34 <= index <= 41, "spawn requires a tree or grass species")
+    check(isinstance(spawn, dict) and spawn.keys() <= {"biomes", "spawnrate", "size", "color", "card", "silhouette"},
+          "invalid spawn settings")
+    mask = biome_mask(spawn.get("biomes"))
+    rate = number(spawn.get("spawnrate"), "spawnrate", 0, 100 if index < 16 else 2000)
+    size = number(spawn.get("size", 1), "size", .25, 3)
+    card = spawn.get("card", 3)
+    check(type(card) is int and 0 <= card <= 7, "card must be an integer from 0 to 7")
+    color = rgb(spawn["color"]) if "color" in spawn else 0
+    file = spawn.get("silhouette", "")
+    check(isinstance(file, str), "expected a silhouette filename")
+    silhouette = "-"
+    if file:
+        rows = take(file, 320, ".mask").splitlines()
+        check(len(rows) == 32 and all(re.fullmatch(rb"[0-9A-Fa-f]{8}", row) for row in rows),
+              "expected 32 rows of 8 hex digits in the silhouette")
+        silhouette = b"".join(rows).decode("ascii").upper()
+    return f"{index} {mask} {rate} {size} {color} {card} {silhouette}"
+
+
+def critter_spec(config):
+    """Validate a data-only species and serialize its numeric fields for the server."""
+    check(isinstance(config, dict) and config.keys() <= {
+        "biomes", "spawnrate", "size", "hopSpeed", "runSpeed", "fleeDistance", "roamRadius",
+        "runChance", "temperament", "coats", "earLength", "tailSize", "model", "parts",
+        "schoolSize", "depth"
+    }, "invalid critter settings")
+    traits = ("shy", "neutral", "curious")
+    temperament = config.get("temperament", "shy")
+    check(temperament in traits, "expected shy, neutral or curious temperament")
+    coats = config.get("coats", {})
+    check(isinstance(coats, dict) and coats.keys() <= set(biomes), "unknown coat biome")
+
+    def setting(name, default, low, high):
+        return number(config.get(name, default), name, low, high)
+
+    model = config.get("model", "rabbit")
+    fish = model in fish_models
+    fields = [biome_mask(config.get("biomes")), setting("spawnrate", .5, 0, 256),
+              setting("size", 1, .25, 3), setting("hopSpeed", 1.4, .1, 8),
+              setting("runSpeed", 5.5, .1, 16), setting("fleeDistance", 5, 0, 32),
+              setting("roamRadius", 8, .5, 64), setting("runChance", .15, 0, 1),
+              traits.index(temperament), *(rgb(coats.get(name, "FFFFFF" if fish else "B68A68")) for name in biomes),
+              setting("earLength", 1, .25, 3), setting("tailSize", 1, .25, 3)]
+    parts = config.get("parts", [])
+    check(isinstance(parts, list) and ((model in critter_models and not parts)
+          or (model == "custom" and 1 <= len(parts) <= 16)),
+          "expected a built-in critter or a custom model with 1 to 16 parts")
+    fields.append(len(parts))
+    bones = ("static", "body", "front", "hind")
+    for part in parts:
+        check(isinstance(part, dict) and part.keys() <= {"center", "halfSize", "color", "bone"},
+              "invalid model part")
+        for key, low in (("center", -2), ("halfSize", .001)):
+            vector = part.get(key)
+            check(isinstance(vector, list) and len(vector) == 3, f"expected three {key} coordinates")
+            # Millimetre precision keeps all 16 parts inside a 1024-byte WILD_TYPE line.
+            fields.extend(round(number(x, key, low, 2), 3) for x in vector)
+        bone = part.get("bone", "static")
+        if bone in bones:
+            bone = bones.index(bone)
+        check(type(bone) is int and 0 <= bone <= 3, "unknown bone")
+        fields.extend((rgb(part.get("color")), bone))
+    fields.append(0 if parts else critter_models.index(model))
+    if fish:
+        check(set(config["biomes"]) <= {"coast", "alpine", "island", "jungle"},
+              "fish require a water habitat")
+        school = config.get("schoolSize", [1, 1])
+        depth = config.get("depth", [.7, 6])
+        check(isinstance(school, list) and len(school) == 2 and all(type(x) is int for x in school)
+              and 1 <= school[0] <= school[1] <= 8, "expected schoolSize [minimum, maximum] within 1 to 8")
+        check(isinstance(depth, list) and len(depth) == 2 and all(type(x) in (float, int) for x in depth)
+              and .35 <= depth[0] <= depth[1] <= 64, "expected depth [minimum, maximum] within .35 to 64 metres")
+        # The host consumes this suffix. Mesh model fields stay wire compatible.
+        fields.extend(["|", *school, *depth])
+    else:
+        check("schoolSize" not in config and "depth" not in config, "aquatic settings require a fish model")
+    return " ".join(map(str, fields))
 
 
 def behavior(source):
@@ -162,7 +272,7 @@ def read(path):
         check(1 <= len(names) <= 18 and len(set(names)) == len(names)
               and sum(e.file_size for e in z.infolist()) <= 12*mib, "bad file count or expanded size")
         for info in z.infolist():
-            check(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}\.(json|py|obj|owm|gif|jpg|png|yaml|xml)", info.filename)
+            check(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}\.(json|py|obj|owm|gif|jpg|png|yaml|xml|mask)", info.filename)
                   and info.compress_type in (0, 8) and info.flag_bits & 1 == 0, "unsupported archive member")
 
         def take(name, maximum, extensions):
@@ -190,6 +300,10 @@ def read(path):
             group.icons = [icon(m.get("icons", {}).get(name)) for name in names_by_slot]
             return group
         check(key != "skybox.blocks", "reserved object ID")
+        if m["kind"] == "critter":
+            check(key not in reserved and "script" not in m, "expected a data-only critter with a unique ID")
+            config = json.loads(take(m.get("config", "critter.json"), 16384, ".json"))
+            return SimpleNamespace(key=key, kind=-1, name=m["name"], spec=critter_spec(config))
         if m["kind"] == "foliage":
             species = m["species"]
             check(species in foliage and m.get("icon") and key not in reserved, "unknown plant or missing icon")
@@ -197,9 +311,10 @@ def read(path):
             check(.01 <= r <= 1 and .01 <= h <= 5, "invalid plant dimensions")
             body = b"OWF1" + species.encode("ascii")
             rules = behavior(take(m["script"], 4096, ".py")) if "script" in m else []
+            spawn = growth_rule(species, m["spawn"], take) if "spawn" in m else ""
             return SimpleNamespace(key=key, kind=18, name=m["name"], bounds=[r,h,r],
                                    color=0x69824b, data=body, digest=hashlib.sha256(body).hexdigest(),
-                                   rules=rules, icon=icon(m["icon"]))
+                                   rules=rules, icon=icon(m["icon"]), spawn=spawn)
         if m["kind"] == "building":
             check(m.get("surface") in surfaces and m.get("icon"), "expected a building surface and icon")
             kind = surfaces[m["surface"]]
@@ -208,8 +323,7 @@ def read(path):
                     "rail": 15, "post": 16, "lumber": 17, "architecture": 19, "canoe": 20,
                     "decor": 21, "planter": 22, "parasol": 23, "car": 24, "door": 25}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
-        color = m.get("color", "67B3AD")
-        check(re.fullmatch("[a-fA-F0-9]{6}", color), "expected RRGGBB")
+        color = rgb(m.get("color", "67B3AD"))
         if kind in surfaces.values():
             mesh = cell_mesh
         else:
@@ -228,7 +342,7 @@ def read(path):
         rules = behavior(take(m["script"], 4096, ".py")) if "script" in m else []
         body = struct.pack("<III", len(mesh), len(texture), len(screen)) + mesh + texture + screen
         return SimpleNamespace(key=key, kind=kind, name=m["name"], bounds=bounds,
-                               color=int(color, 16), data=body, digest=hashlib.sha256(body).hexdigest(),
+                               color=color, data=body, digest=hashlib.sha256(body).hexdigest(),
                                rules=rules, icon=icon(m.get('icon')))
 
 
@@ -240,7 +354,7 @@ def thumbnail(slot):
 
 def scan():
     """One stable material number per ID, across restarts, removals and renames."""
-    global active, slots, stamp, blocks
+    global active, slots, stamp, blocks, critters, growth
     folder = base / "assets"
     folder.mkdir(exist_ok=True)
     db = Path.cwd() / "data" / "asset-ids.json"
@@ -258,6 +372,7 @@ def scan():
     if stamp == current:
         return ""
     updated, mapping = {}, slots.copy()
+    wildlife = {}
     building = None
     used = {row[0] for row in mapping.values()}
     total = screens = 0
@@ -268,6 +383,12 @@ def scan():
                 check(building is None, "duplicate blocks pack")
                 if obj.config["enabled"]:
                     building = obj
+                continue
+            check(obj.key not in wildlife, "duplicate critter id")
+            if obj.kind == -1:
+                check(obj.key not in mapping, "critter id already assigned to a material")
+                check(len(wildlife) < 32, "too many critter packs")
+                wildlife[obj.key] = obj.spec
                 continue
             row = mapping.get(obj.key)
             # Keep the original low-end allocation for custom furniture. Old
@@ -292,13 +413,17 @@ def scan():
         tmp.write_text(json.dumps(mapping, sort_keys=True), encoding="utf8")
         tmp.replace(db)
     slots, active, stamp, blocks = mapping, updated, current, building
+    # Keep type indices stable across file renames and unrelated asset edits.
+    critters = "\n".join(wildlife[key] for key in sorted(wildlife))
+    growth = "\n".join(obj.spawn for obj in sorted(active.values(), key=lambda obj: obj.key)
+                       if obj.kind == 18 and obj.spawn)
     result = ["UPDATE"]
     for slot, kind, bounds in slots.values():
         obj = active.get(slot)
         prefix = " ".join(map(str, [slot, kind, *bounds]))
         result.append(f"{prefix} {obj.color} {len(obj.data)} {obj.digest} {obj.name}" if obj
                       else f"{prefix} 0 0 - Missing asset")
-    messages.append(f"Skybox assets: {len(active) + int(blocks is not None)} loaded")
+    messages.append(f"Skybox assets: {len(active) + len(wildlife) + int(blocks is not None)} loaded")
     return "\n".join(result)
 
 

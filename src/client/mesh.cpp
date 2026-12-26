@@ -109,8 +109,8 @@ struct PlantQuery {
     WildHit hit{};
     void inspect(const Mesh& m, uint64_t key, Vec root) {
         if (requested) {
-            // Chart rotations can change the azimuth of a branch. Bound the
-            // requested contact by the generated crown around its root.
+            // Account for differences between near and distant crowns by
+            // bounding the requested contact around its root.
             auto delta = origin-root;
             double radial = delta.x*delta.x + delta.z*delta.z;
             double maxR = 0., top = 0., low = 0.;
@@ -158,14 +158,81 @@ struct PlantQuery {
         }
     }
 };
+constexpr double grassRange=104.;
+
+// Select once per planet-fixed cell, before deciding which mesh will draw it.
+// Use independent rolls for occupancy, species and size. Overfull habitats
+// saturate at one plant per cell without starving the later packs.
+const FoliageRule* speciesAt(const Planet& p,const Sample& site,Vec n,bool trees,
+                            double grid,double patch,uint32_t seed) {
+    if (p.foliageRules.empty()) return nullptr;
+    int habitat=biomeMask(site);
+    auto matches=[&](const FoliageRule& rule) {
+        return (rule.biomes&habitat) && rule.spawnrate>0. &&
+               (trees ? rule.species>=0 && rule.species<int(plants::TreeForm::Empty)
+                      : rule.species>=34 && rule.species<=41);
+    };
+    double rate=0.;
+    for (const auto& rule:p.foliageRules) if (matches(rule)) rate+=rule.spawnrate;
+    // scatterCells keeps 72% of the projected grid on the dominant cube face.
+    double density=720.*std::max({fabs(n.x),fabs(n.y),fabs(n.z)})/(grid*grid);
+    scenery::Random dice{hash32(seed^0x65e64a57u)};
+    if (dice.get()*density>=rate*std::clamp(1.+patch*1.35,.08,1.8)) return nullptr;
+    double choice=dice.get()*rate;
+    for (const auto& rule:p.foliageRules)
+        if (matches(rule) && (choice-=rule.spawnrate)<0.) return &rule;
+    return nullptr;
+}
+
+// A pack tint changes the leaves at every detail level without painting
+// bark or flowers. Keep the generator's light variation along the blade.
+void finishLeaves(Mesh& m,size_t first,const FoliageRule& rule,bool distant) {
+    bool custom=distant && plants::hasCard(rule);
+    unsigned color=rule.color;
+    if (!color && !custom) return;
+    Vec rgb=Vec{double(color>>16),double((color>>8)&255),double(color&255)}/255.;
+    for (size_t i=first;i<m.vertices.size();++i) {
+        auto& mat=m.vertices[i].material;
+        int kind=int(mat.x);
+        // Reserve [0,1] for native cards. Every extra layer has its own
+        // non-overlapping U interval, leaving V and wind bend untouched.
+        if (custom && kind>=plants::Spruce && kind<plants::Blade)
+            m.vertices[i].uv.x+=float(2*(rule.layer+1));
+        if (!color || kind==plants::Bark || kind==plants::PalmTrunk || kind==plants::Bloom ||
+            kind>=plants::SmoothBark) continue;
+        double light=std::clamp((mat.x-kind)*.65+mat.y*1.52+mat.z*.25,.44,1.22);
+        mat={kind+std::clamp(rgb.x*light,.001,.998),rgb.y*light,rgb.z*light};
+    }
+}
+
+// Collect a single tree recipe during a small, planet-fixed search. Generate
+// its limbs only after the nearest live tree has been selected.
+struct PerchSearch {
+    WildHit root{};
+    double distance = 12., height = 0.;
+    uint32_t seed = 0;
+    plants::TreeForm form = plants::TreeForm::Empty;
+    double season = 0.;
+};
+
 void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double grid, double range,
              int type, const ClearedPlants& cleared, PlantQuery* query=nullptr,
-             std::vector<PlantRange>* ranges=nullptr) {
+             std::vector<PlantRange>* ranges=nullptr, PerchSearch* perch=nullptr) {
+    const double searchRange = perch ? perch->distance : query ? (type==3 ? 14. : 10.) : range;
     scenery::scatterCells(
-        p, unit(chart.toWorld(center)), grid, query ? (type==3 ? 14. : 10.) : range, type,
+        p, unit(chart.toWorld(center)), grid, searchRange, type,
         [&](Vec n, double d, double patch, double r, scenery::Random rng) {
+            if (perch && (d > perch->distance || cleared.count(rng.cell))) return;
             if (query && query->requested && (query->requested & ~uint64_t(15)) != rng.cell) return;
-            auto plant = [&](unsigned sibling, Vec root, auto emit) {
+            // Only a sparse, stable subset of the tufts reaches the outer
+            // rings. Cull before doing another terrain evaluation.
+            double reach=range;
+            if (type==4) {
+                double longevity=hash32(rng.n^0x2d618fc9u)/4294967296.;
+                reach=52.+(range-52.)*longevity*longevity*longevity*longevity;
+                if (d>=reach) return;
+            }
+            auto plant = [&](unsigned sibling, Vec root, auto emit, double pickRadius=1.6) {
                 uint64_t key=rng.cell+sibling;
                 if ((!cleared.empty() && cleared.count(key)) ||
                     (query && query->requested && key!=query->requested)) return;
@@ -175,7 +242,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     if (!query->requested && type!=3) {
                         Vec rel=root-query->origin;
                         Vec gap=rel-query->direction*std::clamp(dot(rel,query->direction),0.,query->limit);
-                        if (gap.length2()>(type==4 ? 2.56 : 12.25)) return;
+                        if (gap.length2()>(type==4 ? pickRadius*pickRadius : 12.25)) return;
                     }
                     m.vertices.clear();
                     m.indices.clear();
@@ -207,7 +274,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 if (steep(chart.axes.x) || steep(chart.axes.z)) return;
             }
             // Feather the edge of the high-resolution detail band.
-            double fade = 1. - smooth(range * .64, range, d);
+            double fade = 1. - smooth(reach * .64, reach, d);
             if (type == 3) {
                 if (s.height < .66 || s.height > 110 || fade < .08 || s.heat < .16 ||
                     (s.heat < .33 && s.height > 62.))
@@ -215,11 +282,18 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 double h = (6.1 + 7 * r) * smooth(.0, .37, fade);
                 double grove = noise(pt / 39, p.seed + 361);
                 using plants::TreeForm;
-                auto form = plants::chooseTree(s, patch, grove, r, rng.n);
+                auto rule=speciesAt(p,s,n,true,grid,.58*patch+.42*grove,rng.n);
+                if (!rule && !p.foliageRules.empty()) return;
+                auto form = rule ? TreeForm(rule->species) : plants::chooseTree(s, patch, grove, r, rng.n);
                 if (form == TreeForm::Empty) return;
+                if (rule) h*=rule->size;
+                if (perch) {
+                    *perch={{rng.cell,at},d,h,rng.n,form,noise(pt / 72, p.seed + 586)};
+                    return;
+                }
                 if (form == TreeForm::Joshua || form == TreeForm::Mesquite || form == TreeForm::UmbrellaThorn) {
-                    if (d >= 107.) return;
-                    if (d < 38.) {
+                    if (d >= 202.) return;
+                    if (!rule && d < 38.) {
                         auto straw = rng;
                         for (int k=0;k<5;k++) {
                             double bearing=k*2.4+patch;
@@ -228,13 +302,32 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                             plant(5+k,root,[&]{ plants::grass(m,root,size,straw.n,d,patch,s.moisture,false); });
                         }
                     }
-                    h *= 1. - smooth(89., 110., d);
+                    h *= 1. - smooth(158., 210., d);
                 }
                 bool wooded = form == TreeForm::Conifer || form == TreeForm::WeepingCedar ||
                               form == TreeForm::ScotsPine || form == TreeForm::Larch ||
                               form == TreeForm::Birch || form == TreeForm::Aspen;
                 plant(0,at,[&]{
-                    plants::growTree(m, at, h, rng.n, d, form, noise(pt / 72, p.seed + 586));
+                    double season=noise(pt / 72, p.seed + 586);
+                    // Stagger the transition across a grove. Keep the same
+                    // stem position, final height and autumn palette.
+                    double lod=82.+35.*(hash32(rng.n^0xa1605adbu)/4294967296.);
+                    auto first=m.vertices.size();
+                    if (d>lod) plants::treeCards(m,at,h,rng.n,form,season,rule ? rule->card : -1);
+                    else plants::growTree(m,at,h,rng.n,d,form,season);
+                    // A terrain chart can inherit a vehicle's heading. Keep
+                    // branches in the same compass frame as the server perch,
+                    // even for two players arriving from opposite directions.
+                    auto compass = northFrame(n);
+                    if ((compass.x-chart.axes.x).length2() + (n-chart.axes.y).length2() > 1.e-6) {
+                        Frame basis{chart.axes.local(compass.x),chart.axes.local(n),chart.axes.local(compass.z)};
+                        for (size_t i=first;i<m.vertices.size();++i) {
+                            auto& v=m.vertices[i];
+                            v.pos=at+basis.world(Vec(v.pos)-at);
+                            v.normal=basis.world(v.normal);
+                        }
+                    }
+                    if (rule) finishLeaves(m,first,*rule,d>lod);
                     if (!query && d < 31.) {
                         if (wooded) contact(m, center, at, .61 + .196 * h, .267);
                         contact(m, center, at, .46 + .081 * h, wooded ? .454 : .366);
@@ -261,7 +354,12 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         plant(1+k,foot,[&]{
                             if (k == 0) {
                                 double sapling = (1.03 + 4.21 * size * size) * (1. - smooth(84., 114., d));
-                                plants::growTree(m, foot, sapling, shoots.n, d, TreeForm::Conifer, 0.);
+                                auto first=m.vertices.size();
+                                if (rule) sapling*=rule->size;
+                                TreeForm young=rule ? form : TreeForm::Conifer;
+                                if (d>67.) plants::treeCards(m,foot,sapling,shoots.n,young,0.,rule ? rule->card : -1);
+                                else plants::growTree(m,foot,sapling,shoots.n,d,young,0.);
+                                if (rule) finishLeaves(m,first,*rule,d>67.);
                                 if (!query && d < 31.) contact(m, center, foot, .53 + .178 * sapling, .319);
                             } else {
                                 double bracken = (.417 + size * .713) * (1. - smooth(66., 89., d));
@@ -276,40 +374,60 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     if (fade < .04)
                         return;
                     double field = .64 * patch + .36 * noise(pt / 4.7, p.seed + 126);
-                    if (s.height < -.75 && s.height > -20 && field > -.032 && rng.get() < .42)
-                        plants::grass(m, at, (.21 + .58 * r) * fade, rng.n, d, field, s.moisture, true);
-                    if (s.heat > .4 && s.moisture < .28 && s.height > 2 && s.height < 95 &&
-                        d < 40 && field > .05 && s.rock < .36 && r < .236) {
-                        double h = (.242+.205*rng.get())*(1.-smooth(28.,40.,d));
-                        plants::grass(m, at, h, rng.n, d, field, s.moisture, false);
+                    if (s.height < -.75 && s.height > -20 && field > -.032 && d<55. && rng.get() < .42) {
+                        // The three components in swell.glsl can drop the sea
+                        // .185 m. Reserve another .095 m for curvature and
+                        // refraction, and budget a full blade length of lateral
+                        // travel (curl plus sway) projected onto the local up.
+                        double depth=-s.height;
+                        Vec radial=chart.axes.local(n);
+                        double tilt=sqrt(radial.x*radial.x+radial.z*radial.z);
+                        double room=(depth-.28)/(1.+tilt);
+                        // Dense kelp stands on the shelf, fine seagrass in
+                        // shallow water, with younger plants in between.
+                        bool kelp=rng.get()<smooth(.85,2.9,depth)*(.32+.45*smooth(.04,.49,field));
+                        double mature=kelp ? 1.15+1.55*r : .34+.57*r;
+                        double h=std::min(mature,room*(.79+.21*r))*(1.-smooth(35.84,56.,d));
+                        if (h>.04)
+                            plants::grass(m,at,h,rng.n,d,field,s.moisture,true,kelp ? 42 : 43);
+                        return;
                     }
-                    if (s.height > 1.5 && s.height < 108 && s.heat > .18 && s.moisture > .37) {
-                        double cover =
-                            smooth(s.heat > .71 ? .332 : .371, .535, s.moisture) * smooth(1.5, 3.3, s.height);
-                        double tuft = (.406 + .175 * r) * (.79 + .41 * smooth(-.52, .42, field));
-                        if (rng.get() < cover && (field > -.43 || rng.get() < .58)) {
-                            auto first = m.vertices.size();
-                            plants::grass(m, at, tuft * fade, rng.n, d, field, s.moisture, false);
-                            if (d < 35.) {
-                                // Seat the wide bases along the local slope rather than leaving the
-                                // downslope edge of the grass suspended in the air.
-                                auto slope = [&](Vec axis) {
-                                    return std::clamp((sample(p, unit(pt + axis * .45)).height - s.height) /
-                                                          .45,
-                                                      -.57, .57);
-                                };
-                                double dx = slope(chart.axes.x), dz = slope(chart.axes.z);
-                                for (size_t k = first; k < m.vertices.size(); ++k) {
-                                    auto& blade = m.vertices[k];
-                                    Vec delta = Vec(blade.pos) - at;
-                                    if (blade.material.x < 18 || blade.material.x >= plants::SedgeBlade)
-                                        blade.pos.y +=
-                                            float((dx * delta.x + dz * delta.z) * (1. - blade.uv.y));
-                                }
-                            }
-                        }
+                    if (s.height<=1.5 || s.height>=108. || s.heat<=.18) return;
+                    double tuft=(.406+.175*r)*(.79+.41*smooth(-.52,.42,field));
+                    auto rule=speciesAt(p,s,n,false,grid,field,rng.n);
+                    if (rule) {
+                        if (rule->species==34) tuft=.242+.205*r;
+                        tuft*=rule->size*smooth(1.5,2.9,s.height);
+                    } else if (!p.foliageRules.empty()) return;
+                    else if (s.heat>.4 && s.moisture<.28 && s.height>2 && s.height<95 &&
+                             field>.05 && s.rock<.36 && r<.236) {
+                        tuft=.242+.205*rng.get();
+                    } else {
+                        double cover=smooth(s.heat>.71 ? .332 : .371,.535,s.moisture)*smooth(1.5,3.3,s.height);
+                        if (s.moisture<=.37 || rng.get()>=cover || (field<=-.43 && rng.get()>=.58)) return;
                     }
-                });
+                    if (tuft*fade<.012) return;
+                    auto first=m.vertices.size();
+                    plants::grass(m,at,tuft*fade,rng.n,d,field,s.moisture,false,
+                                  rule ? rule->species : -1,rule ? rule->card : 3);
+                    if (rule) {
+                        double lod=31.+18.*(hash32(rng.n^0x2d7fab51u)/4294967296.);
+                        finishLeaves(m,first,*rule,d>lod);
+                    }
+                    if (d>=35.) return;
+                    // Seat the wide bases along the local slope instead of
+                    // leaving the downslope edge suspended in the air.
+                    auto slope = [&](Vec axis) {
+                        return std::clamp((sample(p,unit(pt+axis*.45)).height-s.height)/.45,-.57,.57);
+                    };
+                    double dx=slope(chart.axes.x), dz=slope(chart.axes.z);
+                    for (size_t k=first; k<m.vertices.size(); ++k) {
+                        auto& blade=m.vertices[k];
+                        Vec delta=Vec(blade.pos)-at;
+                        if (blade.material.x<18 || blade.material.x>=plants::SedgeBlade)
+                            blade.pos.y+=float((dx*delta.x+dz*delta.z)*(1.-blade.uv.y));
+                    }
+                }, s.height<0. ? 3.2 : 1.6);
             } else if (type == 2) {
                 plant(0,at,[&]{
                     if (p.ocean && (s.height < .55 || s.height > 94))
@@ -476,11 +594,45 @@ WildHit wildPlant(const Planet& planet, const Chart& chart, Vec eye, Vec origin,
     auto center=chart.toLocal(eye);
     scatter(scratch,planet,chart,center,3.7,108.,2,cleared,&query);
     if (planet.ocean) {
-        scatter(scratch,planet,chart,center,8.5,166.,3,cleared,&query);
-        scatter(scratch,planet,chart,center,.66,56.,4,cleared,&query);
+        scatter(scratch,planet,chart,center,8.5,treeRange,3,cleared,&query);
+        scatter(scratch,planet,chart,center,.66,grassRange,4,cleared,&query);
     }
     if (query.hit.id) query.hit.point=chart.toWorld(query.hit.point);
     return query.hit;
+}
+
+WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared) {
+    if (!p.ocean) return {};
+    Chart chart{northFrame(unit(ground)),ground};
+    PerchSearch perch;
+    Mesh scratch;
+    scatter(scratch,p,chart,{},8.5,treeRange,3,cleared,nullptr,nullptr,&perch);
+    if (!perch.root.id) return {};
+
+    plants::growTree(scratch,{},perch.height,perch.seed,0.,perch.form,perch.season);
+    // Favor an exposed upper bough. Broadleaf limbs often end inside dense
+    // foliage, so allow the solid crown surface too. Never stand on the
+    // transparent corners of a wind-animated leaf card.
+    double best = 0.;
+    Vec tip{};
+    for (const auto& v : scratch.vertices) {
+        int kind = int(v.material.x);
+        bool crown = kind == plants::Crown;
+        if (!crown && kind != plants::Bark && kind != plants::PalmTrunk &&
+            kind != plants::SmoothBark && kind != plants::AspenBark && kind != plants::JoshuaBark) continue;
+        Vec at = v.pos;
+        if (at.y<.51*perch.height || v.normal.y<(crown?.46:.12)) continue;
+        double reach=sqrt(at.x*at.x+at.z*at.z);
+        double branch=(!crown && reach>.085*perch.height) ? .24*perch.height : 0.;
+        double score=at.y+.48*reach+.042*perch.height*v.normal.y+branch;
+        if (score > best) {
+            tip = at;
+            best = score;
+        }
+    }
+    if (best == 0.) return {};
+    Vec root = chart.toWorld(perch.root.point);
+    return {perch.root.id,root + northFrame(unit(root)).world(tip)};
 }
 
 Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants& cleared) {
@@ -504,8 +656,8 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants&
     scatter(mesh, p, chart, center, scenery::boulderGrid, 171, scenery::boulderLayer, cleared);
     scatter(mesh, p, chart, center, 3.7, 108, 2, cleared, nullptr, &result.plants);
     if (p.ocean) {
-        scatter(mesh, p, chart, center, 8.5, 166, 3, cleared, nullptr, &result.plants);
-        scatter(mesh, p, chart, center, .66, 56, 4, cleared, nullptr, &result.plants);
+        scatter(mesh, p, chart, center, 8.5, treeRange, 3, cleared, nullptr, &result.plants);
+        scatter(mesh, p, chart, center, .66, grassRange, 4, cleared, nullptr, &result.plants);
     }
     for (auto* task : {&middleRings, &distantRings}) {
         auto part=task->get();

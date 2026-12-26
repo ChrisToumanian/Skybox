@@ -1,4 +1,5 @@
 #include "plants.hpp"
+#include <charconv>
 
 namespace skybox::plants {
 namespace {
@@ -62,14 +63,23 @@ struct Painter {
             double u=(p.x*across.x+p.y*across.y)-width*bend*profile;
             // Serrations on the long pinnae and a finer broken edge on
             // broad leaves. The rib stays continuous down to the stem.
-            double teeth = tile==Fern-10 ? .114 : .043;
-            double edge=width*profile*(1.13-.31*t+teeth*sin(53.*t+.37*u))-fabs(u);
+            double teeth = tile==Fern-10 ? .114 : .051;
+            double edge=width*profile*(1.13-.31*t+teeth*sin(53.*t+.37*u+1.3*profile))-fabs(u);
             double alpha=std::clamp(edge+.52,0.,1.);
             if(alpha<=0.) continue;
-            double rib=1.-smooth(.05,.85,fabs(u));
-            double vane=width>5. ? .064*cos(34.*t-.94*fabs(u)):0.;
-            double light=tint*(.64+.57*t+.139*std::clamp(u,-1.,1.)+vane)
-                         +.22*rib+.138*(1.-smooth(.16,1.55,edge));
+            double rib=1.-smooth(.05,1.17-.64*t,fabs(u));
+            double vein=0.;
+            if (width>5.) {
+                // Offset the veins across the rib. They curve towards the
+                // apex before tapering out just short of the leaf margin.
+                double spread=fabs(u)/width;
+                double phase=6.*t-spread*(.87+.68*spread)+(u<0.?.32:0.);
+                double branch=fabs(phase-floor(phase+.5));
+                vein=(.19*(1.-smooth(.015,.162,branch))-.042)
+                     *smooth(.5,2.,edge)*(1.-.51*spread);
+            }
+            double light=tint*(.625+.574*t+.146*std::clamp(u,-1.,1.)+vein)
+                         +.218*rib+.154*(1.-smooth(.16,1.55,edge));
             int k=2*((y+512*(tile/4))*textureSize+x+256*(tile%4));
             map[k]=uint8_t(mix(map[k],255.,alpha));
             map[k+1]=uint8_t(mix(map[k+1],255.*std::clamp(light,0.,1.),alpha));
@@ -88,8 +98,10 @@ struct Painter {
                 P tip = stem + (axis * (.48 + rand() * .76) + side * (sign * (.42 + rand() * .61))) * l;
                 double light=tint*(.71+rand()*.48);
                 P joint=stem+(tip-stem)*.61+axis*(l*.092);
-                stroke(stem,joint,1.5,.97,light*.83);
-                stroke(joint,tip,.97,.24,light*1.17);
+                // The darker heel anchors each needle into the twig.
+                stroke(stem,joint,1.49,.95,light*.73);
+                stroke(joint,tip,.95,.24,light*1.16);
+                stroke(stem+side*(sign*.66),joint+side*(sign*.38),.46,.26,light*1.33);
             }
         }
     }
@@ -127,6 +139,11 @@ struct Painter {
                 stroke(b,curl,w,w*.62,shade);
                 stroke(curl,a+d,w*.62,.23,shade*1.15);
                 stroke(a + P{0., 2}, b + P{0., 2}, .72, .56, shade + .13);
+                stroke(b+P{0.,2.},curl+P{0.,1.},.56,.27,shade+.21);
+                if(j%5==1) {
+                    // A split near the tip of the older palm leaflets.
+                    stroke(curl,a+d+P{sign*3.3,-6.5},w*.38,.16,shade*.79);
+                }
             }
         }
         stroke({128, 0}, {128, 498}, 5, .83, .8);
@@ -138,13 +155,14 @@ struct Painter {
             double l = (.36 + .63 * rand()) * (1. - .21 * fabs(side));
             P start = {128 + side * (heads ? 86. : 79.) + rand() * 15., 3};
             double reach = (rand() - .47) * 55 + side * 29;
+            double droop=heads ? .06 : .19+.49*side*side;
             P old = start;
             double shade = .42 + rand() * .36;
             double width = heads ? 2.5 : (fine ? 1.83 : 2.59) * (.77 + .72 * rand());
             for (int k = 1; k <= 8; k++) {
                 double t = k * .125;
-                P end = start +
-                        P{reach * t * (.62 + .38 * t), (heads ? 392. : 493.) * l * t * (1.14 - .14 * t)};
+                P end = start + P{reach*t*(.48+.52*t)+side*droop*21.*t*t,
+                                  (heads ? 392. : 493.)*l*t*(1.12-.12*t-droop*t*t*.35)};
                 double w=width*(heads ? .8 : 1.17-1.11*t);
                 double light=shade*(.46+t*.77);
                 stroke(old,end,w+.14*width,w,light);
@@ -155,9 +173,9 @@ struct Painter {
             if (heads) {
                 for (int j = 0; j < 11; j++) {
                     P p = old + P{reach * .017, 5.5} * j;
-                    leaf(p,
-                         p + P{(j % 2 ? 1. : -1.) * (4. + rand() * 6) + reach * .042, 15. + rand() * 8},
-                         2.45, .81 + rand() * .11);
+                    P spike{(j % 2 ? 1. : -1.) * (4. + rand() * 6) + reach * .042, 15. + rand() * 8};
+                    leaf(p,p+spike,2.45,.72+.011*j+rand()*.11);
+                    stroke(p+spike,p+spike*1.52,.67,.19,.97);
                 }
             }
         }
@@ -227,5 +245,30 @@ static std::vector<uint8_t> makeAtlas() {
 const std::vector<uint8_t>& foliageAtlas() {
     static const auto atlas = makeAtlas();
     return atlas;
+}
+std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules) {
+    int rows=0;
+    for (const auto& r:rules)
+        if (hasCard(r)) rows=std::max(rows,1+r.layer/16);
+    std::vector<uint8_t> pixels(rows*64*textureSize*2);
+    for (const auto& r:rules) {
+        if (!hasCard(r)) continue;
+        int left=64*(r.layer%16)+16, bottom=64*(r.layer/16)+16;
+        // Packs read top to bottom, MSB left. Plant UVs start at the root.
+        for (int y=0; y<32; ++y) {
+            const char* row=r.silhouette.data()+(31-y)*8;
+            uint32_t mask=0;
+            if (std::from_chars(row,row+8,mask,16).ptr!=row+8) continue;
+            for (int x=0; x<32; ++x) {
+                if (!(mask&(0x80000000u>>x))) continue;
+                int k=2*((bottom+y)*textureSize+left+x);
+                pixels[k]=255;
+                // Lift the tips, leaving clear pixels black in both channels
+                // for the same coverage-weighted filtering as native leaves.
+                pixels[k+1]=uint8_t(98+3*y+(hash32(y*32+x)&31));
+            }
+        }
+    }
+    return pixels;
 }
 } // namespace skybox::plants

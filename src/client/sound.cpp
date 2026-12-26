@@ -1,4 +1,5 @@
 #include "sound.hpp"
+#include "wildlife_audio.hpp"
 #include "net.hpp"
 #include <xaudio2.h>
 #include <fstream>
@@ -6,7 +7,7 @@
 namespace skybox {
 namespace {
 enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder,
-            Receiver, Exhaust, Tread, Skid, Gear, Horn, Count };
+            Wild=18, Receiver=Wild+19, Exhaust, Tread, Skid, Gear, Horn, Count };
 enum Channel { WindLoop, ReceiverLoop, EngineLoop, TyreLoop, SlipLoop, FirstShot, Voices=FirstShot+9 };
 
 // Two seconds at 2400 rpm, two firing pulses per crankshaft revolution.
@@ -89,6 +90,7 @@ struct Sound::Mixer {
     } car;
     Vec listener{}, right{};
     bool audible=false, submerged=false;
+    WildlifeAudio animals;
     std::array<std::vector<BYTE>, Count> clips;
     // Align the impact rather than the beginning of each recording. Values
     // are offsets in milliseconds into the bundled mono recordings.
@@ -116,7 +118,11 @@ struct Sound::Mixer {
                 return false;
         const char* names[] = {"sand0",  "sand1",  "sand2",  "grass0", "grass1", "grass2",
                                "stone0", "stone1", "stone2", "wood0",  "wood1",  "wood2",
-                               "jump",   "land",   "place",  "remove", "wind", "thunder"};
+                               "jump",   "land",   "place",  "remove", "wind", "thunder",
+                               "thump", "bear", "wolf", "cougar", "fox", "squirrel", "deer", "hiss", "scurry",
+                               "warble", "whistle", "chirrup", "hawk", "gull", "gulltrill",
+                               "parrot", "chatter", "wings", "shoal"};
+        static_assert(std::size(names)==Receiver);
         for (int i = 0; i < Receiver; ++i) {
             // Bundled mono PCM16 files all have a canonical 44 byte RIFF header.
             std::ifstream file(home() / "audio" / (std::string(names[i]) + ".wav"),
@@ -196,6 +202,11 @@ void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
             voice->Start();
         return;
     }
+}
+void Sound::wildlife(const WildlifeView& scene,double clock) {
+    if (!mixer || !mixer->audible) return;
+    const auto cue=mixer->animals.sample(scene,clock,mixer->listener,mixer->right,mixer->submerged);
+    if (cue.clip>=0) play(Wild+cue.clip,cue.gain,cue.pitch,cue.pan,cue.cutoff);
 }
 void Sound::thunder(double distance, double pan, uint32_t seed) {
     float volume = float(.85 / (1. + distance / 380.));

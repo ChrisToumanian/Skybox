@@ -1,0 +1,20 @@
+{
+  "model": "snake",
+  "biomes": ["desert", "dunes", "island", "forest", "jungle", "meadow"],
+  "spawnrate": 0.1,
+  "temperament": "shy",
+  "hopSpeed": 0.55,
+  "runSpeed": 2.6,
+  "fleeDistance": 3.5,
+  "roamRadius": 10,
+  "runChance": 0.025,
+  "size": 1,
+  "coats": {
+    "desert": "AF7946",
+    "dunes": "D1AA72",
+    "island": "B98543",
+    "forest": "6C7857",
+    "jungle": "599043",
+    "meadow": "827444"
+  }
+}
