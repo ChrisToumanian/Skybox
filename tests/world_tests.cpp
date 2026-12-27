@@ -994,8 +994,30 @@ static void checkAutomobile(const Planet& p) {
         advance(30,turn);
         const double slip=fabs(dot(driver.velocity,driver.axes.x));
         if (initial<10.) check(slip<.6 && -dot(f.x,car.axes.z)>.4,"low-speed steering");
-        else check(slip>2. && slip<6. && -dot(f.x,car.axes.z)>.7 && driver.velocity.length()>20.,
+        else check(slip>1.2 && slip<6. && -dot(f.x,car.axes.z)>.28 && -dot(f.x,car.axes.z)<.5 &&
+                   driver.velocity.length()>20.,
                    "speed-sensitive controlled slide");
+    }
+
+    // Flat out from a standstill. Gear changes interrupt the pull, but the
+    // car has to climb through every one of them to its top speed.
+    {
+        const Blocks airfield{[&] {
+            Block strip=deck;
+            strip.stretch=strip.stretch*60.;
+            strip.center=pavement-f.y*strip.halfExtents().y;
+            return strip;
+        }()};
+        car=road[1];
+        driver=occupied(car);
+        double last=0.;
+        for (int i=0;i<900;++i) {
+            drive(driver,car,gas,p,airfield);
+            const double now=driver.velocity.length();
+            check(now>=last-1.e-6 || now>22.,"stuck in a gear change");
+            last=now;
+        }
+        check(last>22. && last<24.01,"top speed of the open car");
     }
 
     // Analog steering, gas and braking must not quantize to keyboard states.
@@ -1168,7 +1190,7 @@ static void checkAutomobile(const Planet& p) {
             longest=std::max(longest,driver.carMotion.airTicks);
         }
         check(longest>16,"sand crest failed to launch the vehicle");
-        check(dot(car.center-sand.foot,heading)>130. && driver.velocity.length()>22.,
+        check(dot(car.center-sand.foot,heading)>110. && driver.velocity.length()>17.,
               "vehicle stalled on a sand crest");
     }
 

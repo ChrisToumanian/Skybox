@@ -36,7 +36,7 @@ struct Suspension {
         const bool cab=assets[slot].color==0xFFB01C;
         const double rear=trail?-1.244:truck?-1.493:cab?-1.583:-1.393;
         const double front=trail?1.339:truck?1.493:cab?1.566:1.376;
-        const double bump=trail?.110:truck?.086:.061, droop=bump*1.36;
+        const double bump=trail?.130:truck?.086:.061, droop=bump*(trail?1.27:1.36);
         const bool air=driver && driver->carMotion.airTicks;
         const auto before=travel;
         if (!probe || air) ground={};
@@ -53,30 +53,45 @@ struct Suspension {
         velocity=velocity+impulse;
         const Vec change=car.axes.local(impulse)/car.size;
         const double heave=std::clamp(change.y,-1.65,1.65);
-        const double pitch=std::clamp(change.z/dt,-13.,13.)*.0037;
-        const double roll=std::clamp(change.x/dt,-12.,12.)*.0048;
-        const double omega=trail?9.7:truck?10.8:12.4;
+        const double pitch=std::clamp(change.z/dt,-13.,13.)*(trail?.0052:.0037);
+        const double roll=std::clamp(change.x/dt,-12.,12.)*(trail?.0062:.0048);
+        const double omega=trail?9.2:truck?10.8:12.4;
         // Semi-implicit integration with bounded substeps, softer rebound
         // on long-travel off-road suspension. No clock-driven idle bob.
+        // The open 4x4 has separate damper rates for bump and rebound, rubber
+        // bump stops and an anti-roll bar across each axle.
         const int steps=int(ceil(120.*dt));
         const double h=dt/steps;
         std::array<double,4> height{};
-        for (int i=0;i<4;++i) {
-            auto& c=corners[i];
-            const double support=air?-droop:std::clamp(ground[i],-droop,bump);
-            const double load=(i<2?-pitch:pitch)+(i%2?roll:-roll);
-            if (!air) c.speed-=heave;
-            for (int k=0;k<steps;++k) {
+        if (!air) for (auto& c : corners) c.speed-=heave;
+        // Interleave the corners, because the bar couples left and right.
+        for (int k=0;k<steps;++k) {
+            const auto was=corners;
+            for (int i=0;i<4;++i) {
+                auto& c=corners[i];
+                const double support=air?-droop:std::clamp(ground[i],-droop,bump);
+                const double load=(i<2?-pitch:pitch)+(i%2?roll:-roll);
                 c.wheel+=(support-c.wheel)*(1.-exp(-h*(air?10.:52.)));
                 const double target=air?0.:c.wheel+load;
-                const double damp=omega*(trail?1.06:1.24);
-                c.speed+=h*((target-c.body)*omega*omega-c.speed*damp);
+                double damp=omega*1.24, force=0.;
+                if (trail) {
+                    // Positive when the body is closing on the wheel.
+                    const double squash=c.wheel-c.body;
+                    damp=omega*(c.speed<0.?.78:1.18);
+                    force=-7.*omega*omega*std::min(0.,.075-squash);
+                    const auto& a=was[i], & b=was[i^1];
+                    force+=.14*omega*omega*((a.wheel-a.body)-(b.wheel-b.body));
+                }
+                c.speed+=h*((target-c.body)*omega*omega+force-c.speed*damp);
                 c.body+=h*c.speed;
                 if (c.body < -bump || c.body > droop) {
                     c.body=std::clamp(c.body,-bump,droop);
                     c.speed=0.;
                 }
             }
+        }
+        for (int i=0;i<4;++i) {
+            auto& c=corners[i];
             if (fabs(c.body)<.00015 && fabs(c.speed)<.001) c.body=c.speed=0.;
             if (fabs(c.wheel)<.00015) c.wheel=0.;
             height[i]=c.body;

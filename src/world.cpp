@@ -1635,6 +1635,17 @@ void flyCar(Body& driver, Block& car, const Planet& p, const Blocks& blocks) {
 }
 } // namespace
 
+// Pull of the open 4x4 in m/s^2. First gear is limited by the tyres, then a
+// constant engine power fades with speed. The short dips are gear changes, at
+// the speeds where the gearbox sound shifts. Speed alone picks the gear, so
+// server and prediction agree without another field in the pose packet.
+static double trailThrust(double v) {
+    double pull=std::min(8.2,80./std::max(1.,v))-.94*smooth(0.,4.,v)-.0038*v*v;
+    // Scale what is left after drag, so that a shift can never stall the car.
+    for (double shift : {7.,12.5,18.4}) pull*=1.-.60*smooth(.42,.12,fabs(v-shift));
+    return pull;
+}
+
 void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blocks& blocks) {
     if (canoe(car.finish/2)) return paddle(driver,car,m,p,blocks);
     if (!automobile(car.finish/2)) return;
@@ -1650,24 +1661,38 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     const double slipRatio=wheelSlip(driver.carMotion.pitch,driver.carMotion.roll);
     const double slide=slipRatio*slipRatio;
     const double traction=1.-slide;
+    const bool trail=openCar(car.finish/2);
     double v=dot(horizontal,forward);
     bool braking=m.forward*v<0;
     if (!m.forward || braking || m.sprint) {
         // The original keyboard brake sends zero drive with the brake bit.
         // Analog drivers also send the negative trigger depth.
         double pressure=m.sprint && m.forward<0. ? -m.forward : 1.;
-        double drag=m.sprint ? mix(.94,12.3,pressure) : braking ? 15. : .94+.0038*v*v;
+        double drag=m.sprint ? mix(.94,12.3,pressure) : braking ? (trail ? 11.5 : 15.) : .94+.0038*v*v;
         v=std::copysign(std::max(0.,fabs(v)-drag*traction*tick),v);
     } else {
         double top=m.forward>0 ? 24. : 7.4;
         double thrust=m.forward>0 ? 7.4 : 4.7;
-        v+=m.forward*thrust*(1.-v*v/(top*top))*(1.-water)*traction*tick;
+        const double pull=trail && m.forward>0 ? trailThrust(v) : thrust*(1.-v*v/(top*top));
+        v+=m.forward*pull*(1.-water)*traction*tick;
+    }
+    // Hills cost the heavy 4x4 speed and give some back on the way down. The
+    // brakes and first gear still hold it at a crawl.
+    if (trail && !m.sprint) {
+        const double grade=dot(car.axes.y,forward)/std::max(.3,dot(car.axes.y,f.y));
+        v=std::min(24.,v+3.5*std::clamp(grade,-.7,.7)*smooth(2.,8.,fabs(v))*traction*tick);
     }
     // Bicycle steering follows the direction of travel. Reduce lock as
     // speed rises, preserving a tight turning circle while parking.
     double axle=std::max(1.65,car.halfExtents().z*1.28);
     const double fast=smooth(5.,24.,fabs(v));
     double yaw=m.strafe*tick*v*.83/(axle+(.30+.07*fast)*fabs(v))*(m.sprint ? 1.34 : 1.);
+    // Tyres only hold so much sideways force. Past that the front washes wide,
+    // so fast corners need a lift. The handbrake can still swing the tail.
+    if (trail) {
+        const double limit=(m.sprint ? 26. : 17.)*tick/std::max(1.,fabs(v));
+        yaw/=sqrt(1.+yaw*yaw/(limit*limit));
+    }
     yaw*=(1.-water)*traction;
     Vec heading=f.forward(yaw);
     Vec velocity=horizontal+forward*(v-dot(horizontal,forward));

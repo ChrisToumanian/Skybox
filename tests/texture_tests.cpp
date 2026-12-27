@@ -77,7 +77,7 @@ static void checkSuspension() {
             t+=1./hz;
             ride.step(car,p,flat,&car,&driver,t,1./hz,true);
             for (double offset : ride.travel)
-                if (!(offset>-.151 && offset<.111)) throw std::runtime_error("suspension overtravel");
+                if (!(offset>-(paint==0x79AA74?.166:.151) && offset<(paint==0x79AA74?.131:.111))) throw std::runtime_error("suspension overtravel");
         };
         frame();
         for (int i=0;i<hz/2;++i) {driver.velocity.z+=9./hz; frame();}
