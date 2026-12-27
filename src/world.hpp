@@ -343,7 +343,25 @@ BenchSeat nearbySeat(Vec foot,const Blocks& blocks,uint32_t requested=0);
 // Three bits per garment, from hat (least significant) through backpack.
 // A zero index selects that garment's original finish.
 inline constexpr uint32_t wardrobeMask = (1u << (7 * 3)) - 1;
+// Render-only tracking. World-space axes, metres relative to the eyes.
+// Index 0 is always the anatomical right hand, regardless of input mappings.
+struct HandMotion {
+    bool valid=false;
+    Vec wrist;
+    Frame axes; // X across the knuckles' normal, Y toward wrist, -Z toward thumb
+    std::array<double,5> curl{};
+    double spread=0;
+};
+struct AvatarMotion {
+    bool active=false;
+    Frame head;
+    Vec offset, waistRight;
+    std::array<HandMotion,2> hands;
+};
 struct Visitor {
+    AvatarMotion tracking;
+    bool ownEyes=false;
+    Vec eyeAnchor{};
     int dance = 0;
     double danceBeat = 0.;
     uint32_t id = 0;

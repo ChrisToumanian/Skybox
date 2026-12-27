@@ -9,8 +9,11 @@ std::optional<double> recenteredYaw;
 BuildPick deleteTarget{};
 std::optional<Hit> vrContact;
 TrackedPose dashboard;
+#include "vr_carry.inl"
 
 void releaseVR() {
+    releaseProp();
+    secondaryGrip=false;
     vrContact.reset();
     if (vrDown || vrShift) drop();
     capturedPane=ui.space.drag=ui.space.target=Pane::None;
@@ -40,6 +43,7 @@ void stopVR() {
     glFlush();
     headset.reset();
     stereo={};
+    rig={};
     presenting=ui.vrActive=false;
     gl::swapInterval(1);
     zoomSteps=ui.buildMode() ? std::max(1,desktopZoom) : desktopZoom;
@@ -98,6 +102,7 @@ void handleVR() {
         if (presenting && recenteredYaw) {
             for (auto& p:ui.space.panels) p.open=false;
             snapYaw=*recenteredYaw;
+            rig={};
             recenteredYaw.reset();
         }
         if (headset->closing()) {
@@ -363,6 +368,7 @@ void trackHead(double dt) {
         turnHeld=true;
     }
     stereo.turn=snapYaw;
+    rig.advance(stereo,dt,!boatId && walking>.12);
     if (ui.scene() || ui.page==Page::Paused || ui.page==Page::Settings) {
         zoomSteps=0;
         zoom=orbit=0.;
@@ -375,12 +381,21 @@ void trackHead(double dt) {
     pointVR(dt);
     const bool inside=ui.vrPointer;
     if (ui.vrTyping) {
+        releaseProp();
         if (vr.exit) {
             ui.vrTyping=false;
             if (ui.chatting || (ui.page==Page::Edit && ui.edit.dimension>=0)) keyDown(VK_ESCAPE);
         } else vrClicks(inside);
         vrGrip=vr.grip;
         vr={};
+        return;
+    }
+    const bool grabbing=carryProp(free && (!vrDown || carried.id) && !ui.help,
+        vr.grip && !vrGrip,vr.modifier && !secondaryGrip);
+    secondaryGrip=vr.modifier;
+    if (grabbing) {
+        vrGrip=vr.grip;
+        vr.modifier=false;
         return;
     }
     const bool undoPressed=ui.buildMode() && vr.modifier && vr.grip && (!vrGrip || !vrShift);

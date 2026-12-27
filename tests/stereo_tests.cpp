@@ -1,4 +1,6 @@
 #include "client/stereo.hpp"
+#include "avatar_motion.hpp"
+#include "client/avatar_rig.hpp"
 #include "client/model_edges.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -72,7 +74,61 @@ static void trim() {
         check(mesh.vertices[mesh.indices[i]].uv.z==2.51f,"hinge channel");
     }
 }
+static void tracking() {
+    const double pi=3.141592653589793;
+    Frame base=orient(unit({3,-7,2}),{1,0,0});
+    StereoFrame frame;
+    frame.focused=true;
+    frame.turn=.86;
+    frame.head={{-.22,-.02,.09},rigAxes(Frame{},-.61)};
+    AvatarRig rig;
+    for (int i:{0,1}) {
+        auto& h=frame.hands[i];
+        h.valid=true;
+        h.wrist={i?-.27:.33,-.25,-.35};
+        h.axes=rigAxes(Frame{},i?-.37:.39);
+        h.curl={0.,1.,.5,0.,.35};
+    }
+    rig.advance(frame,1./90.,false);
+    auto pose=rig.pose(base,frame);
+    auto world=rigAxes(base,frame.turn);
+    for (int i:{0,1}) {
+        auto& h=pose.hands[i];
+        auto expected=onPlanet({frame.hands[i].wrist,frame.hands[i].axes},world.world(frame.head.offset),pose.head);
+        check((h.wrist+pose.offset-expected.offset).length()<1.e-6,"wrong hand space");
+        check((h.axes.x-expected.axes.x).length()<1.e-6,"wrong wrist rotation");
+    }
+    AvatarMotion result;
+    for (int n=0;n<1000;++n) {
+        pose.head=rigAxes(base,2.*pi*n/1000.);
+        auto packet=motion::encode(pose);
+        check(packet.size()==92 && motion::decode(packet,result),"pose encoding");
+        check(dot(pose.head.x,result.head.x)>.9999,"rotation precision");
+        check((pose.hands[0].wrist-result.hands[0].wrist).length()<.001,"position precision");
+        check(!motion::decode(packet.substr(0,91),result),"truncated pose accepted");
+        check(!motion::decode(packet+"00",result),"overlong pose accepted");
+        motion::interpolate(result,pose,.015);
+        check(fabs(dot(result.head.x,result.head.z))<.00001,"pose interpolation sheared");
+    }
+    frame.hands[1]={};
+    rig.advance(frame,.01,false);
+    check(rig.fingers[1].valid,"single-frame tracking dropout");
+    rig.advance(frame,.10,false);
+    check(!rig.fingers[1].valid && rig.fingers[0].valid,"independent tracking fallback");
+    for (int side:{1,-1}) {
+        Vec out{double(side),0,0};
+        Vec wrist=out*.075+Vec{0,-.14,-.41};
+        Vec elbow=elbowFor({},wrist,out,{0,1,0},{0,0,-1});
+        check(fabs(elbow.length()-.3)<.0001 && fabs((elbow-wrist).length()-.261)<.0001,"arm length");
+        check(dot(elbow,out)>0. && elbow.y<0.,"elbow pole");
+        wrist={0,0,0};
+        check(elbowFor({},wrist,out,{0,1,0},{0,0,-1}).length()<.31,"folded arm");
+        wrist={-3,4,5};
+        elbowFor({},wrist,out,{0,1,0},{0,0,-1});
+        check(wrist.length()<.746,"unbounded reach");
+    }
+}
 int main() {
-    try {orbit();trim();} catch(const std::exception& e) {std::cerr<<e.what()<<"\n"; return 1;}
+    try {orbit();trim();tracking();} catch(const std::exception& e) {std::cerr<<e.what()<<"\n"; return 1;}
     std::cout<<"Full planet stereo transport, asymmetric frustum and moving trim passed\n";
 }

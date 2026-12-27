@@ -329,6 +329,9 @@ def read(path):
                     "rail": 15, "post": 16, "lumber": 17, "architecture": 19, "canoe": 20,
                     "decor": 21, "planter": 22, "parasol": 23, "car": 24, "door": 25}[m["kind"]]
         check(key not in reserved or reserved[key] - 5 == kind, "reserved object type")
+        grabbable = m.get("grabbable", False)
+        check(type(grabbable) is bool and (not grabbable or kind in (0, 21)),
+              "grabbable must be a boolean on a prop or decor item")
         color = rgb(m.get("color", "67B3AD"))
         if kind >= 26:
             # These models use their own finish palette, freeing the RGB field
@@ -358,7 +361,7 @@ def read(path):
         body = struct.pack("<III", len(mesh), len(texture), len(screen)) + mesh + texture + screen
         return SimpleNamespace(key=key, kind=kind, name=m["name"], bounds=bounds,
                                color=color, data=body, digest=hashlib.sha256(body).hexdigest(),
-                               rules=rules, icon=icon(m.get('icon')))
+                               rules=rules, grabbable=grabbable, icon=icon(m.get('icon')))
 
 
 def thumbnail(slot):
@@ -432,7 +435,9 @@ def scan():
     critters = "\n".join(wildlife[key] for key in sorted(wildlife))
     growth = "\n".join(obj.spawn for obj in sorted(active.values(), key=lambda obj: obj.key)
                        if obj.kind == 18 and obj.spawn)
-    result = ["UPDATE"]
+    # Internal host metadata only. Keep legacy ASSET rows byte-compatible.
+    carry = [str(i) for i, obj in active.items() if getattr(obj, "grabbable", False)]
+    result = [" ".join(["UPDATE", *carry])]
     for slot, kind, bounds in slots.values():
         obj = active.get(slot)
         prefix = " ".join(map(str, [slot, kind, *bounds]))

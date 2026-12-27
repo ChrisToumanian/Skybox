@@ -4,6 +4,8 @@
 #include "wheels.hpp"
 #include "gamepad.hpp"
 #include "xr.hpp"
+#include "avatar_rig.hpp"
+#include "avatar_motion.hpp"
 #include "wildlife_view.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
@@ -185,6 +187,10 @@ class Game {
     int desktopZoom=followSteps;
     double desktopPitch=0.;
     bool presenting=false,turnHeld=false;
+    AvatarRig rig;
+    bool motionCapable=false;
+    std::array<bool,materialCount> grabbable{};
+    double nextMotion=0.;
     double snapYaw=0.;
     uint32_t lastMount=0;
     Planet planet;
@@ -278,6 +284,8 @@ class Game {
     }
     struct Remote {
         Visitor shown, target;
+        AvatarMotion motion;
+        double motionTime=0.;
         CarEntry entry;
         Vec velocity{}; // Estimated between network snapshots for swim poses.
         double received = 0;
@@ -962,6 +970,8 @@ class Game {
             terrainCapable = bool(data >> capability) && capability == "TERRAIN";
             ui.voiceAvailable=terrainCapable && bool(data >> capability) && capability=="VOICE";
             ui.canSnap=ui.voiceAvailable && bool(data >> capability) && capability=="SNAP";
+            grabbable={};
+            motionCapable=ui.canSnap && bool(data>>capability) && capability=="XRPOSE";
             if (!ui.canSnap) ui.gridSnap=false;
             planet.foliageRules.clear();
             bearing.reset();
@@ -1029,6 +1039,17 @@ class Game {
             if (action == "left") ui.speech.erase(name);
             std::string noticeText=name+" "+action;
             chatLine(L"",std::wstring(noticeText.begin(),noticeText.end()));
+        } else if (key=="XRGRAB" && motionCapable) {
+            grabbable={};
+            for (int slot;data>>slot;)
+                if (slot>litTable && slot<materialCount) grabbable[slot]=true;
+        } else if (key=="XRPOSE" && motionCapable) {
+            uint32_t id;
+            std::string packet;
+            if (!(data>>id>>packet)) return true;
+            auto it=nearby.find(id);
+            if (it!=nearby.end() && motion::decode(packet,it->second.motion))
+                it->second.motionTime=now();
         } else if (key=="VOICE" && ui.voiceAvailable) {
             Vec pos;
             std::string sender,encoded;
@@ -1359,6 +1380,7 @@ class Game {
             wildlife={};
             view.wildlife=&wildlife;
             if (ui.voiceAvailable) net->sendLine("VOICE ON");
+            if (motionCapable) net->sendLine("XRPOSE ON");
             if (wildCapable) net->sendLine("WATCHWILD FISH");
             if (canUndo) net->sendLine("WATCHPLANTS");
             if (ui.spawnCapable) net->sendLine("WATCHSPAWN");
@@ -1666,6 +1688,9 @@ class Game {
             else {
                 auto& sample = remote.shown;
                 auto& dest = remote.target;
+                if (now()-remote.motionTime<.34)
+                    motion::interpolate(sample.tracking,remote.motion,dt);
+                else sample.tracking={};
                 sample.clock=view.seconds;
                 sample.dance=dest.dance;
                 sample.useLight(dest.lightOn,dt);
@@ -1712,6 +1737,12 @@ class Game {
         }
         if (notice < now())
             ui.message.clear();
+        if (motionCapable && planet.avatars && presenting && stereo.focused && now()>=nextMotion) {
+            auto sample=rig.pose(view.body.axes,stereo);
+            if (sample.offset.length2()>4.) sample.offset=unit(sample.offset)*2.;
+            if (net->out.size()<4096) net->sendLine("XRPOSE",motion::encode(sample));
+            nextMotion=now()+.04;
+        }
         if (planet.avatars && now() - lastLook > .25) {
             net->sendLine("LOOK", gazeYaw(), view.pitch);
             lastLook = now();
@@ -1979,7 +2010,14 @@ class Game {
         show::danceClock(shown.self,blocks);
         for(auto& other:shown.visitors) show::danceClock(other,blocks);
         preparePanels(&shown);
-        if (presenting) shown.stereo=&stereo;
+        if (presenting) {
+            shown.stereo=&stereo;
+            if (ui.inWorld && !shown.studio && !carEntry.active(shown.seconds)) {
+                shown.self.tracking=rig.pose(shown.body.axes,stereo);
+                shown.self.ownEyes=true;
+                shown.self.eyeAnchor=shown.eye()+shown.self.tracking.offset;
+            }
+        }
         else director.play(shown,blocks);
         renderer->draw(shown, blocks, win.w, win.h, ui);
         for (auto& pose:poses) *pose.first=pose.second;
@@ -2241,7 +2279,10 @@ class Game {
     }
     void updateHandCursor() {
         CursorGlyph glyph=CursorGlyph::Count;
-        if (ui.buildMode()) {
+        const bool blocked=presenting && (!ui.vrPointer || ui.space.target!=Pane::None ||
+            ui.space.drag!=Pane::None || ui.vrTyping || carried.id);
+        if (!blocked && presenting && deleteTarget) glyph=CursorGlyph::Trash;
+        else if (!blocked && ui.buildMode()) {
             if (!cameraButton && pickBuild(false)) glyph=CursorGlyph::Edit;
             if (cameraButton==WM_RBUTTONDOWN && pressedBuild) {
                 if (turning || !overPress(ui.mx,ui.my) || !buildPointerFree() ||
@@ -2250,9 +2291,9 @@ class Game {
                     pressedBuild={};
                 else glyph=CursorGlyph::Trash;
             }
-        } else objectAtPointer(0,nullptr,&glyph);
-        ui.crosshairAction=ui.firstPerson ? glyph : CursorGlyph::Count;
-        HCURSOR hand=ui.firstPerson ? nullptr : renderer->ui.actionCursor(glyph);
+        } else if (!blocked) objectAtPointer(0,nullptr,&glyph);
+        ui.crosshairAction=(presenting || ui.firstPerson) ? glyph : CursorGlyph::Count;
+        HCURSOR hand=(presenting || ui.firstPerson) ? nullptr : renderer->ui.actionCursor(glyph);
         if (hand==handHover) return;
         handHover=hand;
         POINT pos;
@@ -4042,6 +4083,42 @@ class Game {
                 }
             }
             report<<"PASS: scaled doors and seat positions"<<std::endl;
+            {
+                const auto oldSteps=zoomSteps;
+                const auto before=view;
+                const auto oldZoom=zoom, oldOrbit=orbit;
+                presenting=ui.vrActive=vrArmed=true;
+                ui.space.hidden=true;
+                stereo={};
+                Vec point=testCar.center+testCar.axes.world(seatOffset(testCar,0));
+                Vec local=view.body.axes.local(unit(point-view.body.eye()));
+                snapYaw=atan2(local.x,-local.z);
+                const Vec f=Frame{}.forward(0.,asin(local.y));
+                stereo.head.axes={{1,0,0},cross({1,0,0},f),f*-1.};
+                vr={}; vr.focused=true;
+                const Vec hand{.09,-.11,-.18};
+                vr.aim={hand,unit(vrAxes().local(point-view.body.eye())-hand),true};
+                trackHead(.016);
+                updateHandCursor();
+                if (ui.crosshairAction!=CursorGlyph::Wheel)
+                    throw std::runtime_error("Missing VR driver icon");
+#include "stereo-gallery.inl"
+                fs::copy_file(folder/"left.png",folder/"vr-wheel.png",fs::copy_options::overwrite_existing);
+                vr.aim={};
+                trackHead(.016);
+                updateHandCursor();
+                if (ui.crosshairAction!=CursorGlyph::Count) throw std::runtime_error("Stale VR driver icon");
+                report<<"PASS: VR driver wheel icon and tracking loss"<<std::endl;
+                releaseVR();
+                presenting=ui.vrActive=false;
+                ui.space={};
+                stereo={};
+                rig={};
+                view=before;
+                zoomSteps=oldSteps;
+                zoom=oldZoom; orbit=oldOrbit;
+                syncCursor();
+            }
             auto clickSeat=[&](int seat) {
                 Vec point=testCar.center+testCar.axes.world(seatOffset(testCar,seat));
                 Vec local=view.body.axes.local(unit(point-view.body.eye()));
@@ -4157,7 +4234,17 @@ class Game {
                 vehicleTrigger(1,.95);
                 if (!vrClickSent) throw std::runtime_error("VR vehicle button not dispatched");
                 vehicleTrigger(1,0.);
+                stereo.focused=true;
+                for (int i:{0,1}) {
+                    auto& h=stereo.hands[i];
+                    h.valid=true;
+                    h.wrist={i?-.18:.18,-.27,-.34};
+                    h.axes={{1,0,0},{0,0,1},{0,-1,0}};
+                    h.curl={.91,.78,.94,.93,.89};
+                }
+                rig.advance(stereo,.016,false);
 #include "stereo-gallery.inl"
+                rig={};
                 presenting=ui.vrActive=false;
                 releaseVR();
                 report<<"PASS: VR stick driving, vehicle hotbar, trigger isolation and focus loss"<<std::endl;
@@ -4574,7 +4661,8 @@ class Game {
             const auto lines = ui.chat.size();
             const double previousUntil = chatUntil;
             auto encodedVoice=voice::encode(Sound::voiceProbe());
-            std::ofstream(home() / "ready-for-chat") << encodedVoice;
+            std::ofstream(home() / "voice-probe.tmp") << encodedVoice;
+            fs::rename(home()/"voice-probe.tmp",home()/"ready-for-chat");
             waitFor([&] { return ui.chat.size() >= lines + 2; });
             if (ui.chat[lines].sender != L"Scout" || ui.chat[lines].body != L"Heading up to the lookout?" ||
                 ui.chat[lines+1].sender != L"Juniper" ||
@@ -5483,6 +5571,65 @@ class Game {
             keyDown('2');
             pointAt(blocks.back().center);
             capture("live-vase");
+            if (motionCapable) {
+                if (!grabbable[vase] || grabbable[0]) throw std::runtime_error("Prop capability");
+                const Block original=blocks.back();
+                const auto savedView=view;
+                auto savedUI=std::make_unique<UiState>(ui);
+                const int savedZoomSteps=zoomSteps;
+                const auto savedDistance=zoom,savedOrbit=orbit,savedSnap=snapYaw;
+                const auto savedStereo=stereo;
+                const auto savedRig=rig;
+                ui.page=Page::Play;
+                ui.toolsOpen=ui.backpackOpen=ui.playerOpen=false;
+                presenting=vrArmed=ui.vrActive=true;
+                vrGrip=secondaryGrip=false;
+                stereo={};
+                stereo.focused=true;
+                snapYaw=0.;
+                zoomSteps=0;
+                zoom=orbit=0.;
+                ui.space={};
+                ui.space.hidden=true;
+                const Vec lift=view.body.axes.y*.22;
+                // Move the simulated head along its line of sight to the
+                // test prop, without changing the server's actual pick ray.
+                view.body.foot=original.center-unit(original.center-view.body.eye())*.64-view.body.axes.y*1.68;
+                auto reachVase=[&](bool held, Vec center) {
+                    auto& h=stereo.hands[0];
+                    h.valid=true;
+                    h.wrist=view.body.axes.local(center-view.body.eye())+h.axes.y*.075;
+                    vr={};
+                    vr.focused=true;
+                    vr.grip=held;
+                    trackHead(.016);
+                };
+                reachVase(true,original.center);
+                if (carried.id!=original.id) throw std::runtime_error("Grab on touch");
+                reachVase(true,original.center+lift);
+                if ((renderer->editing.center-original.center-lift).length()>.001)
+                    throw std::runtime_error("Hand transport");
+                Sleep(200);
+                reachVase(false,original.center+lift);
+                if (carried.id || awaitingEdit!=original.id) throw std::runtime_error("Drop on release");
+                view=savedView;
+                ui=*savedUI;
+                stereo=savedStereo;
+                rig=savedRig;
+                presenting=false;
+                zoomSteps=savedZoomSteps;
+                zoom=savedDistance;
+                orbit=savedOrbit;
+                snapYaw=savedSnap;
+                releaseVR();
+                waitFor([&]{return !awaitingEdit;});
+                if ((blocks.back().center-original.center-lift).length()>.001)
+                    throw std::runtime_error("Grab replication");
+                undoBuild();
+                waitFor([&]{return (blocks.back().center-original.center).length()<.001;});
+                pointAt(blocks.back().center);
+                report<<"PASS: opt-in Play grip moved a vase, release replicated, undo restored it"<<std::endl;
+            }
             Sleep(190);
             action(1);
             waitFor([&] { return blocks.size() == existing; });

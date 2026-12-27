@@ -76,8 +76,9 @@ struct Headset::Impl {
     XrSpace local=XR_NULL_HANDLE,view=XR_NULL_HANDLE;
     XrActionSet actions=XR_NULL_HANDLE;
     XrAction move{},turn{},accelerate{},brake{},pack{},jump{},build{},leave{},center{},map{},grip{},modifier{};
-    XrAction aim[2]{};
-    XrSpace hands[2]{};
+    XrAction aim[2]{},palm[2]{};
+    XrSpace hands[2]{},palms[2]{};
+#include "hand_tracking.inl"
     EyeChain chains[2];
     XrCompositionLayerProjectionView projections[2]{};
     int width=0,height=0;
@@ -87,6 +88,8 @@ struct Headset::Impl {
 
     ~Impl() {
         if (inFrame) finish(false);
+        for (auto tracker:trackers) if (tracker) freeHand(tracker);
+        for (auto hand:palms) if (hand) xrDestroySpace(hand);
         for (auto hand:hands) if (hand) xrDestroySpace(hand);
         for (auto& eye:chains) if (eye.handle) xrDestroySwapchain(eye.handle);
         if (view) xrDestroySpace(view);
@@ -103,9 +106,9 @@ struct Headset::Impl {
         copyName(info.applicationInfo.applicationName,"Skybox");
         copyName(info.applicationInfo.engineName,"Skybox");
         info.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
-        const char* ext=XR_KHR_OPENGL_ENABLE_EXTENSION_NAME;
-        info.enabledExtensionCount=1;
-        info.enabledExtensionNames=&ext;
+        const char* ext[]={XR_KHR_OPENGL_ENABLE_EXTENSION_NAME,XR_EXT_HAND_TRACKING_EXTENSION_NAME};
+        info.enabledExtensionCount=hasJoints()?2:1;
+        info.enabledExtensionNames=ext;
         check(create(&info,&instance),"instance creation");
 #define XR_RESOLVE(fn) loader.resolve(fn,instance,#fn);
         SKYBOX_XR_DISPATCH(XR_RESOLVE)
@@ -127,6 +130,7 @@ struct Headset::Impl {
         start.systemId=system;
         start.next=&gl;
         check(xrCreateSession(instance,&start,&session),"session creation");
+        if (info.enabledExtensionCount==2) initHands(system);
         auto space=structure<XrReferenceSpaceCreateInfo>(XR_TYPE_REFERENCE_SPACE_CREATE_INFO);
         space.poseInReferenceSpace=identity;
         space.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
@@ -199,6 +203,8 @@ struct Headset::Impl {
         add(map,"map","Map");
         add(grip,"grip","Hotbar action");
         add(modifier,"modifier","Sprint and snap");
+        add(palm[0],"palm_right","Right hand",XR_ACTION_TYPE_POSE_INPUT);
+        add(palm[1],"palm_left","Left hand",XR_ACTION_TYPE_POSE_INPUT);
         add(aim[0],"point_right","Right pointer",XR_ACTION_TYPE_POSE_INPUT);
         add(aim[1],"point_left","Left pointer",XR_ACTION_TYPE_POSE_INPUT);
         auto suggest=[&](const char* profile,std::initializer_list<XrActionSuggestedBinding> bindings) {
@@ -221,6 +227,8 @@ struct Headset::Impl {
                 {build,path(index ? "/user/hand/left/input/b/click" : "/user/hand/left/input/y/click")},
                 {grip,path("/user/hand/right/input/squeeze/value")},
                 {modifier,path("/user/hand/left/input/squeeze/value")},
+                {palm[0],path("/user/hand/right/input/grip/pose")},
+                {palm[1],path("/user/hand/left/input/grip/pose")},
                 {aim[0],path("/user/hand/right/input/aim/pose")},
                 {aim[1],path("/user/hand/left/input/aim/pose")},
                 {map,path("/user/hand/left/input/thumbstick/click")},
@@ -238,6 +246,8 @@ struct Headset::Impl {
             {build,path("/user/hand/left/input/menu/click")},
             {grip,path("/user/hand/right/input/trackpad/click")},
             {modifier,path("/user/hand/left/input/trackpad/click")},
+            {palm[0],path("/user/hand/right/input/grip/pose")},
+            {palm[1],path("/user/hand/left/input/grip/pose")},
             {aim[0],path("/user/hand/right/input/aim/pose")},
             {aim[1],path("/user/hand/left/input/aim/pose")},
             {map,path("/user/hand/left/input/thumbstick/click")},
@@ -248,6 +258,8 @@ struct Headset::Impl {
             {leave,path("/user/hand/right/input/menu/click")},
             {jump,path("/user/hand/left/input/select/click")},
             {center,path("/user/hand/left/input/menu/click")},
+            {palm[0],path("/user/hand/right/input/grip/pose")},
+            {palm[1],path("/user/hand/left/input/grip/pose")},
             {aim[0],path("/user/hand/right/input/aim/pose")},
             {aim[1],path("/user/hand/left/input/aim/pose")}
         });
@@ -260,6 +272,8 @@ struct Headset::Impl {
             space.action=aim[i];
             space.poseInActionSpace=identity;
             check(xrCreateActionSpace(session,&space,&hands[i]),"controller pointer");
+            space.action=palm[i];
+            check(xrCreateActionSpace(session,&space,&palms[i]),"controller grip");
         }
     }
 
@@ -418,6 +432,7 @@ struct Headset::Impl {
             return false;
         }
         controls(input);
+        poseHands(frame,input);
         for (int i=0;i<2;++i) {
             auto& eye=chains[i];
             uint32_t index=0;

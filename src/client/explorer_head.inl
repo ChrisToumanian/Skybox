@@ -340,6 +340,9 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
     Vec vertical=unit(u-f*pitch+x*(.022+.014*weight+.013*ease*sin(time*.87)));
     Vec front=unit(cross(vertical,x+f*(.022*ease*sin(time*.71))));
     Vec right=cross(front,vertical);
+    if (peer.tracking.active) {
+        vertical=u; front=f; right=x;
+    }
     // Pivot near the top of the neck to keep the jaw clear when looking up.
     const Basis head{body.at(0,1.535,.018)+vertical*.059,right,vertical,front};
     if (exhale) *exhale={head.at(0.,-.062,.101),front};

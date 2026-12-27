@@ -398,6 +398,7 @@ struct Ui {
     ULONG_PTR gdip = 0;
     GLuint texture = 0, tagAtlas = 0;
     std::array<GLuint,paneCount> panelTextures{};
+    std::array<GLuint,size_t(CursorGlyph::Count)> actionTextures{};
     std::vector<std::string> tagNames;
     std::vector<int> tagWidths;
     struct Bubble {
@@ -427,6 +428,7 @@ struct Ui {
     void draw(int w, int h, const UiState& state, const Blocks& blocks);
     void loadIcon(int slot, const std::string& png);
     HCURSOR actionCursor(CursorGlyph glyph);
+    GLuint actionTexture(CursorGlyph glyph);
     void screenshot(int w, int h, const fs::path& path, HCURSOR cursor=nullptr, int x=0, int y=0);
 };
 } // namespace skybox

@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.14.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.14.1 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.14.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.14.1-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.14.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.14.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.14.1-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.14.1`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -109,11 +109,11 @@ Use **Settings → VR** to switch pointer hands, change the snap angle, adjust p
 |---|---|
 | Left stick | Walk relative to your gaze. In a vehicle, steer sideways, push forward for gas and pull back to brake or reverse. Press to toggle the map. |
 | Right stick | Tilt sideways for snap turns. Tilt up or down to cycle slots and tools, scroll the bag or zoom the map. Press to recenter. |
-| Right trigger | Select, interact, place or hold to drag. Point at Exit and pull to leave a vehicle. |
+| Right trigger | Select, interact, place or hold to drag. A steering wheel beside the pointer means drive. A seat means ride. Point at Exit and pull to leave a vehicle. |
 | Left trigger | Descend in water or flight, or join structural pieces during placement. |
 | A / B | Jump or rise / go back, pause or exit a vehicle. |
 | X / Y | Toggle backpack / cycle the bar through Off, Play and Build. |
-| Right grip | Use the highlighted slot, including vehicle actions. In build mode, hold over the same object for 0.55 seconds to delete. Release or aim away to cancel. |
+| Right grip | Grab a nearby carryable prop or use the highlighted slot, including vehicle actions. In build mode, hold over the same object for 0.55 seconds to delete. Release or aim away to cancel. |
 | Left grip | Sprint on foot. While building, hold for snapping or uniform scaling. Hold and scroll to rotate a preview or resize the terrain brush. |
 | Left grip + right grip | Undo an edit or restore a deleted object in this session. |
 | Left grip + X / Y | Equipment / chat during play. |
@@ -126,7 +126,13 @@ Point at a text field for the on-screen keyboard. To build, open the backpack, s
 
 On Index, left A and B take the place of X and Y. Controllers with only select and menu buttons have limited bindings. The view follows local up as you cross the planet. In a car the horizon stays level as the chassis banks. Face forward and press the pointer stick again after changing posture.
 
-For a local build run `tools\openxr.ps1` before CMake install to stage `engine\openxr_loader.dll`. The optional `--vr` launch flag still works. This PC preview has no standalone headset app, tracked avatar hands or room-scale collision.
+For a local build run `tools\openxr.ps1` before CMake install to stage `engine\openxr_loader.dll`. The optional `--vr` launch flag still works. This PC preview has no standalone headset app or room-scale collision.
+
+In Play, hold either grip within 15 cm of a carryable prop, move your hand, then release. Others see the new location after the server accepts the move. The prop stays upright. Switch to Build and squeeze both grips to undo. Pack authors can set `"grabbable": true` in a small `prop` or `decor` item's `asset.json`. Standard edit permissions still apply. A grip in Play never deletes anything.
+
+Look down to see your jacket, arms and legs. Your headset drives head rotation and leaning. The avatar estimates the waist, elbows and knees. When the OpenXR runtime provides hand joints, the client uses the wrist, finger curl and spread. Otherwise the controllers drive your wrists, the triggers bend your index fingers and the grips curl the other fingers. Keep the controllers for movement, menus and building. Changing the pointer hand leaves the physical left and right hands in place.
+
+On compatible servers, players within 36 metres see tracked poses when avatars are enabled. Pose updates stop when the headset loses focus. Older servers still support the local body view. Recenter facing forward when changing between sitting and standing.
 
 ## Nearby players
 
@@ -225,7 +231,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.14.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.14.1\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -685,16 +691,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.14.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.14.1`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.14.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.14.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.14.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.1 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.14.1 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.14.1 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.1 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.14.1 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.14.0"
+$package = ".\dist\Skybox-0.14.1"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package

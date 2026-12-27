@@ -34,11 +34,15 @@
         trackHead(.016);
     };
     sample(cx,cy);
-    if (!ui.firstPerson || !pickBuild(false)) throw std::runtime_error("VR build aim");
+    updateHandCursor();
+    if (!ui.firstPerson || !pickBuild(false) || ui.crosshairAction!=CursorGlyph::Edit)
+        throw std::runtime_error("VR build aim or edit icon");
     sample(cx,cy,false,true);
-    if (!deleteTarget) throw std::runtime_error("VR hold to remove");
+    updateHandCursor();
+    if (!deleteTarget || ui.crosshairAction!=CursorGlyph::Trash) throw std::runtime_error("VR hold to remove or trash icon");
     sample(cx,cy);
-    if (deleteTarget) throw std::runtime_error("VR release did not cancel deletion");
+    updateHandCursor();
+    if (deleteTarget || ui.crosshairAction!=CursorGlyph::Edit) throw std::runtime_error("VR release did not cancel deletion");
     // Exercise the full replicated delete and undo, including starting
     // the two-grip chord with the pointer hand held over the exposed floor.
     const auto removedId=blocks.back().id;

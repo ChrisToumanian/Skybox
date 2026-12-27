@@ -18,6 +18,13 @@ struct VrAim {
     Vec origin{}, direction{};
     bool tracked=false;
 };
+// OpenXR grip -Z runs from little finger to thumb. The glove extends
+// along -Y, with its thumb on -Z. The aim action is a separate pointer.
+inline void placeControllerHand(HandMotion& hand,const TrackedPose& grip,bool left) {
+    hand.valid=true;
+    hand.axes=grip.axes;
+    hand.wrist=grip.offset+grip.axes.y*.074+grip.axes.x*(left ? -.015 : .015);
+}
 struct VrInput {
     double moveX=0,moveY=0,turnX=0,turnY=0,throttle=0,brake=0;
     bool pack=false,build=false,jump=false,exit=false,recenter=false,map=false; // rising edges

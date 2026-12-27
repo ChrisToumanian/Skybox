@@ -6,6 +6,7 @@
 #include "stream.hpp"
 #include "terrain.hpp"
 #include "voice.hpp"
+#include "avatar_motion.hpp"
 #include "wildlife.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
@@ -147,6 +148,8 @@ struct Peer {
     uint32_t id = 0, seq = 0, sync = 0;
     Clock::time_point management{}, lastChat{};
     bool voiceEnabled = false;
+    bool watchesMotion = false;
+    double motionCredit = 3.;
     double voiceCredit = 6.;
     int outfit = 126;
     uint32_t wardrobe = 0;
@@ -645,6 +648,7 @@ class Server {
     }
     std::unordered_set<std::string> admins;
     std::array<std::string, materialCount> catalog, payloads, thumbnails;
+    std::string grabbable;
     void sendIcon(Peer& p, int slot) {
         p.net.sendLine("ICON",slot,thumbnails[slot].size());
         p.net.out += thumbnails[slot];
@@ -710,6 +714,12 @@ class Server {
         std::istringstream rows(update);
         std::string row;
         std::getline(rows, row);
+        auto previous=grabbable;
+        grabbable=row.size()>7 ? row.substr(7) : "";
+        if (grabbable!=previous)
+            for (auto& peer:players)
+                if (peer.ready && peer.watchesMotion)
+                    peer.net.sendLine("XRGRAB",grabbable);
         while (std::getline(rows, row)) {
             std::istringstream fields(row);
             int slot;
@@ -830,7 +840,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -1595,6 +1605,26 @@ class Server {
                 p.sync = 0;
             return true;
         }
+        if (kind == "XRPOSE") {
+            std::string packet, extra;
+            if (!(s>>packet) || s>>extra) return true;
+            if (packet=="ON") {
+                if (!p.watchesMotion && !grabbable.empty()) p.net.sendLine("XRGRAB",grabbable);
+                p.watchesMotion=true;
+                return true;
+            }
+            if (!world.planet.avatars) return true;
+            AvatarMotion pose;
+            if (!p.watchesMotion || p.motionCredit<1. || !motion::decode(packet,pose)) return true;
+            p.motionCredit-=1.;
+            // Only nearby, interested peers need limb updates. Never queue
+            // stale poses behind downloads and never trust a sender ID.
+            for (auto& other:players)
+                if (&other!=&p && other.ready && !other.sync && other.watchesMotion &&
+                    other.net.out.size()<4096 && (p.body.foot-other.body.foot).length2()<36.*36.)
+                    other.net.sendLine("XRPOSE",p.id,packet);
+            return true;
+        }
         if (kind == "VOICE") {
             std::string packet, extra;
             if (!(s >> packet) || s >> extra) return true;
@@ -2107,7 +2137,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.14.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.14.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -2222,6 +2252,7 @@ public:
             players.remove_if([&](Peer& p) {
                 p.credit = std::min(30., p.credit + steps);
                 // 50 voice packets per second with up to 120 ms of network jitter.
+                p.motionCredit = std::min(3., p.motionCredit + steps * tick * 25.);
                 p.voiceCredit = std::min(6., p.voiceCredit + steps * tick * 50.);
                 bool moved = false;
                 // Use the same bounded queue while a join snapshot drains across ticks.

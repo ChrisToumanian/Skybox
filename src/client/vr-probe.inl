@@ -40,6 +40,77 @@
         }
         fs::copy_file(folder/"left.png",folder/(std::string(path)+".png"),fs::copy_options::overwrite_existing);
     };
+    // A real pair of eye buffers. Pose a relaxed left hand and a pointing
+    // right hand, look down at the coat, then show a nearby observer's view.
+    {
+        const auto before=view;
+        auto originalSpace=ui.space;
+        auto savedRig=rig;
+        auto bright=planet;
+        bright.hour=wrapHour(10.5+atan2(view.body.foot.z,view.body.foot.x)/solarRad);
+        bright.dayMinutes=0;
+        renderer->environment(bright);
+        ui.space.hidden=true;
+        stereo.focused=true;
+        // Forward controllers, thumbs up. Use the runtime grip conversion
+        // before going on to the independently tracked finger examples.
+        view.self.drawLight=0.;
+        view.self.movement=0.;
+        for (int i:{0,1}) {
+            TrackedPose grip{{i?-.19:.19,-.14,-.59},{{1,0,0},{0,0,1},{0,-1,0}}};
+            placeControllerHand(stereo.hands[i],grip,i!=0);
+            stereo.hands[i].curl[0]=.12;
+        }
+        input({});
+        mirrorFrame("vr-forward");
+        rig=savedRig;
+        stereo.hands={};
+        const double angle=1.22;
+        stereo.head.axes={{1,0,0},{0,cos(angle),-sin(angle)},{0,sin(angle),cos(angle)}};
+        for (int i:{0,1}) {
+            auto& h=stereo.hands[i];
+            double side=i?-1.:1.;
+            h.valid=true;
+            const auto& eye=stereo.head.axes;
+            h.wrist=eye.local({.26*side,i?-.42:-.34,i?-.30:-.38});
+            Vec along=unit(Vec{.29*side,-.17,1.});
+            Vec out=unit(cross(Vec{0,1.,i?.32:-.3},along));
+            Vec normal=unit(out*.67+cross(along,out)*(.74*side));
+            h.axes={eye.local(normal),eye.local(along),eye.local(cross(normal,along))};
+            h.curl=i ? std::array<double,5>{.14,.05,.11,.18,.25} :
+                       std::array<double,5>{.82,.03,.94,1.,1.};
+            h.spread=i?.61:.04;
+        }
+        view.self.drawLight=0.;
+        view.self.movement=0.;
+        view.self.posture=0;
+        view.self.restAmount=0.;
+        input({});
+        mirrorFrame("vr-hands");
+        stereo.head.axes={{1,0,0},{0,0,-1},{0,1,0}};
+        input({});
+        mirrorFrame("vr-boots");
+        stereo.head.axes={{1,0,0},{0,cos(angle),-sin(angle)},{0,sin(angle),cos(angle)}};
+        stereo.head.offset.y=-.31;
+        input({});
+        mirrorFrame("vr-crouch");
+        stereo.head.offset.y=0.;
+        auto posed=rig.pose(view.body.axes,stereo);
+        posed.head=rigAxes(view.body.axes,snapYaw+.44);
+        presenting=ui.vrActive=false;
+        view.cameraOffset=view.body.axes.forward(snapYaw)*2.41+view.body.axes.y*.09;
+        view.yaw=snapYaw+3.14159265;
+        view.pitch=-.31;
+        view.self.tracking=posed;
+        capture("vr-observer");
+        view=before;
+        renderer->environment(planet);
+        presenting=ui.vrActive=true;
+        ui.space=originalSpace;
+        stereo={};
+        rig=savedRig;
+        input({});
+    }
     VrInput right;
     right.turnY=-.95;
     input(right); input(right);

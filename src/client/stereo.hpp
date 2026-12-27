@@ -17,6 +17,8 @@ struct StereoEye : TrackedPose {
 struct StereoFrame {
     int width=0,height=0;
     TrackedPose head;
+    std::array<HandMotion,2> hands; // VIEW-relative, sampled at display time
+    bool focused=false;
     StereoEye eyes[2];
     double turn=0; // client snap yaw, independent of physical head rotation
 };

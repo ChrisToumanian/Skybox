@@ -1,5 +1,6 @@
 """Exercise a private, temporary server with two independent TCP connections."""
 import contextlib
+import json
 import math
 from pathlib import Path
 import shutil
@@ -23,6 +24,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.motion_capable = self.world[-1] == "XRPOSE"
+        if self.motion_capable:
+            self.world.pop()
         self.snap_capable = self.world[-1] == "SNAP"
         if self.snap_capable:
             self.world.pop()
@@ -205,6 +209,26 @@ def edit_pack(path, files):
     temp.replace(path)
 
 
+def check_motion(a, b):
+    assert a.motion_capable and b.motion_capable
+    hand = "80007ec07e40ff808080ff8082c40f"
+    pose = "03800080008000ff808080ff80ff8080" + hand * 2
+    a.send(f"XRPOSE ON\nXRPOSE {pose}\nPING")
+    a.read("PONG")
+    b.send("XRPOSE ON\nPING")
+    b.read("PONG")  # No updates to a client before opt-in.
+    sender = b.read("VISITOR")
+    assert sender[-1] == "Scout"
+    for invalid in ("00", "03" + "00"*45, "01"+pose[2:], "x"+pose[1:], "99 "+pose):
+        a.send("XRPOSE " + invalid)
+    a.send(f"XRPOSE {pose}\nPING")
+    a.read("PONG")
+    b.send("PING")
+    assert b.read("XRPOSE") == ["XRPOSE", sender[1], pose]
+    b.read("PONG")
+    print("PASS: bounded VR poses, server identity, legacy opt-in, no echo")
+
+
 def check_voice(a, b):
     assert a.voice_capable and b.voice_capable and math.dist(a.foot, b.foot) < 2
     # A protocol 13 peer that hasn't opted in neither receives nor transmits.
@@ -285,6 +309,7 @@ def check(source, path):
         for peer in a,b:
             peer.send("GO Meadow")
             peer.read("ARRIVE")
+        check_motion(a, b)
         check_voice(a, b)
         a.send("ACT 0 0 1.25 0\nPING")
         a.read("PONG")  # Cannot place into the sky
@@ -548,7 +573,10 @@ def check(source, path):
                             chat_sent = True
                         if (client / "engine" / "ready-for-pack").exists():
                             sample = Path(__file__).resolve().parents[1] / "examples" / "Celadon-Vase.skypack"
-                            shutil.copyfile(sample, path / "assets" / sample.name)
+                            copy = path / sample.name
+                            shutil.copyfile(sample, copy)
+                            edit_pack(copy, {"asset.json": lambda s: json.dumps({**json.loads(s), "grabbable": True})})
+                            copy.replace(path / "assets" / sample.name)
                             break
                         time.sleep(.05)
                     result.wait(timeout=40)

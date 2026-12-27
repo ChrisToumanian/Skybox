@@ -33,8 +33,38 @@ static XrResult XRAPI_CALL get(XrInstance, const char* name, PFN_xrVoidFunction*
         std::memcpy(fn, &p, sizeof p);                                                                   \
         return XR_SUCCESS;                                                                               \
     }
+    mock(xrEnumerateInstanceExtensionProperties, [](const char*,uint32_t cap,uint32_t* count,XrExtensionProperties* p) {
+        *count=throwSecond ? 0 : 1;
+        if (cap) strcpy_s(p->extensionName,XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+        return XR_SUCCESS;
+    });
+    mock(xrGetSystemProperties, [](XrInstance,XrSystemId,XrSystemProperties* p) {
+        static_cast<XrSystemHandTrackingPropertiesEXT*>(p->next)->supportsHandTracking=XR_TRUE;
+        return XR_SUCCESS;
+    });
+    mock(xrCreateHandTrackerEXT, [](XrSession,auto* info,XrHandTrackerEXT* tracker) {
+        *tracker=(XrHandTrackerEXT)(uintptr_t)info->hand;
+        return XR_SUCCESS;
+    });
+    mock(xrDestroyHandTrackerEXT, [](XrHandTrackerEXT){clean++;return XR_SUCCESS;});
+    mock(xrLocateHandJointsEXT, [](XrHandTrackerEXT hand, auto* info, XrHandJointLocationsEXT* loc) {
+        CHECK(info->time==frame*100 && loc->jointCount==XR_HAND_JOINT_COUNT_EXT);
+        if ((uintptr_t)hand!=XR_HAND_LEFT_EXT || frame!=1) return XR_SUCCESS;
+        loc->isActive=XR_TRUE;
+        auto& j=loc->jointLocations;
+        for (int k:{1,7,12,22,8,10}) {
+            j[k].locationFlags=XR_SPACE_LOCATION_POSITION_VALID_BIT;
+            j[k].pose.position={-.3f,-.4f,-.45f};
+        }
+        j[1].pose.position.z=-.37f;
+        j[7].pose.position.y=-.37f;
+        j[22].pose.position.y=-.43f;
+        j[8].pose.position={-.3f,-.37f,-.48f};
+        j[10].pose.position={-.3f,-.37f,-.53f};
+        return XR_SUCCESS;
+    });
     mock(xrCreateInstance, [](auto* info, XrInstance* out) {
-        CHECK(info->enabledExtensionCount == 1);
+        CHECK(info->enabledExtensionCount == (throwSecond ? 1u : 2u));
         *out = (XrInstance)1ULL;
         return XR_SUCCESS;
     });
@@ -172,12 +202,21 @@ static XrResult XRAPI_CALL get(XrInstance, const char* name, PFN_xrVoidFunction*
         ended++;
         return XR_SUCCESS;
     });
-    mock(xrLocateSpace, [](XrSpace, XrSpace, XrTime t, XrSpaceLocation* loc) {
+    mock(xrLocateSpace, [](XrSpace space, XrSpace, XrTime t, XrSpaceLocation* loc) {
         CHECK(t == frame * 100);
         loc->locationFlags = frame == 3 ? 0 : 3;
         loc->pose.position.y = 1.65f;
         loc->pose.position.x = frame * .125f;
         loc->pose.orientation.w = 1.f;
+        auto action=actions.find((XrAction)(uintptr_t)space);
+        if (action!=actions.end()) {
+            if (action->second=="palm_right") loc->pose.position={.22f,-.28f,-.48f};
+            if (action->second=="palm_left") loc->pose.position={-.22f,-.28f,-.48f};
+            // Thumbs up, pointing forward. Aim stays identity while the grip
+            // turns about X. Leave frame 1 unrotated to check wrist roll/pitch.
+            if (frame==4 && (action->second=="palm_left" || action->second=="palm_right"))
+                loc->pose.orientation={.70710678f,0,0,.70710678f};
+        }
         return XR_SUCCESS;
     });
     mock(xrLocateViews, [](XrSession, auto*, XrViewState* out, uint32_t, uint32_t* count, XrView* v) {
@@ -327,6 +366,8 @@ int main() {
             CHECK(profile->at("brake") == "/user/hand/left/input/trigger/value");
             CHECK(profile->at("jump") == "/user/hand/right/input/a/click");
             CHECK(profile->at("point_right") == "/user/hand/right/input/aim/pose");
+            CHECK(profile->at("palm_right")=="/user/hand/right/input/grip/pose");
+            CHECK(profile->at("palm_left")=="/user/hand/left/input/grip/pose");
             CHECK(profile->at("map") == "/user/hand/left/input/thumbstick/click");
             CHECK(profile->at("exit") == "/user/hand/right/input/b/click");
             CHECK(profile->at("center") == "/user/hand/right/input/thumbstick/click");
@@ -351,21 +392,34 @@ int main() {
                 CHECK(v.pack && v.jump && v.exit && v.recenter && v.up && v.build &&
                       v.aim.tracked && v.alternate.tracked && v.focused &&
                       fabs(v.moveX - .6) < .00001 && v.throttle > .4);
+            if (i==1) {
+                CHECK(f.hands[0].valid && f.hands[1].valid);
+                CHECK(fabs(f.hands[0].wrist.x-.235)<.001 && fabs(f.hands[1].wrist.x+.30)<.001);
+                CHECK(f.hands[0].curl[1]>.4 && f.hands[1].curl[1]<.01);
+                CHECK(f.hands[0].axes.y.y>.999 && f.hands[0].axes.z.z>.999);
+            }
             if (i == 4) {
+                CHECK(f.hands[1].valid && fabs(f.hands[1].wrist.x+.235)<.001);
+                for (const auto& hand:f.hands) {
+                    CHECK(hand.valid && hand.axes.y.z>.999 && hand.axes.z.y<-.999);
+                    CHECK(fabs(hand.wrist.y+.28)<.001 && fabs(hand.wrist.z+.406)<.001);
+                }
+                CHECK(v.aim.direction.z<-.999 && v.alternate.direction.z<-.999);
                 CHECK(!v.pack && v.up && fabs(f.head.offset.x - .375) < .001);
                 h.recenter();
             }
             if (i == 5) {
+                CHECK(!f.focused && !f.hands[0].valid && !f.hands[1].valid);
                 CHECK(!v.up && v.moveX == 0 && fabs(f.head.offset.x) < .00001);
             }
             h.end();
         }
         CHECK(!h.begin(f, v) && h.closing());
     }
-    CHECK(begun == 6 && ended == 6 && submitted == 4 && flushed == 4 && released == 8 && clean == 9 &&
+    CHECK(begun == 6 && ended == 6 && submitted == 4 && flushed == 4 && released == 8 && clean == 13 &&
           paused == 1 && entered == 1);
     std::printf("Six paced frames, four stereo submissions, two empty submissions, controller focus and "
-                "recenter, eight released eyes, nine handles cleaned.\n");
+                "recenter, eight released eyes, thirteen handles cleaned.\n");
     // Losing the right eye must release the left and close the partial frame.
     frame = state = 0;
     throwSecond = true;
@@ -377,6 +431,6 @@ int main() {
     } catch (const std::exception& e) {
         CHECK(std::strstr(e.what(), "eye acquisition") != nullptr);
     }
-    CHECK(acquired == released && begun == ended && clean == 18);
+    CHECK(acquired == released && begun == ended && clean == 24);
     std::printf("Error cleanup passed.\n");
 }

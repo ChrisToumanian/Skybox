@@ -954,7 +954,7 @@ struct Paint : Layout {
             row(left?"Right trigger":"Left trigger","Descend / join pieces");
             row(left?"X  /  Y":"A  /  B","Jump or rise  /  back or exit");
             row(left?"A  /  B":"X  /  Y","Bag  /  Off, Play, Build");
-            row(left?"Left grip":"Right grip","Use slot / hold to delete in build");
+            row(left?"Left grip":"Right grip","Grab prop / use slot / build delete");
             row(left?"Right grip":"Left grip","Sprint / snap or uniform scale");
             row("Both grips","Undo edit or deletion");
             row(left?"R grip + scroll":"L grip + scroll","Rotate placement / resize brush");
@@ -1044,7 +1044,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.14.0", W - L - 36, H - 43, 13, ivory,
+        label("0.14.1", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -2603,6 +2603,7 @@ void Ui::loadIcon(int slot, const std::string& png) {
 }
 Ui::~Ui() {
     glDeleteTextures(paneCount,panelTextures.data());
+    glDeleteTextures(GLsizei(actionTextures.size()),actionTextures.data());
     for (auto& entry : bubbles) glDeleteTextures(1, &entry.second.texture);
     glDeleteTextures(1, &tagAtlas);
     glDeleteTextures(1, &texture);
@@ -2626,6 +2627,30 @@ HCURSOR Ui::actionCursor(CursorGlyph glyph) {
     if (!cursor) cursor=makeCursor(glyph);
     return cursor ? cursor : LoadCursor(nullptr,IDC_HAND);
 }
+// Use the same vector glyph as the desktop cursor, once per action.
+// Keep the VR dot and its hold timer independent of the bitmap.
+GLuint Ui::actionTexture(CursorGlyph glyph) {
+    if (glyph==CursorGlyph::Count) return 0;
+    auto& tex=actionTextures[size_t(glyph)];
+    if (!tex) {
+        constexpr int side=104;
+        Bitmap bitmap(side,side,PixelFormat32bppPARGB);
+        {
+            Graphics g(&bitmap);
+            g.Clear(Color(0,0,0,0));
+            g.TranslateTransform(side*.5f-20.5f*4,side*.5f-20.5f*4);
+            paintCursor(g,glyph,4.f,false);
+        }
+        glGenTextures(1,&tex);
+        glBindTexture(GL_TEXTURE_2D,tex);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
+        upload(bitmap,side,side);
+    }
+    return tex;
+}
 void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     glBindTexture(GL_TEXTURE_2D, texture);
     std::ostringstream key;
@@ -2637,7 +2662,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
-        << a.toolsOpen << int(a.crosshairAction) << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
+        << a.toolsOpen << int(a.space.active ? CursorGlyph::Count : a.crosshairAction) << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
     key << '|' << a.hasTerrainTools() << '|' << a.terrainTool << '|' << a.canSnap << a.gridSnap;
     for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld << a.draftVR << '|' << a.vrIssue << '|';

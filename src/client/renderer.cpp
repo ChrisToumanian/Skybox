@@ -958,7 +958,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     bool castWild=false;
     const bool wildlife = v.wildlife && !v.wildlife->animals.empty() && !v.studio;
     const show::Stage concert(blocks,v.eye());
-    const bool drawPeople = !concert.bears.empty() || wildlife || mobileShadow || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
+    const bool drawPeople = v.self.ownEyes || !concert.bears.empty() || wildlife || mobileShadow || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
     // Keep the local beam plus the two nearest lamps, independently of how
     // many users are connected. A distant player still has a glowing lens.
     HandLight hand{}, nearby[2]{};
@@ -998,7 +998,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             return light;
         };
         if (v.studio && v.studioGear) avatars=*v.studioGear;
-        else if (thirdPerson && !v.self.enclosed) hand=drawTraveler(v.self);
+        else if (v.self.ownEyes || (thirdPerson && !v.self.enclosed)) hand=drawTraveler(v.self);
         else if (v.cockpit && driver) {
             for (const auto& i:boatCache) if (i.block.id==driver) {
                 const auto& wheels=drivers.at(driver);
@@ -1550,6 +1550,16 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                          state.vrPressed || desk.canGrab ? 1. :
                          desk.target!=Pane::None || state.crosshairAction!=CursorGlyph::Count ? .5 : 0.});
             quad(desk.cursor,axes.x*size,axes.y*size);
+            if (state.crosshairAction!=CursorGlyph::Count) {
+                // Both eyes see the same physical quad at the ray hit depth.
+                const auto head=onPlanet(v.stereo->head,v.eye(),rigAxes(v.body.axes,v.stereo->turn));
+                const double span=(desk.cursor-head.offset).length()*.044;
+                const auto right=head.axes.x*span, up=head.axes.y*span;
+                overlay.set("pointerState",Vec{-2,0,0});
+                overlay.set("stereo",1);
+                glBindTexture(GL_TEXTURE_2D,ui.actionTexture(state.crosshairAction));
+                quad(desk.cursor+right*(state.vrDelete>0 ? 1. : .84)-up*.14,right,up);
+            }
         }
         if (side==0) {
             BindFramebuffer(0x8CA9,0);

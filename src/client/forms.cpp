@@ -1,4 +1,5 @@
 #include "forms.hpp"
+#include "avatar_rig.hpp"
 #include "wardrobe.hpp"
 #include "wheels.hpp"
 #include <map>
@@ -693,12 +694,34 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     Tailoring model{m,!lowDetail};
     model.isolate=isolate;
     const size_t firstVertex=m.vertices.size();
-    const Vec origin=chart.toLocal(peer.foot);
+    const auto& tracked=peer.tracking;
+    const bool vr=tracked.active;
+    const Vec root=chart.toLocal(peer.foot);
+    Vec origin=root;
     const bool belted=peer.driving && peer.bench && peer.posture==1;
     const Vec u=chart.axes.local(belted ? peer.seatUp : unit(peer.foot));
     const Vec look=chart.axes.local(belted ? peer.seatFront : peer.forward);
     Vec x=unit(cross(look,u)), f=cross(u,x);
     bool atBench=peer.bench && peer.posture==1;
+    const bool standingVR=vr && !atBench && peer.restAmount<.001 && peer.swim<.001;
+    Vec lean{};
+    double squat=0.;
+    if (standingVR) {
+        Vec right=chart.axes.local(tracked.waistRight);
+        right=right-u*dot(u,right);
+        if (right.length2()>.25) {
+            x=unit(right);
+            f=cross(u,x);
+        }
+        Vec shift=chart.axes.local(tracked.offset);
+        double height=dot(shift,u);
+        squat=std::clamp(-height,-.07,.56);
+        shift=shift-u*height;
+        lean=shift*(.165/std::max(.165,shift.length()));
+        // The HMD sits in front of the body. Plant feet for small leans,
+        // bring the stance along for longer physical steps.
+        origin=root+shift-lean-f*(peer.ownEyes?.252:.154);
+    }
     const bool steering=peer.driving && peer.vehicleSeat==0;
     if (atBench) {
         Vec outward=chart.axes.local(peer.seatFront);
@@ -769,6 +792,21 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         spine=unit(spine+x*(.16*shift)+f*(.076*cos(groove*2.)));
         shoulderLine=unit(x-f*(.32*cos(groove))-u*(.13*shift));
     }
+    if (vr) {
+        Vec hx=chart.axes.local(tracked.head.x),hz=chart.axes.local(tracked.head.z);
+        double twist=std::clamp(atan2(dot(hx,f)*-1.-dot(hz,x),dot(hx,x)-dot(hz,f)),-1.,1.)*.48;
+        shoulderLine=unit(x*cos(twist)-f*sin(twist));
+        if (standingVR) {
+            double bow=std::clamp(dot(hz,u),-.42,1.);
+            // The near eye must see past the raised collar, especially
+            // when a real crouch coincides with looking straight down.
+            double bowAngle=peer.ownEyes ? .035+.025*bow+.08*squat : .075+.13*bow+.36*squat;
+            spine=unit(u+lean*1.53+f*(bowAngle+.08*run)
+                       -x*(.14*dot(hx,u)));
+            hips=origin-u*(squat*.91)+sway*.24+u*(bob*.26)-f*(.12*squat);
+            acrossHip=x;
+        }
+    }
     Vec forward=unit(cross(spine,shoulderLine));
     Vec lateral=cross(forward,spine);
     Basis body{hips+(u-spine)*.953+u*(.004*breath),lateral,spine,forward};
@@ -779,9 +817,30 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         spine=body.vertical;
         forward=body.front;
     }
+    if (vr && atBench) {
+        Vec hinge=body.at(0,.928,0);
+        Vec reach=chart.axes.local(tracked.offset);
+        spine=unit(spine+(reach-u*dot(u,reach))*(.82/std::max(1.,reach.length()*4.)));
+        forward=unit(cross(spine,shoulderLine));
+        lateral=cross(forward,spine);
+        body={hinge-spine*.928,lateral,spine,forward};
+        if (peer.ownEyes) {
+            // The driver's camera is lower and farther back than a bench
+            // eye. Fit the upper body below the actual unbanked eye, not
+            // the nominal sitting height. Leave both feet on the floor.
+            Vec eye=chart.toLocal(peer.eyeAnchor);
+            if (peer.vehicleScale>0.)
+                eye=pose.floor.origin+(eye-pose.floor.origin)/peer.vehicleScale;
+            Vec shoulder=body.at(0,1.334,0);
+            Vec toEye=eye-shoulder;
+            double behind=std::max(0.,.215-dot(toEye,f));
+            double below=std::max(0.,.295-dot(toEye,u));
+            body.origin=body.origin-f*behind-u*below;
+        }
+    }
     // Use the same curved trouser sections for a bent or swimming leg.
     GroundPose legPose=pose;
-    legPose.down=std::max({pose.down,swim.amount,scramble});
+    legPose.down=std::max({pose.down,swim.amount,scramble,standingVR?smooth(.015,.13,squat):0.});
     // Hip and shoulder rotations oppose each other. Let the hem lag
     // behind the waist and lift over the leading knee.
     auto drape=[&](double a,double y) {
@@ -1192,6 +1251,20 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             double elevation=mix(-1.25,pitch+.054,raise)+.014*motion*weight;
             aim=unit(f*cos(elevation)+u*sin(elevation)+x*(.22*sweep-.044*raise));
         }
+        const auto& trackedHand=tracked.hands[side==1?0:1];
+        bool hasHand=vr && trackedHand.valid;
+        if (hasHand) {
+            // Wrist and eye poses use the same metres and time sample.
+            // The scaled seat transform is applied once at the end.
+            Vec eye=peer.ownEyes ? chart.toLocal(peer.eyeAnchor) :
+                (atBench ? pose.floor.origin+u*(.876*std::max(.01,peer.vehicleScale>0.?peer.vehicleScale:1.)) :
+                 root+u*(1.68-peer.eyeDrop()))+chart.axes.local(tracked.offset);
+            wrist=eye+chart.axes.local(trackedHand.wrist);
+            if (atBench && peer.vehicleScale>0.)
+                wrist=pose.floor.origin+(wrist-pose.floor.origin)/peer.vehicleScale;
+            elbow=elbowFor(shoulder,wrist,lateral*s,spine,forward);
+            aim=chart.axes.local(trackedHand.axes.y)*-1.;
+        }
         auto sleeve=[&](double t,double r,double d,double light=1.) {
             Vec center=t<1.? wrist+(elbow-wrist)*t : elbow+(shoulder-elbow)*(t-1.);
             if(t>.64 && t<1.36) {
@@ -1292,13 +1365,13 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
 
         model.section(cloth::Gloves);
         if (draw>=.21) {
-            light=torchGrip(model,peer,wrist,x,aim);
+            light=torchGrip(model,peer,wrist,hasHand ? chart.axes.local(trackedHand.axes.x) : x,aim);
             continue;
         }
         // A naturally pronated hand. Index through little finger have
         // progressively more curl and the thumb opposes them at the palm.
         model.material=gloves ? 3 : 4;
-        if(steering) {
+        if(steering && !hasHand) {
             drivingHand(model,grip,wrist,handTint);
             continue;
         }
@@ -1318,6 +1391,10 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             // hand through recovery as the elbow rises.
             double turn=swim.amount*(1.08+.29*s*cos(swim.phase-.86));
             handRight=handRight*cos(turn)+cross(handUp,handRight)*(s*sin(turn));
+        }
+        if (hasHand) {
+            handUp=chart.axes.local(trackedHand.axes.y);
+            handRight=chart.axes.local(trackedHand.axes.x);
         }
         Basis hand{wrist,handRight,handUp,cross(handUp,handRight)};
         if (isolate==cloth::Gloves) {
@@ -1349,6 +1426,24 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         } else {
             for(int k=0;k<4;k++) {
                 double z=.03-.02*k, r=.0108-.0006*k;
+                if (hasHand) {
+                    // Flex each phalanx about the knuckle line. Grip curls
+                    // the last three fingers, trigger controls the index.
+                    double curlAmount=trackedHand.curl[k+1];
+                    double length=(k==1?.075:.069)-.019*smooth(1.,3.,k);
+                    double fan=(1.42-k)*(.041+.21*trackedHand.spread)*(1.-curlAmount);
+                    auto phalanx=[&](double t) {
+                        return (hand.vertical*(-cos(t))+hand.right*(-s*sin(t))+hand.front*fan)*length;
+                    };
+                    Vec start=hand.at(.001*s,-.093,z);
+                    Vec a=start+phalanx(.06+.058*k+1.11*curlAmount)*.46;
+                    Vec b=a+phalanx(.14+.068*k+2.32*curlAmount)*.32;
+                    Vec c=b+phalanx(.20+.084*k+3.15*curlAmount)*.22;
+                    model.cord(glove,hand.front,{{hand.at(.001*s,-.077,z),r,r*1.31},
+                        {start,r,r*1.13},{a,r*.96,r*1.05},{b,r*.88,r},
+                        {c,r*.74,r*.84},{c+(c-b)*.28,r*.46},{c+(c-b)*.43,.0006}},9);
+                    continue;
+                }
                 double tip=.167+(k==1?.008:0.)-.022*smooth(1.,3.,k)-.033*run*(1.-brace);
                 double curl=(.023+.006*k+.018*run+.003*idle)*(1.-.67*swim.amount)*(1.-.49*brace);
                 model.cord(glove,hand.front,{
@@ -1384,7 +1479,14 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                 model.material=3;
             }
         }
-        model.cord(glove,handRight,{{hand.at(-.005*s,-.035,.023),.016},
+        if (hasHand) {
+            double t=trackedHand.curl[0];
+            model.cord(glove,handRight,{{hand.at(-.006*s,-.032,.021),.018},
+                {hand.at(-(.016+.009*t)*s,-.055,.043),.016},
+                {hand.at(-(.021+.018*t)*s,-.071,.063-.025*t),.014},
+                {hand.at(-(.022+.022*t)*s,-.09,.074-.053*t),.011},
+                {hand.at(-(.02+.024*t)*s,-.096,.077-.064*t),.005}},10);
+        } else model.cord(glove,handRight,{{hand.at(-.005*s,-.035,.023),.016},
             {hand.at(-.021*s,-.066,.044),.015},
             {hand.at(-.033*s,-.087,.047),.012},
             {hand.at(-.039*s,-.106,.04),.009},
@@ -1501,6 +1603,13 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         shade*=.96+.048*curl-occlusion*smooth(.48,.98,-b)*smooth(.849,1.02,p.y);
     };
     model.form(body,shell,cut,32,.053,sculpt);
+    // Close the collar with a folded lining where the first-person
+    // camera omits the neck and head.
+    if (peer.ownEyes) {
+        model.form(body,coat?hood:shirt,{{1.38,.101,.084},{1.406,.093,.077},
+            {1.418,.078,.067,0,0,.96},{1.42,.065,.055,0,0,.75},
+            {1.415,.045,.042,0,0,.66},{1.414,.001,.001,0,0,.56}},28);
+    }
     auto seam=[&](int row,double a,double extra=.004) {
         auto shape=cut.begin()[row];
         double b=sqrt(std::max(0.,1.-a*a));
@@ -1514,7 +1623,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     model.material=4;
     // A gradual taper and the two oblique neck muscles soften the line
     // between the scarf and the jaw as the head turns.
-    model.form(body,skin,{{1.37,.068,.067,0,0,.81},{1.42,.055,.056,.002,0,.90},
+    if (!peer.ownEyes) model.form(body,skin,{{1.37,.068,.067,0,0,.81},{1.42,.055,.056,.002,0,.90},
         {1.447,.048,.051,.003,0,.94},{1.469,.044,.048,.005,0,.97},
         {1.49,.043,.047,.008,0,.84},{1.51,.044,.048,.011,0,.76},
         {1.536,.051,.056,.015,0,.76},{1.568,.06,.066,.018,0,.77}},40,0.,
@@ -1621,7 +1730,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             });
         // A loop of fine wool, with a diagonal tuck across the chest,
         // a narrow welt along the lower edge and a rolled upper lip.
-        model.form(body,shirt,{{1.327,.078,.071,.038,0,.53},
+        if (!peer.ownEyes) model.form(body,shirt,{{1.327,.078,.071,.038,0,.53},
             {1.336,.098,.1,.042,0,.89},{1.345,.105,.105,.044,0,1.01},
             {1.355,.11,.108,.044},{1.361,.111,.109,.043,0,1.07},
             {1.365,.111,.109,.043},{1.373,.111,.107,.042},
@@ -1733,7 +1842,16 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         headFront=cross(headUp,headRight);
     }
     if(swim.amount>0.) swim.head(headUp,headRight,headFront,look);
-    explorerHead(model,peer,body,headUp,headRight,headFront,lateral,forward,stride,weight,exhale);
+    if (peer.ownEyes) {
+        if (exhale) *exhale={chart.toLocal(peer.eyeAnchor)-u*.065,chart.axes.local(tracked.head.z)*-1.};
+    } else {
+        if (vr) {
+            headUp=chart.axes.local(tracked.head.y);
+            headRight=chart.axes.local(tracked.head.x);
+            headFront=chart.axes.local(tracked.head.z)*-1.;
+        }
+        explorerHead(model,peer,body,headUp,headRight,headFront,lateral,forward,stride,weight,exhale);
+    }
     if(pose.down>0.) pose.compress(m,firstVertex);
     if (atBench && peer.vehicleScale>0. && peer.vehicleScale!=1.) {
         // The seat contact already includes the hull scale. Scale just
