@@ -896,7 +896,7 @@ struct Paint : Layout {
                 for (int d:{-1,1}) line(x+371+5*d,field.Y+17,x+371,field.Y+22,ivory,2);
             }
             label("Proximity voice",x,y+244,16,ivory,L"Segoe UI Semibold");
-            label("Use the microphone on the Play bar to talk nearby.",x,y+268,14,muted);
+            label("Press "+keyName(a.physical('V'))+" or click the microphone to talk nearby.",x,y+268,14,muted);
             label(a.audioIssue.empty() ? "You join muted. Voices fade out by 138 feet." : a.audioIssue,
                   x,y+291,14,a.audioIssue.empty() ? muted : accent);
             if (a.dropdown>=0) {
@@ -1044,7 +1044,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.14.2", W - L - 36, H - 43, 13, ivory,
+        label("0.14.3", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1240,7 +1240,7 @@ struct Paint : Layout {
                     line(x-9,y-9,x+9,y+9,background,4.5f);
                     line(x-9,y-9,x+9,y+9,0xffff978b,2);
                 }
-                if (hot) tip(x,b.Y,a.micLive ? "Mute microphone" : "Unmute nearby voice");
+                if (hot) tip(x,b.Y,keyName(a.physical('V')) + (a.micLive ? "   Mute microphone" : "   Unmute microphone"));
             }
         }
         if (a.inVehicle) return;
@@ -2273,7 +2273,7 @@ struct Paint : Layout {
             bound('P', "Player gear");
             bound('F', "Use equipped accessory");
             bound('M', "Map");
-            bound('V', "Show / hide players");
+            bound('V', "Mute / unmute microphone");
             bound('Y', "Fly with permission");
             hint("1 - 0", "Actions in Play");
             hint("Left click", "Use a door, seat or object");

@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.14.2 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.14.3 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.14.2-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.14.3-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.14.2-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.14.2`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.14.3-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.14.3`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. For the local server, enter `127.0.0.1:25565` and press **Enter**. Next time, the address field shows the last server you successfully joined, including any custom port. A failed attempt leaves the saved address intact.
@@ -146,7 +146,7 @@ Zoom all the way in for first-person mouse-look. This puts building tools away. 
 
 Walking into another player nudges them slightly. Keep moving to slide around them. A short grace period lets you jump as you step down uneven terrain. The game also remembers a tap just before landing. Tap **Space** once per jump.
 
-Choose **Settings → Audio** to select your microphone and speakers, then **Save**. Skybox remembers both devices. If the speakers are unplugged at startup, the client uses the Windows default until you select another output or restart with them connected. You join muted. On a voice-enabled server, click the crossed-out microphone on the hotbar to start talking and click again to mute. A speaker appears beside the name of someone talking. Voices get quieter as you walk away and fade out completely at 42 metres (138 feet).
+Choose **Settings → Audio** to select your microphone and speakers, then **Save**. Skybox remembers both devices. If the speakers are unplugged at startup, the client uses the Windows default until you select another output or restart with them connected. You join muted. On a voice-enabled server, press **V** in Play or Build to start talking. Press it again to mute. You can also click the microphone on the hotbar. A speaker appears beside the name of someone talking. Voices get quieter as you walk away and fade out completely at 42 metres (138 feet).
 
 Both players and the server need voice support. Voice uses 20 ms mono Opus frames on the existing game connection. The server relays them to nearby clients without recording them. The connection is unencrypted, so use a server and network you trust.
 
@@ -168,14 +168,15 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 | `/admin set Chris` | Grant administrator access to Chris (admin only) |
 | `/admin remove Chris` | Revoke administrator access from Chris (admin only) |
 | `/clear` | Clear local chat history |
+| `/showplayers` | Privately check how many nearby players are sending position updates and whether the server allows avatars. |
 | `/disconnect` | Return to the connection screen |
 | `/quit` | Close this client |
 
 **On one PC**, open `Skybox.exe` twice. The first window uses `engine/profile.txt` and the second uses `engine/profile-2.txt`. Later windows take the next available profile. Each remembers its own username, bindings, action shortcuts and equipment. To change names in the world, open **Esc → Settings** and choose **Save and rejoin**.
 
-Each profile also remembers the last server, audio devices, VR preferences, anti-aliasing, fullscreen, camera distance, player and name visibility, weather overlay, grid snapping and terrain brush size. A fresh copy uses the corresponding profile from `%LOCALAPPDATA%\Skybox\Profiles` on the same Windows account. Existing profiles in the game folder take priority. Keep both copies private. To reset a profile, close the game and remove its file from both folders.
+Each profile also remembers the last server, audio devices, VR preferences, anti-aliasing, fullscreen, camera distance, name visibility, weather overlay, grid snapping and terrain brush size. A fresh copy uses the corresponding profile from `%LOCALAPPDATA%\Skybox\Profiles` on the same Windows account. Existing profiles in the game folder take priority. Keep both copies private. To reset a profile, close the game and remove its file from both folders.
 
-**On different PCs**, connect to the same host and port. Use **M** to find the shared spawn point once an admin sets one. **V** hides nearby travelers. To hide only their names, turn off **Show player names** in Settings.
+**On different PCs**, connect to the same host and port. Use **M** to find the shared spawn point once an admin sets one. No key hides avatars. If an older profile hid them, Skybox shows them again automatically. If a friend is missing, type `/showplayers` on that PC to check for nearby avatar updates. To hide only names, turn off **Show player names** in Settings.
 
 Each online player needs a distinct name. `Chris` and `chris` count as the same name while connected. Once a player leaves, the name becomes available. Use the same spelling to return to a saved position. Names accept 1–16 ASCII letters, digits, underscores or hyphens. Leave your name blank for a temporary guest session with a unique label.
 
@@ -233,7 +234,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.14.2\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.14.3\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -382,7 +383,7 @@ The mask is a plain ASCII file at the archive root with 32 lines of eight hexade
 | 1 in a canoe or passenger seat | Exit |
 | Left drag / right drag | Orbit in third-person play / turn and steer |
 | Space / Ctrl | Jump on land. Hold to swim up / dive. At the surface, tap Space to jump onto a low ledge. Swimming starts automatically in deep water. Look up or down while swimming forward to steer. There is no breath limit. |
-| V | Show or hide nearby players and their names |
+| V | Mute or unmute your microphone |
 | Middle button in play | Tap to toggle auto-run. Hold to walk and drag to steer. |
 | Wheel in play | Zoom between first person and third person |
 | Enter in play | Open world chat or send the current message |
@@ -695,16 +696,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.14.2`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.14.3`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.2 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.14.2 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.14.2 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.2 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.14.2 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.3 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.14.3 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.14.3 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.3 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.14.3 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.14.2"
+$package = ".\dist\Skybox-0.14.3"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package

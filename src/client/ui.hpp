@@ -18,7 +18,7 @@ using KeySet = std::array<int, 15>;
 inline constexpr KeySet defaultKeys = {'E', VK_TAB, 'F', VK_SPACE, 'R', 'M', 'V', 'W',
                                        'S', 'A', 'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
 inline constexpr const char* actions[] = {"Backpack", "Play / Build", "Accessory", "Jump / Rise",
-                                          "Finish", "Map", "Show players", "Forward",
+                                          "Finish", "Map", "Microphone", "Forward",
                                           "Back", "Left", "Right", "Sprint", "Dive", "Player gear", "Fly"};
 inline bool bindable(int code) {
     return (code >= 'A' && code <= 'Z') || code == VK_SPACE || code == VK_CONTROL || code == VK_SHIFT ||

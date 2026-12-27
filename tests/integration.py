@@ -565,7 +565,14 @@ def check(source, path):
                             opus = (client / "engine" / "ready-for-chat").read_text()
                             if not opus:
                                 continue
-                            a.send("VOICE ON\nVOICE " + opus + "\nCHAT Heading up to the lookout?")
+                            # Exercise a short utterance at the real 20 ms cadence.
+                            # The server deliberately skips individual frames when
+                            # a nearby world update fills the recipient's queue.
+                            a.send("VOICE ON")
+                            for _ in range(3):
+                                a.send("VOICE " + opus)
+                                time.sleep(.02)
+                            a.send("CHAT Heading up to the lookout?")
                             while (row := b.read())[0] != "CHAT":
                                 pass
                             assert row[1] == "Scout"

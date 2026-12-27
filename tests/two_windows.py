@@ -124,7 +124,7 @@ def test(source, folder):
     assert (shared/one.name).read_bytes() == primary
     assert (shared/two.name).read_text().startswith("MesaTwo\n")
     audio = r'audio "Desk \"Mic\"" "Speakers (unplugged)"'
-    view = "view 0 0 1 1 7 12"
+    view = "view2 0 1 1 7 12"
     settings = one.read_text().splitlines()
     settings[1] = "hide_names"
     settings[2] = "2" + settings[2][1:]
@@ -132,24 +132,34 @@ def test(source, folder):
         key = record.split()[0] + " "
         index = next(i for i, line in enumerate(settings) if line.startswith(key))
         settings[index] = record
-    one.write_text("\n".join(settings) + "\n")
-    expected = one.read_bytes()
+    expected = "\n".join(settings) + "\n"
+    # Import an old profile that hid avatars and remapped that shortcut.
+    # Never convert an unrelated saved key into a live mic toggle.
+    legacy = expected.replace(view,"view 0 0 1 1 7 12").replace(" keys4 ", " keys3 ")
+    legacy = legacy.replace(" 86 87 ", " 71 87 ")
+    assert legacy != expected and " 71 87 " in legacy
+    one.write_text(legacy)
     with host(folder, port):
         with window(folder, port, one):
-            assert one.read_bytes() == expected
-        assert (shared/one.name).read_bytes() == expected
+            assert one.read_text() == expected
+        assert (shared/one.name).read_text() == expected
         fresh = folder.parent / "new package"
         shutil.copytree(source, fresh, ignore=shutil.ignore_patterns("data", "cache", "*.log", "profile*"))
         profile = fresh / "engine" / one.name
         # Deliberately point the bundled server configuration elsewhere.
         (fresh/"world.yaml").write_text("port: 1\nbind: 0.0.0.0\n")
         with window(fresh, port, profile, welcome=True) as current:
-            assert profile.read_bytes() == expected
+            assert profile.read_text() == expected
+            # A pasted V must not open the mic or change a player setting.
+            assert user.PostMessageW(current, 0x100, 0x11, 0)
             assert user.PostMessageW(current, 0x100, ord('V'), 0)
-            until(lambda: "view 0 1 1 1 7 12" in profile.read_text().splitlines())
+            assert user.PostMessageW(current, 0x101, ord('V'), 0)
+            assert user.PostMessageW(current, 0x101, 0x11, 0)
+            time.sleep(.65)
+            assert profile.read_text() == expected
         with window(fresh, port, profile, welcome=True):
             assert audio in profile.read_text().splitlines()
-            assert "view 0 1 1 1 7 12" in profile.read_text().splitlines()
+            assert view in profile.read_text().splitlines()
         # A successful TCP handshake alone must not replace the saved server.
         saved = profile.read_bytes()
         with socket.socket() as busy:

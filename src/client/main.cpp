@@ -268,7 +268,7 @@ class Game {
     bool keys[256]{}, quit = false, snap = false, welcome = false, testing = false;
     double elapsed = 0, packetTime = 0, pingTime = 0, notice = 0;
     double epoch = now(), lastLook = 0;
-    bool showPlayers = true, checkFloor = true;
+    bool checkFloor = true;
     bool jumpPressed = false;
     uint32_t boatId = 0;
     CarEntry carEntry;
@@ -603,7 +603,7 @@ class Game {
         std::string format;
         if (!(file >> format)) return;
         // Older outfits included the backpack in the jacket mesh.
-        if (format != "keys3") {
+        if (format != "keys3" && format != "keys4") {
             if (ui.outfit & 4) ui.outfit |= 64;
             if (format != "keys2" && format.find_first_not_of("0123456789") != std::string::npos) return;
         }
@@ -619,6 +619,14 @@ class Game {
             if (!bindable(loaded[i]) ||
                 std::find(loaded.begin(), loaded.begin() + i, loaded[i]) != loaded.begin() + i)
                 return;
+        }
+        if (format != "keys4") {
+            // Don't silently turn a custom hide-players key into a live mic.
+            // Restore V for voice once, keeping the rest of the layout intact.
+            const auto mic = loaded.begin() + (std::find(defaultKeys.begin(),defaultKeys.end(),'V') - defaultKeys.begin());
+            auto previous = std::find(loaded.begin(),loaded.end(),'V');
+            if (previous != loaded.end()) std::iter_swap(previous,mic);
+            else *mic = 'V';
         }
         ui.bindings = loaded;
         if (file >> format && (format == "actions" || format == "actions2" || format == "actions3" || format == "actions4" || format == "actions5")) {
@@ -655,14 +663,19 @@ class Game {
                     std::string address;
                     if (row >> address && address.size() <= 259 && validAddress(address))
                         lastServer = address;
-                } else if (format == "view") {
+                } else if (format == "view" || format == "view2") {
                     int steps;
-                    bool full, players, radar, snapGrid;
+                    bool full, radar, snapGrid;
                     double radius;
-                    if (row >> full >> players >> radar >> snapGrid >> steps >> radius &&
+                    if (!(row >> full)) continue;
+                    // Discard the old avatar visibility flag, including saved "hidden".
+                    if (format == "view") {
+                        bool ignored;
+                        if (!(row >> ignored)) continue;
+                    }
+                    if (row >> radar >> snapGrid >> steps >> radius &&
                         steps >= 0 && steps <= 12 && radius >= minBrushRadius && radius <= maxBrushRadius) {
                         preferFullscreen = full;
-                        showPlayers = players;
                         ui.radar = radar;
                         preferSnap = snapGrid;
                         preferredZoom = steps;
@@ -679,7 +692,7 @@ class Game {
         for (auto index : ui.hands)
             file << ' ' << index;
         file << ' ' << ui.outfit << ' ' << ui.hasFlashlight;
-        file << " keys3";
+        file << " keys4";
         for (auto code : ui.bindings)
             file << ' ' << code;
         file << "\nactions5";
@@ -689,7 +702,7 @@ class Game {
              << vrOptions.turnDegrees << ' ' << vrOptions.smoothing;
         file << "\naudio " << std::quoted(audioDevices[0]) << ' ' << std::quoted(audioDevices[1]);
         if (!lastServer.empty()) file << "\nserver " << lastServer;
-        file << "\nview " << preferFullscreen << ' ' << showPlayers << ' ' << ui.radar << ' '
+        file << "\nview2 " << preferFullscreen << ' ' << ui.radar << ' '
              << preferSnap << ' ' << preferredZoom << ' ' << ui.brushRadius;
         file << '\n';
         saveViewAt = 0.;
@@ -1463,6 +1476,7 @@ class Game {
             shareOutfit();
             updateCamera(1.);
             play();
+            if (!planet.avatars) playerVisibilityNotice();
             lastServer = ui.address;
             if (!saveProfile()) reportFailure("Could not save the player profile.");
         } else if (key == "POSE") {
@@ -1794,7 +1808,7 @@ class Game {
                 sample.stride += remainder(dest.stride - sample.stride, 6.283185307) * weight;
                 sample.sprint = mix(sample.sprint, afloat ? smooth(3.2,5.1,velocity.length()) : 0., weight);
                 updateSwimPose(sample, velocity, afloat, dt);
-                if (planet.avatars && showPlayers) {
+                if (planet.avatars) {
                     if ((boatId && sample.seatId==boatId) || (sample.foot - view.body.foot).length2() > .32)
                         view.visitors.push_back(sample);
                 }
@@ -2426,7 +2440,11 @@ class Game {
         }
     }
     void toggleMic() {
-        if (!ui.voiceAvailable || !ui.inWorld || !net) return;
+        if (!ui.inWorld || !net) return;
+        if (!ui.voiceAvailable) {
+            chatLine(L"",L"This server does not support voice chat.");
+            return;
+        }
         ui.audioIssue.clear();
         if (!sound.microphone(audioDevices[0],!ui.micLive)) {
             ui.audioIssue="Check your microphone and Windows permissions.";
@@ -2434,6 +2452,7 @@ class Game {
         }
         ui.micLive=sound.capturing();
         if (!ui.micLive) ui.speaking.erase(sessionName);
+        if (ui.audioIssue.empty()) chatLine(L"",ui.micLive ? L"Microphone on." : L"Microphone muted.");
     }
     void settings(bool apply) {
         if (apply && !ui.devices[0].empty()) {
@@ -3295,6 +3314,21 @@ class Game {
         ui.chatVisible = true;
         ++ui.chatRevision;
     }
+    void playerVisibilityNotice() {
+        ui.chatScroll = 0;
+        if (!planet.avatars) {
+            chatLine(L"", L"This server has player avatars turned off.");
+        } else {
+            const double stamp = now();
+            const auto count = std::count_if(nearby.begin(),nearby.end(),[&](const auto& entry) {
+                return stamp - entry.second.received <= .7;
+            });
+            chatLine(L"", L"Player visibility on. " + (count == 0
+                ? std::wstring(L"No nearby avatar updates yet.")
+                : L"Receiving updates for " + std::to_wstring(count) +
+                    (count == 1 ? L" nearby player." : L" nearby players.")));
+        }
+    }
     void chatKey(int key) {
         auto& draft = ui.chatInput;
         if (key == VK_BACK) {
@@ -3375,12 +3409,13 @@ class Game {
                 if (it!=landmarks.end() && net) net->sendLine("GO",*it);
                 else chatLine(L"",L"Unknown destination. Type /help to see the list.");
             }
+            else if (text == L"/showplayers") playerVisibilityNotice();
             else if (text == L"/clear") {
                 ui.chat.clear();
                 ui.speech.clear();
                 ++ui.chatRevision;
             } else if (text == L"/help") {
-                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/dance   /cheer   /bounce   Move to stop\n/disconnect   Leave world      /quit   Exit Skybox");
+                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/showplayers   Check nearby avatar updates\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/dance   /cheer   /bounce   Move to stop\n/disconnect   Leave world      /quit   Exit Skybox");
                 if (ui.travelCapable) {
                     chatLine(L"",L"/tp <name>   Travel to a map marker or use /tp Spawn");
                     chatLine(L"",L"/set tp <name>   Create or move a public marker here   (admin)",true);
@@ -3492,6 +3527,11 @@ class Game {
                 ui.picking = -1;
             } else if (key == VK_ESCAPE || key == VK_RETURN)
                 settings(key == VK_RETURN);
+            return;
+        }
+        if (ui.scene() && key == ui.physical('V')) {
+            if (!ui.settingsOpen() && !ui.vrTyping && (key==VK_CONTROL || !keys[VK_CONTROL]))
+                toggleMic();
             return;
         }
         if (ui.scene() || ui.page == Page::Map)
@@ -3638,11 +3678,6 @@ class Game {
             break;
         case VK_F2:
             snap = true;
-            break;
-        case 'V':
-            showPlayers = !showPlayers;
-            saveViewAt=now()+.5;
-            message(showPlayers && planet.avatars ? "Other players visible" : "Other players hidden", 2);
             break;
         }
     }
@@ -5201,16 +5236,43 @@ class Game {
         capture("without-tags");
         if (ui.showTags || ui.page != Page::Play)
             throw std::runtime_error("Failed to hide tags");
+        // Exercise the real keyboard path without opening a recording device.
+        const auto mic = audioDevices[0];
+        audioDevices[0] = "Skybox missing test microphone";
+        const auto beforeMic = ui.chat.size();
+        keys[VK_CONTROL] = true;
         keyDown('V');
-        simulate(.01);
-        if (!view.visitors.empty())
-            throw std::runtime_error("Hidden players still visible");
+        keys[VK_CONTROL] = false;
+        keyDown(VK_RETURN);
         keyDown('V');
+        keyDown(VK_ESCAPE);
+        if (ui.chat.size()!=beforeMic || ui.micLive || !ui.audioIssue.empty())
+            throw std::runtime_error("Paste or chat typing activated the microphone");
+        keyDown('V');
+        if (ui.audioIssue.empty() || ui.micLive || sound.capturing())
+            throw std::runtime_error("V did not select the microphone");
+        audioDevices[0] = mic;
+        ui.micLive = true;
+        dispatch(WM_KEYDOWN,'V',1 << 30);
+        if (!ui.micLive) throw std::runtime_error("Key repeat changed the microphone");
+        keyDown('V');
+        if (ui.micLive || ui.chat.back().body!=L"Microphone muted.")
+            throw std::runtime_error("V did not mute the microphone");
+        for (int attempt=0; attempt<2; ++attempt) {
+            keyDown(VK_RETURN);
+            for (char c : std::string("/showplayers")) character(c);
+            keyDown(VK_RETURN);
+            network();
+            simulate(.01);
+            if (ui.showTags || view.visitors.size()!=2 ||
+                ui.chat.back().body.find(L"2 nearby players")==std::wstring::npos)
+                throw std::runtime_error("Show players command or nearby count failed");
+        }
         ui.showTags = true;
         ui.message.clear();
         view.pitch = -.125;
         view.yaw = 0;
-        report << "PASS: two nearby travelers, usernames and visibility toggles" << std::endl;
+        report << "PASS: V controls the mic, chat and paste are safe, avatars remain visible, /showplayers" << std::endl;
         Vec origin = view.body.foot;
         std::vector<double> renderTimes;
         keys['W'] = true;
