@@ -148,6 +148,7 @@ class ProfileSlot {
     HANDLE lock = INVALID_HANDLE_VALUE;
 
 public:
+    fs::path shared;
     fs::path acquire() {
         for (int i = 1; i <= 64; ++i) {
             std::string name = i == 1 ? "profile" : "profile-" + std::to_string(i);
@@ -160,6 +161,12 @@ public:
                 auto oldPath=home().parent_path()/"world"/(name+".txt");
                 if (!fs::exists(profilePath) && fs::is_regular_file(oldPath))
                     fs::copy_file(oldPath,profilePath,fs::copy_options::skip_existing);
+                // A fresh portable installation can inherit the same window's
+                // settings. An existing or explicitly copied profile always wins.
+                wchar_t local[32768];
+                auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, DWORD(std::size(local)));
+                if (length && length < std::size(local))
+                    shared = fs::path(local) / "Skybox" / "Profiles" / (name + ".txt");
                 return profilePath;
             }
             auto error = GetLastError();
@@ -167,6 +174,17 @@ public:
                 break;
         }
         throw std::runtime_error("Cannot reserve a player profile. Check that engine is writable.");
+    }
+    static bool store(const fs::path& path, const std::string& contents) {
+        auto temporary = path;
+        temporary += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+        std::ofstream file(temporary);
+        file << contents;
+        file.close();
+        if (file && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+            return true;
+        DeleteFileW(temporary.c_str());
+        return false;
     }
     ~ProfileSlot() {
         if (lock != INVALID_HANDLE_VALUE)
@@ -178,12 +196,13 @@ class Game {
     Window win;
     Sound sound;
     std::array<std::string,2> audioDevices{"Default","Default"};
+    bool outputFallback = false;
     std::unique_ptr<Renderer> renderer;
     std::unique_ptr<Headset> headset;
     StereoFrame stereo;
     VrInput vr;
     VrOptions vrOptions;
-    bool preferVR=false, pendingVR=false;
+    bool preferVR=false, pendingVR=false, vrModeEdited=false;
     int desktopZoom=followSteps;
     double desktopPitch=0.;
     bool presenting=false,turnHeld=false;
@@ -550,11 +569,18 @@ class Game {
     }
     ProfileSlot profileSlot;
     fs::path profile;
+    std::string lastServer;
+    int preferredZoom = followSteps;
+    bool preferFullscreen = false, preferSnap = false;
+    double saveViewAt = 0.;
     void loadProfile() {
-        std::ifstream file(profile);
+        auto source = profile;
+        if (!fs::exists(profile) && !profileSlot.shared.empty())
+            source = profileSlot.shared;
+        std::ifstream file(source);
         std::string option;
         if (!std::getline(file, ui.player) || (!ui.player.empty() && !validName(ui.player))) {
-            if (!ui.player.empty() || !fs::exists(profile))
+            if (!ui.player.empty() || !fs::exists(source))
                 ui.player =
                     "Walker" +
                     std::to_string(hash32(GetTickCount() ^ GetCurrentProcessId()) % 90000 + 10000);
@@ -606,23 +632,48 @@ class Game {
                 if (item>lastItem) return;
             }
             ui.shortcuts = slots;
-            uint32_t choice;
-            if (file >> format >> choice && format=="wardrobe" && choice<=wardrobeMask)
-                ui.wardrobe=choice;
-            VrOptions stored;
-            bool enabled=false;
-            if (file >> format >> enabled >> stored.leftHanded >> stored.turnDegrees >> stored.smoothing &&
-                format=="openxr" && stored.valid()) {
-                preferVR=enabled;
-                vrOptions=stored;
-                std::string mic,out;
-                if (file >> format >> std::quoted(mic) >> std::quoted(out) && format=="audio")
-                    audioDevices={mic,out};
+            // Optional records are independent so an older or damaged setting
+            // cannot prevent subsequent preferences from loading.
+            while (std::getline(file, option)) {
+                std::istringstream row(option);
+                if (!(row >> format)) continue;
+                if (format == "wardrobe") {
+                    uint32_t choice;
+                    if (row >> choice && choice <= wardrobeMask) ui.wardrobe = choice;
+                } else if (format == "openxr") {
+                    VrOptions stored;
+                    bool enabled;
+                    if (row >> enabled >> stored.leftHanded >> stored.turnDegrees >> stored.smoothing && stored.valid()) {
+                        preferVR = enabled;
+                        vrOptions = stored;
+                    }
+                } else if (format == "audio") {
+                    std::string mic, out;
+                    if (row >> std::quoted(mic) >> std::quoted(out) && !mic.empty() && !out.empty())
+                        audioDevices = {mic, out};
+                } else if (format == "server") {
+                    std::string address;
+                    if (row >> address && address.size() <= 259 && validAddress(address))
+                        lastServer = address;
+                } else if (format == "view") {
+                    int steps;
+                    bool full, players, radar, snapGrid;
+                    double radius;
+                    if (row >> full >> players >> radar >> snapGrid >> steps >> radius &&
+                        steps >= 0 && steps <= 12 && radius >= minBrushRadius && radius <= maxBrushRadius) {
+                        preferFullscreen = full;
+                        showPlayers = players;
+                        ui.radar = radar;
+                        preferSnap = snapGrid;
+                        preferredZoom = steps;
+                        ui.brushRadius = radius;
+                    }
+                }
             }
         }
     }
     bool saveProfile() {
-        std::ofstream file(profile);
+        std::ostringstream file;
         file << ui.player << '\n' << (ui.showTags ? "show_names" : "hide_names") << '\n';
         file << ui.aa;
         for (auto index : ui.hands)
@@ -637,16 +688,26 @@ class Game {
         file << "\nopenxr " << preferVR << ' ' << vrOptions.leftHanded << ' '
              << vrOptions.turnDegrees << ' ' << vrOptions.smoothing;
         file << "\naudio " << std::quoted(audioDevices[0]) << ' ' << std::quoted(audioDevices[1]);
+        if (!lastServer.empty()) file << "\nserver " << lastServer;
+        file << "\nview " << preferFullscreen << ' ' << showPlayers << ' ' << ui.radar << ' '
+             << preferSnap << ' ' << preferredZoom << ' ' << ui.brushRadius;
         file << '\n';
-        file.close();
-        return bool(file);
+        saveViewAt = 0.;
+        auto contents = file.str();
+        if (!ProfileSlot::store(profile, contents)) return false;
+        if (!profileSlot.shared.empty()) {
+            std::error_code error;
+            fs::create_directories(profileSlot.shared.parent_path(), error);
+            if (!error) ProfileSlot::store(profileSlot.shared, contents);
+        }
+        return true;
     }
     void menu(const std::string& problem = "") {
         clearInput();
         sound.microphone({},false);
         sound.silenceVoices();
         net.reset();
-        zoomSteps = headset ? 0 : followSteps;
+        zoomSteps = headset ? 0 : preferredZoom;
         ui.toolsOpen = false;
         pendingEnvironment = false;
         nextAdmin = 0;
@@ -687,7 +748,11 @@ class Game {
         bool showTags = ui.showTags;
         auto player = ui.player;
         auto address = ui.address;
+        bool radar = ui.radar;
+        double brushRadius = ui.brushRadius;
         ui = {};
+        ui.radar = radar;
+        ui.brushRadius = brushRadius;
         ui.vrActive=bool(headset);
         ui.hands = hands;
         ui.shortcuts = shortcuts;
@@ -707,6 +772,17 @@ class Game {
         view.yaw = -.012;
         renderer->reset(planet, view.body, blocks);
     }
+    static bool validAddress(const std::string& address) {
+        const auto colon = address.find(':');
+        if (address.empty() || colon == 0 || address.find_first_of(" \r\n\t") != std::string::npos)
+            return false;
+        if (colon == std::string::npos) return true;
+        const auto port = address.substr(colon + 1);
+        if (port.empty() || port.size() > 5 || port.find_first_not_of("0123456789") != std::string::npos)
+            return false;
+        const int number = std::stoi(port);
+        return number > 0 && number <= 65535;
+    }
     void connect(bool retry = false) {
         if (connecting.valid())
             return;
@@ -722,13 +798,10 @@ class Game {
             auto colon = address.find(':');
             std::string host = address.substr(0, colon);
             std::string portStr = colon == std::string::npos ? "25565" : address.substr(colon + 1);
-            if (host.empty() || portStr.empty() || portStr.size() > 5 ||
-                portStr.find_first_not_of("0123456789") != std::string::npos)
+            if (!validAddress(address))
                 throw std::runtime_error(
-                    "Enter a hostname or IPv4 address, optionally followed by :port.");
+                    "Enter a hostname or IPv4 address, optionally followed by a port from 1 to 65535.");
             int port = std::stoi(portStr);
-            if (port < 1 || port > 65535)
-                throw std::runtime_error("Enter a port from 1 to 65535.");
             for (int i = 0;; i++) {
                 try {
                     channel->connectTo(host, port);
@@ -972,7 +1045,7 @@ class Game {
             ui.canSnap=ui.voiceAvailable && bool(data >> capability) && capability=="SNAP";
             grabbable={};
             motionCapable=ui.canSnap && bool(data>>capability) && capability=="XRPOSE";
-            if (!ui.canSnap) ui.gridSnap=false;
+            ui.gridSnap = ui.canSnap && preferSnap;
             planet.foliageRules.clear();
             bearing.reset();
             ui.travelPins.clear();
@@ -1390,6 +1463,7 @@ class Game {
             shareOutfit();
             updateCamera(1.);
             play();
+            lastServer = ui.address;
             if (!saveProfile()) reportFailure("Could not save the player profile.");
         } else if (key == "POSE") {
             Vec foot, east;
@@ -2335,13 +2409,20 @@ class Game {
     void chooseAudio() {
         ui.audioPage=true;
         ui.dropdown=-1;
+        ui.audioIssue.clear();
         ui.naming=ui.editing=ui.selectAll=false;
         for (int i=0;i<2;++i) {
             auto& list=ui.devices[i];
+            // Reopening Audio in the same edit keeps the uncommitted selection.
+            auto selected = list.empty() ? audioDevices[i] : list[ui.selectedDevice[i]];
             list=Sound::devices(i==0);
             if (list.empty()) list.emplace_back("Default");
-            auto choice=std::find(list.begin(),list.end(),audioDevices[i]);
-            ui.selectedDevice[i]=choice==list.end() ? 0 : int(choice-list.begin());
+            auto choice=std::find(list.begin(),list.end(),selected);
+            ui.selectedDevice[i]=int(choice-list.begin());
+            if (choice==list.end()) {
+                list.push_back(selected);
+                ui.audioIssue="Device offline. Choose Default or reconnect it.";
+            }
         }
     }
     void toggleMic() {
@@ -2359,26 +2440,29 @@ class Game {
             auto out=ui.devices[1][ui.selectedDevice[1]];
             auto mic=ui.devices[0][ui.selectedDevice[0]];
             ui.audioIssue.clear();
-            if (out!=audioDevices[1] && !sound.selectOutput(out)) {
-                ui.audioPage=true;
-                ui.keyPage=false;
-                ui.audioIssue="Speaker unavailable. Choose a different output.";
-                return;
+            if (out!=audioDevices[1] || outputFallback) {
+                if (sound.selectOutput(out)) outputFallback=false;
+                else if (out!=audioDevices[1]) {
+                    ui.audioPage=true;
+                    ui.keyPage=false;
+                    ui.audioIssue="Speaker unavailable. Choose a different output.";
+                    return;
+                }
             }
-            audioDevices={mic,out};
-            if (ui.micLive && !sound.microphone(mic,true)) {
+            if (ui.micLive && mic!=audioDevices[0] && !sound.microphone(mic,true)) {
                 ui.micLive=false;
                 ui.audioPage=true;
                 ui.keyPage=false;
                 ui.audioIssue="Microphone unavailable. Voice muted.";
                 return;
             }
+            audioDevices={mic,out};
         }
         ui.audioPage=false;
         ui.dropdown=-1;
         // VR may be submitting a frame when a controller clicks Save.
         // Switch only between frames, with no acquired eye images.
-        pendingVR=apply && ui.draftVR!=bool(headset);
+        pendingVR=apply && vrModeEdited && ui.draftVR!=bool(headset);
         if (pendingVR) return;
         bool rejoin = apply && ui.inWorld && ui.player != ui.draft;
         const bool floating=ui.floatingSettings;
@@ -2650,7 +2734,10 @@ class Game {
             ui.panning=true;
             if (!testing && !vrDispatch) SetCapture(win.hwnd);
         }
-        if (id==Radar) ui.radar=!ui.radar;
+        if (id==Radar) {
+            ui.radar=!ui.radar;
+            saveViewAt=now()+.5;
+        }
     }
     void mouseMotion(int dx, int dy) {
         // Track the gesture even while another button or first person owns
@@ -2922,7 +3009,8 @@ class Game {
         ui.draft = ui.player;
         ui.draftTags = ui.showTags;
         ui.draftAA = ui.aa;
-        ui.draftVR=bool(headset);
+        vrModeEdited=false;
+        ui.draftVR=preferVR || bool(headset);
         ui.draftControls=vrOptions;
         ui.draftKeys = ui.bindings;
         ui.picking = -1;
@@ -3000,6 +3088,7 @@ class Game {
         else if (id == ToggleTags)
             ui.draftTags = !ui.draftTags;
         else if (id == ToggleVR) {
+            vrModeEdited=true;
             ui.draftVR=!ui.draftVR;
             ui.vrIssue.clear();
         }
@@ -3013,7 +3102,8 @@ class Game {
         if (ui.page==Page::Settings || (ui.floatingSettings && ui.space.target==Pane::Settings && !isAction(id)))
             return settingsButton(id);
         if (id==GridToggle && ui.canSnap && ui.buildMode() && !ui.inVehicle) {
-            ui.gridSnap=!ui.gridSnap;
+            preferSnap=ui.gridSnap=!ui.gridSnap;
+            saveViewAt=now()+.5;
             clearPreview();
             return;
         }
@@ -3410,6 +3500,8 @@ class Game {
             finishMiddleWalk();
         if (key == VK_F11) {
             win.fullscreen();
+            preferFullscreen=win.full;
+            saveViewAt=now()+.5;
             return;
         }
         if (key == 'Y' && ui.canFly && (ui.page == Page::Play || ui.page == Page::Build)) {
@@ -3549,6 +3641,7 @@ class Game {
             break;
         case 'V':
             showPlayers = !showPlayers;
+            saveViewAt=now()+.5;
             message(showPlayers && planet.avatars ? "Other players visible" : "Other players hidden", 2);
             break;
         }
@@ -3781,6 +3874,7 @@ class Game {
                     }
                 } else if (ui.sculpting()) {
                     ui.brushRadius=std::clamp(ui.brushRadius+n,minBrushRadius,maxBrushRadius);
+                    saveViewAt=now()+.5;
                 } else if (ui.buildMode() && (ui.hover == BarBody || ui.hover == AttachedItem || ui.hover == GridToggle ||
                                                (ui.hover >= Control && ui.hover < Control+UiState::toolCount) ||
                                                (ui.hover >= TerrainButton && ui.hover < TerrainButton+UiState::terrainCount))) {
@@ -3793,6 +3887,8 @@ class Game {
                         return 0;
                     }
                     zoomSteps = std::clamp(zoomSteps - n, 0, 12);
+                    preferredZoom=zoomSteps;
+                    saveViewAt=now()+.5;
                     if (!zoomSteps && ui.buildMode()) setBuilding(false);
                     if (!zoomSteps) { orbit=0; updateCamera(1.); }
                     syncCursor();
@@ -6759,11 +6855,14 @@ public:
         }
         profile = profileSlot.acquire();
         loadProfile();
-        if (audioDevices[1]!="Default" && !sound.selectOutput(audioDevices[1])) audioDevices[1]="Default";
+        outputFallback = audioDevices[1]!="Default" && !sound.selectOutput(audioDevices[1]);
+        if (preferFullscreen && !win.full) win.fullscreen();
         menu();
         if (forceVR || preferVR) startVR();
         const bool local=argc>2 && std::wstring(argv[1])==L"--local";
-        if (local || argc==1) {
+        if (argc==1 && !lastServer.empty()) {
+            ui.address = lastServer;
+        } else if (local || argc==1) {
                 // Populate the normal connection screen from the co-installed
                 // server port. Only an explicit --local requests auto-join.
                 std::ifstream file{local ? fs::path(argv[2]) : home().parent_path()/"world.yaml"};
@@ -6804,6 +6903,8 @@ public:
             handleVR();
             double t = now(), dt = std::clamp(t - previous, 0., .12);
             previous = t;
+            if (saveViewAt && t>=saveViewAt && !saveProfile())
+                reportFailure("Could not save the player profile.");
             network();
             trackHead(dt);
             if (quit) break;
@@ -6830,6 +6931,7 @@ public:
             else if (!headset && ((ui.page != Page::Play && !ui.buildMode()) || IsIconic(win.hwnd)))
                 std::this_thread::sleep_for(std::chrono::milliseconds(24));
         }
+        if (saveViewAt) saveProfile();
         return 0;
     }
 };

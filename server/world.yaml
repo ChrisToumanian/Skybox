@@ -4,6 +4,7 @@ world_name: ""
 seed: 3081991
 radius_m: 45000
 port: 25565
+# Listen on all IPv4 interfaces. Set 127.0.0.1 for local-only play.
 bind: 0.0.0.0
 max_players: 16
 walk_mps: 4.4

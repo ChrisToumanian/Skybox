@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
+import os
 import shutil
 import socket
 import subprocess
@@ -39,15 +40,21 @@ def title(hwnd):
 
 
 @contextmanager
-def window(folder, port, profile):
+def window(folder, port, profile, *, welcome=False, refused=False):
     previous = profile.stat().st_mtime_ns if profile.exists() else None
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
-    process = subprocess.Popen([folder/"Skybox.exe", f"127.0.0.1:{port}"], cwd=folder, startupinfo=startup)
+    args = [folder/"Skybox.exe"]
+    if not welcome:
+        args.append(f"127.0.0.1:{port}")
+    env = dict(os.environ, LOCALAPPDATA=str(folder.parent / "test-user"))
+    process = subprocess.Popen(args, cwd=folder, startupinfo=startup, env=env)
     hwnd = None
+    submitted = False
 
     def find():
+        nonlocal submitted
         assert process.poll() is None
         item = None
         while item := user.FindWindowExW(None, item, "Skybox", None):
@@ -55,6 +62,11 @@ def window(folder, port, profile):
             user.GetWindowThreadProcessId(item, c.byref(pid))
             if pid.value == process.pid:
                 assert title(item) == "Skybox"
+                if welcome and not submitted:
+                    assert user.PostMessageW(item, 0x100, 13, 0)
+                    submitted = True
+                if refused:
+                    return item
                 # READY writes the profile once the server has accepted this name.
                 if (profile.exists() and profile.stat().st_mtime_ns != previous
                         and len(profile.read_bytes().splitlines()) >= 3):
@@ -74,6 +86,7 @@ def window(folder, port, profile):
 
 
 def test(source, folder):
+    assert "bind: 0.0.0.0" in (source/"world.yaml").read_text().splitlines()
     shutil.copytree(source, folder, ignore=shutil.ignore_patterns("data", "cache", "*.log", "profile*"))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -84,6 +97,7 @@ def test(source, folder):
     one.write_text("Harbor\n")
     with host(folder, port), window(folder, port, one) as first:
         assert one.read_text().startswith("Harbor\n")
+        assert f"server 127.0.0.1:{port}" in one.read_text().splitlines()
         primary = one.read_bytes()
         with window(folder, port, two) as second:
             assert two.read_text().startswith("Walker")
@@ -104,6 +118,52 @@ def test(source, folder):
             assert title(again) == "Skybox" and two.read_text().startswith("MesaTwo\n")
             assert one.read_bytes() == primary
     assert not list((folder / "engine").glob("profile*.lock"))
+    # A custom endpoint and settings from another installation should survive
+    # a relaunch, even if that PC currently lacks the saved audio devices.
+    shared = folder.parent / "test-user" / "Skybox" / "Profiles"
+    assert (shared/one.name).read_bytes() == primary
+    assert (shared/two.name).read_text().startswith("MesaTwo\n")
+    audio = r'audio "Desk \"Mic\"" "Speakers (unplugged)"'
+    view = "view 0 0 1 1 7 12"
+    settings = one.read_text().splitlines()
+    settings[1] = "hide_names"
+    settings[2] = "2" + settings[2][1:]
+    for record in ("openxr 0 1 45 2", audio, view):
+        key = record.split()[0] + " "
+        index = next(i for i, line in enumerate(settings) if line.startswith(key))
+        settings[index] = record
+    one.write_text("\n".join(settings) + "\n")
+    expected = one.read_bytes()
+    with host(folder, port):
+        with window(folder, port, one):
+            assert one.read_bytes() == expected
+        assert (shared/one.name).read_bytes() == expected
+        fresh = folder.parent / "new package"
+        shutil.copytree(source, fresh, ignore=shutil.ignore_patterns("data", "cache", "*.log", "profile*"))
+        profile = fresh / "engine" / one.name
+        # Deliberately point the bundled server configuration elsewhere.
+        (fresh/"world.yaml").write_text("port: 1\nbind: 0.0.0.0\n")
+        with window(fresh, port, profile, welcome=True) as current:
+            assert profile.read_bytes() == expected
+            assert user.PostMessageW(current, 0x100, ord('V'), 0)
+            until(lambda: "view 0 1 1 1 7 12" in profile.read_text().splitlines())
+        with window(fresh, port, profile, welcome=True):
+            assert audio in profile.read_text().splitlines()
+            assert "view 0 1 1 1 7 12" in profile.read_text().splitlines()
+        # A successful TCP handshake alone must not replace the saved server.
+        saved = profile.read_bytes()
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen(1)
+            busy.settimeout(12)
+            with window(fresh, busy.getsockname()[1], profile, refused=True):
+                with busy.accept()[0] as peer:
+                    peer.settimeout(8)
+                    assert peer.recv(256).startswith(b"HELLO ")
+                    peer.sendall(b"BUSY\n")
+                    assert peer.recv(256) == b""
+        assert profile.read_bytes() == (shared/profile.name).read_bytes() == saved
+    print("PASS: saved address, custom port, new installation, unplugged audio, VR, display and build preferences")
     print("PASS: Skybox-only titles, simultaneous clients, separate server names, rename and rejoin, profile reuse, lock cleanup")
 
 

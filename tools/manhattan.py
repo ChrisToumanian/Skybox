@@ -412,7 +412,7 @@ def main():
         text=config.read_text().replace('world_name: ""','world_name: "Manhattan"')
         text=text.replace('day_minutes: 45','day_minutes: 0').replace('start_hour: 6.75','start_hour: '+hour)
         text=text.replace('weather: 0','weather: 1').replace('allow_flight: false','allow_flight: true')
-        text=text.replace('allow_teleport: false','allow_teleport: true').replace('bind: 0.0.0.0','bind: 127.0.0.1')
+        text=text.replace('allow_teleport: false','allow_teleport: true')
         config.write_text(text)
 
 

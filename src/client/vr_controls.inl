@@ -54,7 +54,7 @@ void stopVR() {
 }
 void vrFailure(const std::string& reason) {
     stopVR();
-    preferVR=false;
+    // A temporarily unavailable headset should not erase the saved startup mode.
     std::ofstream(home()/"client.log",std::ios::app) << reason << '\n';
     ui.draftVR=false;
     ui.vrIssue=reason.find("loader")!=std::string::npos ? "OpenXR loader missing. Check the installation." :
@@ -107,7 +107,6 @@ void handleVR() {
         }
         if (headset->closing()) {
             stopVR();
-            preferVR=false;
         }
     } catch (const std::exception& e) {
         vrFailure(e.what());

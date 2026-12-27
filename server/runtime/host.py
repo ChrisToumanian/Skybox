@@ -161,7 +161,7 @@ def world(name_only=False):
                   weather=(int,0,5), avatars=(bool,0,1),
                   allow_flight=(bool,0,1), allow_teleport=(bool,0,1))
     config = settings(root.parent / "world.yaml", schema,
-                      dict(world_name="", ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
+                      dict(world_name="", bind="0.0.0.0", ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
                            allow_flight=False, allow_teleport=False))
     if name_only:
         return config["world_name"]
