@@ -78,6 +78,7 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
         // At street level read the recess, a lit sill and an uneven blind
         // behind the glass. Fade out before the details become subpixel.
         float close=1.-smoothstep(.012,.065,max(aa.x,aa.y));
+        float roomTransmission=1.;
         if(close>.001) {
             vec2 inset=pane-abs(f);
             float inside=smoothstep(.0,.044,min(inset.x,inset.y));
@@ -106,6 +107,11 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
             litPane+=reflectionColor*.117*sill*(1.-glancing);
             float transom=strip(f.y-pane.y*.5,.008,aa.y);
             float frame=clamp(mullion+transom,0.,1.);
+            // An occupied room lights the recess, leaving the lattice
+            // dark. Merge the subpixel bars back into one light at range.
+            float pool=1.-smoothstep(.03,.59,length(f-vec2(.21*r.y-.105,.071)));
+            roomTransmission=mix(1.,(.69+.54*pool)*(1.-.92*frame)*(1.-.56*shade)
+                                  *(1.-.36*blind-.23*drape)*(1.-.72*glancing),close);
             vec3 trim=mix(stone,vec3(.099,.088,.086),curtain?.61:.51);
             float edge=strip(f.y+.053,.005,aa.y)+strip(f.x+.013,.003,aa.x);
             float slot=strip(f.y+.029,.004,aa.y)+strip(f.x-.011,.003,aa.x);
@@ -132,11 +138,12 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
                             patina+(id==49?0.:carving));
             }
         }
-        float occupancy=smoothstep(.95-.14*(1.-climate.y)-.3*(1.-climate.x),1.01,r.y)*smoothstep(.35,.71,r.z);
-        float warm=occupancy*(.101+.155*(1.-climate.y)+.63*(1.-climate.x));
+        float occupancy=smoothstep(.79-.10*(1.-climate.y)-.19*(1.-climate.x),1.01,r.y)*smoothstep(.35,.71,r.z);
+        float warm=occupancy*(.19+.11*(1.-climate.y)+.58*(1.-climate.x));
         if(id==46 && mod(cell.y,15.)<1.) paneRGB*=.61;
         glass=mix(4.*pane.x*pane.y,hole,fit);
-        glow=vec3(1.,.671,.363)*glass*warm*(.53+r.x*.48);
+        vec3 bulb=mix(vec3(1.,.592,.297),vec3(1.,.836,.606),r.z);
+        glow=bulb*glass*warm*(.53+r.x*.48)*roomTransmission;
         return mix(stone,paneRGB,glass);
     }
     if(id<=56){
@@ -159,11 +166,27 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
         float tuft=noise(q*vec2(4.59,6.84)+drift*2.43);
         float detail=1.-smoothstep(.04,.19,length(fwidth(q)));
         float fleck=noise(p*vec2(11.8,17.6)+tuft*1.45);
-        float mark=smoothstep(.36,.71,.47*brush+.53*tuft+detail*.29*(fleck-.5));
-        float exposure=uv.x*(.82+.31*uv.y)*(.84+.19*uv.z);
-        return tint*exposure*mix(vec3(.73,.79,.85),vec3(1.37,1.25,1.11),mark);
+        float mark=smoothstep(.26,.76,.47*brush+.53*tuft+detail*.29*(fleck-.5));
+        float exposure=uv.x*(.93+.18*uv.y)*(.91+.13*uv.z);
+        // Gaps between small, overlapping sprays break up the dark core.
+        vec2 cluster=vec2(p.x+.54*q.y,q.y-.25*p.x)*2.6+.29*drift;
+        vec2 sampleUV=fract(cluster);
+        vec2 leaflets=textureGrad(leaves,foliageUV(26.,sampleUV),
+                                  dFdx(cluster)*.25,dFdy(cluster)*.25).rg;
+        float edge=1.-smoothstep(.36,.5,max(abs(sampleUV.x-.5),abs(sampleUV.y-.5)));
+        float tips=(leaflets.g-.22*leaflets.r)*detail*edge;
+        return tint*exposure*(mix(vec3(.74,.83,.92),vec3(1.25,1.18,1.03),mark)+tips*.49);
     }
-    if(id==57) return vec3(.254,.178,.116)*(.69+.61*layer(uv.xy*vec2(13.,2.)));
+    if(id==57) {
+        vec2 st=uv.xy;
+        st.x+=.045*noise(st*vec2(6.,1.8))+.009*noise(st*vec2(24.,8.));
+        float bark=layer(st*vec2(13.,2.));
+        float detail=1.-smoothstep(.005,.032,length(fwidth(st)));
+        float fibre=noise(st*vec2(70.,7.));
+        float fissure=1.-smoothstep(.14,.42,.57*bark+.43*fibre);
+        return mix(vec3(.184,.137,.113),vec3(.408,.329,.224),bark)
+              *(1.+detail*(.38*(fibre-.5)-.44*fissure));
+    }
     if(id==58 || id==59){
         bool head=id==58;
         vec3 lamp=head ? vec3(1.,.887,.711) : vec3(.89,.055,.026);
@@ -175,17 +198,22 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
                 return vec3(.86,.747,.485);
             }
             float detail=1.-smoothstep(5.,23.,length(pos-eye));
-            float groove=cos(uv.y*415.)*.053+cos(uv.x*143.)*.06;
-            float optic=.53+.47*max(0.,-dot(normal,ray))+.28*smoothstep(.55,1.,abs(cos(uv.x*34.)));
-            lamp*=.9+detail*(groove*.44+optic-.96);
+            vec2 prism=uv.xy*vec2(143.,415.);
+            vec2 cut=cos(prism)*(1.-smoothstep(vec2(.62),vec2(2.97),fwidth(prism)));
+            float groove=dot(cut,vec2(.116,.089));
+            float optic=.53+.47*max(0.,-dot(normal,ray))+.19*smoothstep(.55,1.,abs(cos(uv.x*34.)));
+            // A red lens remains ruby in daylight. The bulb adds a hot
+            // centre only when powered, leaving the prism facets visible.
+            vec3 lens=head ? vec3(.679,.803,.931) : vec3(.633,.014,.019);
+            lamp*=.94+detail*(groove*.48+optic-.96);
+            lens*=.83+detail*(groove*.59+optic-.92);
             if(mat.z>3.5){
-                // The lens still reflects light when its bulb is off.
                 bool lit=mat.z>5.5;
-                glow=lit ? lamp*(head ? 1.23 : .52) : vec3(0.);
-                return lamp*(lit ? .72 : .21)*(.78+.31*detail*optic);
+                glow=lit ? lamp*(head ? vec3(1.23) : vec3(1.12,1.62,1.11)) : vec3(0.);
+                return lens*(lit ? .79 : head ? .47 : .81);
             }
-            glow=lamp*((head?.69:.51)-.38*climate.y);
-            return lamp*(.51+.33*detail*optic);
+            glow=lamp*(head?.72:.82)*(1.-.93*climate.y);
+            return lens*.88;
         }
         glow=lamp*(1.45-.93*climate.y);
         return glow*.71;
@@ -198,6 +226,24 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
     if(id==65) return vec3(.061,.114,.162);
     if(id==69) return vec3(.041,.048,.063);
     if(id==70) return vec3(.386,.565,.427);
+    // Motor-pool materials use the high signal range. Keep the low range
+    // available for the existing stretched pavement and grass assets.
+    if(mat.z>1.5 && id==66) return vec3(.16,.239,.326);
+    if(mat.z>1.5 && id==67) {
+        float footprint=length(fwidth(uv));
+        float grain=(noise((uv.xz+uv.y*vec2(.56,.91))*548.)-.5)
+                     *(1.-smoothstep(.0015,.005,footprint));
+        vec3 leather=vec3(.125,.118,.115)*(1.+.27*grain);
+        if(uv.y>1.144 && uv.z<.59) {
+            float pitch=uv.x/.012;
+            float thread=1.-smoothstep(.29,.45,abs(fract(pitch)-.5));
+            float line=strip(uv.z-.567,.00095,.00045+.46*footprint);
+            float joint=strip(uv.z-.562,.0011,.00065+.46*footprint);
+            leather*=1.-.46*joint;
+            leather+=vec3(.523,.324,.174)*thread*line*(1.-smoothstep(.003,.009,footprint));
+        }
+        return leather;
+    }
     vec2 st=uv.xy;
     float mottle=layer(st*.37);
     float chaff=noise(st*31.);
@@ -362,15 +408,18 @@ vec4 roadGlass(vec3 n,vec3 ray,vec3 r) {
     float edge=1.-clamp(abs(dot(n,ray)),0.,1.);
     float fresnel=edge*edge*edge;
     float skylight=smoothstep(-.2,.56,r.y);
-    vec3 tint=vec3(.046,.106,.146);
+    vec3 tint=vec3(.033,.074,.092);
     float wet=weather.x*(1.-snowFraction);
     if(wet>.001) wet*=rainSkyAccess(pos);
     vec3 reflected=roadReflection(r,wet);
     // Laminated glass. Attenuate the view through the second pane so
     // the cockpit has depth even when parked in front of a bright wall.
-    vec3 glass=mix(tint,reflected,.23+.36*skylight+.25*fresnel);
+    float upper=smoothstep(.92,1.68,uv.y);
+    vec3 glass=mix(tint,reflected,.14+.29*skylight+.29*fresnel);
+    glass*=mix(vec3(.62,.74,.82),vec3(1.),upper);
     glass+=(1.-.87*wet)*vec3(.92,.77,.54)*pow(max(0.,dot(r,sun)),150.);
-    float opacity=.33+.08*skylight+.45*fresnel;
+    float opacity=mat.z>10. ? .32+.08*skylight+.39*fresnel :
+                  .47+.08*skylight+.36*fresnel+.19*smoothstep(.04,.57,-uv.z);
     if(wet>.001){
         float detail=wet*(1.-smoothstep(1.3,5.,length(pos-eye)));
         if(detail>.001){
@@ -385,7 +434,7 @@ vec4 roadGlass(vec3 n,vec3 ray,vec3 r) {
 }
 
 vec3 rubberFinish(vec3 diffuse,float rim,float sunLobe) {
-    vec3 rubber=diffuse*1.12+vec3(.054,.068,.094)*(rim+.46*sunLobe);
+    vec3 rubber=diffuse*.82+vec3(.054,.068,.094)*(rim+.46*sunLobe);
     if(mat.z<8.) return rubber;
     // Axle-local cylindrical mapping. Derive antialiasing from the linear
     // coordinates, not the wrapped angle, to avoid a line at the seam.
@@ -396,7 +445,7 @@ vec3 rubberFinish(vec3 diffuse,float rim,float sunLobe) {
     float detail=1.-smoothstep(.029,.099,pixel);
     float shoulder=smoothstep(.85,.997,radial);
     float wear=.36+.64*smoothstep(.0,.34,uv.y);
-    rubber+=vec3(.073,.082,.094)*wear*(.64+.36*shoulder);
+    rubber+=vec3(.053,.059,.068)*wear*(.59+.41*shoulder);
     if(detail>0. && radial>.49) {
         float angle=atan(p.y,p.x)*.15915494;
         // Moulded rings and broken raised lettering on the sidewall.
@@ -410,12 +459,13 @@ vec3 rubberFinish(vec3 diffuse,float rim,float sunLobe) {
         float groove=1.-smoothstep(.041,.128,blocks);
         groove=max(groove,1.-smoothstep(.028,.129,abs(fract(y)-.5)));
         float relief=mix(.33*rib+.164*band+.32*stamps*ridges,.26-.667*groove,shoulder);
-        rubber*=1.+detail*relief;
+        float treadFit=1.-smoothstep(.009,.047,pixel);
+        rubber*=1.+detail*mix(.16*shoulder,relief,treadFit);
     }
     return rubber;
 }
 
-vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float light,float cover,float rocker,float wet){
+vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float light,float cover,float rocker,float wet,vec3 tint){
     float grazing=1.-clamp(abs(dot(n,ray)),0.,1.);
     float rim=grazing*grazing*grazing;
     vec3 r=reflect(ray,n);
@@ -423,8 +473,15 @@ vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float ligh
     float lit=light*smoothstep(-.07,.22,dot(n,sun));
     float lobe=pow(sheen,14.)*lit;
     if(id==71) return rubberFinish(diffuse,rim,lobe)*(1.-.15*wet)+wet*vec3(.062,.079,.097)*rim;
+    if(id==67) return diffuse+vec3(.044,.058,.073)*rim+key*.032*lobe;
     vec3 reflected=roadReflection(r,wet)*(1.-.39*cover);
     float spec=pow(sheen,151.)*lit;
+    if(id==66) {
+        // Convex, silver-backed mirrors use the same sky and street as
+        // the clear coat. This avoids another camera per mirror per eye.
+        vec3 silver=reflected*vec3(.77,.91,1.)+vec3(.025,.038,.06);
+        return silver*(.94-.23*rim)+key*.36*spec;
+    }
     if(id==60) {
         // Opaque mirrors, privacy glass on low-detail traffic and roof glass.
         if(abs(uv.x)>1.19 && uv.y>1.24){
@@ -440,26 +497,36 @@ vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float ligh
         vec3 metal=mix(diffuse*.62,reflected,.56+.24*edge);
         return metal+vec3(.073,.096,.115)*grazing+key*(spec+.172*lobe);
     }
-    if(id==58 || id==59) return diffuse+reflected*.114+key*spec;
+    if(id==58 || id==59) {
+        vec3 reflectedTint=id==58 ? vec3(.16) : vec3(.114,.029,.027);
+        return diffuse+reflected*reflectedTint+key*(spec+.093*lobe);
+    }
     if(mat.z>=8.) return diffuse*.81+reflected*.075+key*.17*lobe;
     vec2 stroke=vec2(.71*uv.x+uv.z,uv.y+.196*uv.x-.089*uv.z);
     float brush=layer(stroke*vec2(2.05,15.))-.5;
     // Pearl coat over pigment. The lower door rolls into a shaded sill.
     // Preserve the selected colour through the crest of a broad highlight.
-    vec3 pigment=diffuse*(1.035+.152*brush)+base*.094*rocker;
+    vec3 pigment=diffuse*(.984+.094*brush)+base*.071*rocker;
     pigment*=mix(vec3(.694,.771,.872),vec3(1.),rocker);
     float top=smoothstep(.037,.74,n.y);
-    float coat=id==69 ? .289 : id==70 ? .112 : .165;
-    float fresnel=.056+.68*rim;
-    vec3 varnish=mix(pigment,reflected,clamp((.64+.36*rocker)*coat+fresnel,.0,.844));
-    varnish+=key*(.942*spec+.105*lobe)+(.119*base+.033)*top*rocker;
+    float coat=id==69 ? .239 : id==70 ? .078 : .124;
+    float fresnel=.029+.65*rim;
+    vec3 bounce=mix(vec3(1.),sqrt(tint),.54);
+    vec3 varnish=mix(pigment,reflected*bounce,clamp((.64+.36*rocker)*coat+fresnel,.0,.844));
+    varnish+=key*(.942*spec+.068*lobe)+(.083*base+.015*tint)*top*rocker;
     // Broad broken ground and sky returns give the shoulder and the
     // rolled panels below it distinct shapes even on a dark finish.
     float accent=.81+.19*noise(vec2(uv.z*.62+uv.x*.73,uv.y*.74));
     float belt=smoothstep(-.052,.128,n.y)*(1.-smoothstep(.15,.432,n.y));
     float shade=(1.-smoothstep(-.23,-.02,n.y));
-    varnish+=accent*rocker*(vec3(.094,.134,.181)*belt+vec3(.101,.069,.056)*shade);
+    varnish+=accent*rocker*bounce*(vec3(.064,.095,.135)*belt+vec3(.071,.053,.046)*shade);
+    // A second softer lobe above the rocker catches the horizon. Keep
+    // the bright sky line broken by broad undulations in the panel.
+    float horizon=exp(-13.*abs(r.y-.106-.037*brush));
+    float lowPanel=1.-smoothstep(.23,.59,uv.y+.014*brush);
     varnish+=vec3(.086,.104,.128)*grazing*grazing;
+    varnish+=horizon*(.095+.11*rim)*reflected*rocker;
+    varnish=mix(varnish,varnish*.87+vec3(.057,.041,.026),lowPanel*(1.-wet));
     if(wet>.001) {
         float film=wet*(.61+.39*top)*(.77+.23*rocker);
         // Reflections sharpen over a darkened base, especially on the
@@ -480,14 +547,27 @@ vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float ligh
 // Two low beams share a cutoff and a direction. Evaluate only on real
 // surfaces in front of the bumper, with no bright shaft or camera sprite.
 uniform int headCount;
-uniform vec3 headOrigin[4],headAxis[4],headSide[4];
+uniform vec3 headOrigin[4],tailOrigin[4],headAxis[4],headSide[4];
 vec3 roadLight(vec3 point,vec3 n,vec3 base,vec3 ray,float film){
-    float light=0.,gloss=0.;
+    float light=0.,gloss=0.,tail=0.;
     for(int i=0;i<headCount;++i){
         float size=length(headAxis[i]);
         vec3 forward=headAxis[i]/size;
         vec3 delta=(point-headOrigin[i])/size;
         float z=dot(delta,forward);
+        if(z<0. && climate.x<.86){
+            // Both tail lights cast short, low pools behind the car. Evaluate
+            // on the receiving surface so the glow follows a slope or curb.
+            vec3 back=(point-tailOrigin[i])/size;
+            float depth=-dot(back,forward);
+            if(depth>.0 && dot(back,back)<10.) {
+                vec3 side=headSide[i];
+                vec3 toLens=side*sign(dot(side,back))-back;
+                float attenuation=max(0.,dot(toLens,n))/(.27+dot(toLens,toLens));
+                float cone=smoothstep(0.,.35,depth)*(1.-smoothstep(1.7,3.,length(back)));
+                tail+=attenuation*cone*(1.-smoothstep(.06,.86,climate.x));
+            }
+        }
         if(z<=0. || z>43. || dot(delta,delta)>1.42*z*z+4.) continue;
         float spacing=length(headSide[i]);
         vec3 side=headSide[i]/spacing;
@@ -509,7 +589,8 @@ vec3 roadLight(vec3 point,vec3 n,vec3 base,vec3 ray,float film){
             gloss+=film*beam*(pow(max(a,0.),128.)+pow(max(b,0.),128.));
         }
     }
-    return vec3(1.,.918,.79)*(base*light+.42*gloss)*(1.61-.94*climate.x);
+    return vec3(1.,.918,.79)*(base*light+.42*gloss)*(1.61-.94*climate.x)
+          +vec3(.55,.024,.01)*tail*(base+.025+.095*film);
 }
 
 uniform int carCount;
@@ -566,7 +647,7 @@ vec3 cityLight(vec3 n,vec3 ray,vec3 base,float glass,float light,float cover,flo
         float crown=smoothstep(.27,.91,uv.z);
         float edge=1.-abs(dot(n,ray));
         float variation=noise((pos.xy+pos.z*vec2(.83,-.49))*.056);
-        color*=vec3(.987,.912,.798)*(.38+.243*up);
+        color*=vec3(1.017,.989,.934)*(.49+.278*up);
         color*=mix(vec3(.86,.955,1.06),vec3(1.285,1.106,.852),variation);
         color+=base*vec3(.75,.89,.67)*(.13+.21*up*nl+.12*edge*edge);
         color*=.72+.32*crown;
@@ -581,15 +662,32 @@ vec3 cityLight(vec3 n,vec3 ray,vec3 base,float glass,float light,float cover,flo
                (vec3(.215,.278,.361)*edge*edge+direct*.77*gleam);
     }
     if(mat.z>1.5) {
+        // Pigment filters complementary wavelengths under clear enamel.
+        // Apply this to distant traffic as well as the close-up finish.
+        // Timber and fabrics share the same picker but keep their colours.
+        vec3 tint=vec3(1.);
+        if(coating.a>0.){
+            float peak=max(.01,max(base.r,max(base.g,base.b)));
+            vec3 transmission=base/peak;
+            float chroma=1.-min(transmission.r,min(transmission.g,transmission.b));
+            tint=mix(tint,.86*transmission*transmission,smoothstep(.14,.56,chroma));
+            color*=tint;
+            base*=tint;
+        }
         float distanceToEye=length(pos-eye);
         float closeUp=1.-smoothstep(31.,78.,distanceToEye);
         float rocker=smoothstep(.14,.91,uv.y);
         color*=mix(vec3(.51,.52,.62),vec3(1.035,1.,1.),rocker);
         if(closeUp>0.) {
-            vec3 finish=coachwork(finishId,n,ray,base,color,direct,light,cover,rocker,rain);
+            vec3 finish=coachwork(finishId,n,ray,base,color,direct,light,cover,rocker,rain,tint);
             color=mix(color,finish,closeUp);
         }
-        return mix(base*vec3(.082,.135,.208)+.005,color,climate.x);
+        vec3 night=base*vec3(.124,.173,.245)+.006;
+        // Keep an upward-facing edge return even in the dark, otherwise
+        // black roofs and body lines disappear against a twilight road.
+        float sky=smoothstep(.04,.76,reflect(ray,n).y)*(1.-.71*cover);
+        night+=vec3(.028,.042,.069)*sky*(finishId==71 ? .29 : 1.);
+        return mix(night,color,climate.x);
     }
     if(finishId==65 || finishId==63 || finishId==69 || finishId==70) {
         vec3 r=reflect(ray,n);

@@ -13,6 +13,30 @@ bool hardware(int part) {
 // the paint swatch. The default applies to all unmodified surfaces.
 float coatVariation=0.;
 
+// Exterior of a window, in its own frame. The broad pool of light moves
+// behind a translucent curtain as the viewer passes the facade. Never use
+// world coordinates or the current light budget to decide room occupancy.
+vec3 roomLight(vec3 reflected,vec3 ray,vec3 n,float grazing) {
+    float evening=1.-smoothstep(.016,.45,sun.y);
+    if(evening<=.001 || mat.z<.005 || mat.z>1.) return reflected;
+    vec3 seed=buildHash(vec2(mat.z*731.,3.17));
+    vec2 st=uv.xy;
+    float aa=clamp(max(fwidth(st.x),fwidth(st.y)),.002,.5);
+    vec2 pan=vec2(dot(ray,cross(vec3(0.,1.,0.),n)),ray.y);
+    vec2 room=st+.31*pan;
+    float reveal=smoothstep(.0,.105+aa,min(1.-abs(st.x),1.-abs(st.y)));
+    float fold=cos(37.*st.x+1.34*st.y+seed.y*6.)*(1.-smoothstep(.03,.145,aa));
+    float drape=smoothstep(.57-aa,.64+aa,abs(st.x)+.113*st.y+.085*seed.y);
+    vec2 q=room-vec2(seed.x*.94-.47,.15+.27*seed.z);
+    float pool=1./(1.+dot(q,q)*2.1);
+    float light=(.46+.79*pool)*(.62+.38*reveal);
+    light*=mix(1.,.56+.14*fold,drape);
+    light*=.83+.17*smoothstep(-.96,-.27,room.y);
+    vec3 warmth=mix(vec3(1.,.552,.232),vec3(1.,.827,.543),seed.y);
+    float occupancy=.32+.68*smoothstep(.02,.35,seed.z);
+    return reflected*(1.-.29*evening)+warmth*light*evening*occupancy*(1.-.84*grazing);
+}
+
 // st.x runs down the length of the cut. Knots have independent offsets and
 // taper to zero before crossing a cell edge. The growth lines flow around
 // each knot, then tighten into a darker ring and a single resin eye.

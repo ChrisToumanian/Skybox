@@ -94,27 +94,32 @@ std::vector<uint8_t> ground() {
         tone[i] += .55f * height[i] + .085f * grain;
         height[i] += .028f * grain;
     }
-    // Scatter small clusters of flattened chips rather than a uniform
-    // speckle. Heights include a shallow pocket around the edge of each chip.
-    for (int i = 0; i < 422; ++i) {
+    // Each little fan of scree follows one strike. Chip away three pairs
+    // of faces, then tilt the top plane. Bake the narrow pocket round its
+    // foot into the pigment too, so loose gravel still reads in shade.
+    for (int i = 0; i < 346; ++i) {
         float x0 = rng.next() * size, y0 = rng.next() * size;
+        float strike = rng.next() * 6.283185f;
         for (int j = 0; j < 9; ++j) {
             float cx = x0 + (rng.next() - .5f) * 31, cy = y0 + (rng.next() - .5f) * 31;
-            float a = rng.next() * 6.283185f, u = cosf(a), v = sinf(a);
-            float r = 1.42f + rng.next() * (j == 0 ? 5.2f : 1.85f), aspect = 1.09f + rng.next() * .73f;
-            float color = rng.next() - .54f;
-            for (int y = int(cy - r - 1); y <= cy + r + 1; ++y)
-                for (int x = int(cx - r - 1); x <= cx + r + 1; ++x) {
+            float a = strike + (rng.next() - .5f) * 1.54f, u = cosf(a), v = sinf(a);
+            float r = 1.35f + rng.next() * (j == 0 ? 5.35f : 1.78f), aspect = 1.12f + rng.next() * 1.34f;
+            float color = rng.next() * .67f - .392f, cut = .81f + .37f * rng.next();
+            float tilt = .34f * (rng.next() - .5f);
+            float box = 1.9f * r;
+            for (int y = int(cy - box); y <= cy + box; ++y)
+                for (int x = int(cx - box); x <= cx + box; ++x) {
                     float dx = x - cx, dy = y - cy;
                     float s = (u * dx + v * dy) / r, t = (u * dy - v * dx) * aspect / r;
-                    float d = s * s + t * t;
-                    if (d >= 1.44f)
+                    float d = std::max({fabsf(s - .27f * t), fabsf(.54f*s + .81f*t),
+                                        fabsf(.36f*s - cut*t - .13f)});
+                    if (d >= 1.32f)
                         continue;
                     int k = at(x, y);
-                    float rock = fade(std::max(0.f, 1 - d));
-                    float pocket = fade(std::max(0.f, 1 - 1.94f * fabsf(d - .91f)));
-                    height[k] += r * (.122f * rock - .012f * pocket);
-                    tone[k] += color * rock - .12f * pocket;
+                    float rock = std::clamp((1.f - d) * 2.5f, 0.f, 1.f);
+                    float pocket = fade(std::max(0.f, 1.f - 3.1f * fabsf(d - 1.f)));
+                    height[k] += r * ((.092f + .12f * tilt * s) * rock - .019f * pocket);
+                    tone[k] += (color + tilt * s) * rock - .225f * pocket;
                     grit[k] = std::max(grit[k], rock);
                 }
         }

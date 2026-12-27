@@ -91,6 +91,11 @@ struct Tailoring {
         vertexStart=mesh.vertices.size();
         indexStart=mesh.indices.size();
     }
+    // Follow any finished fabric or leather ring, including the
+    // duplicated UV seam. Retrieve by index across mesh reallocations.
+    Vec fabricPoint(size_t first,int sides,int row,int i) const {
+        return Vec(mesh.vertices[first+(sides+1)*row+(i+sides)%sides].pos);
+    }
 
     // Material tags in uv.z belong only to travelers. Cloth and leather
     // carry approximate distances in metres in the rest pose, so the
@@ -153,7 +158,15 @@ struct Tailoring {
         for (auto s:sections) span=std::max(span,.5*tau*(s.width+s.depth));
         sweep(tint,sides,int(sections.size()),span,[&](int j,double& length) {
             auto s=sections.begin()[j];
-            length=s.y;
+            // Advance across a folded edge or turned cuff even when
+            // two sections lie at nearly the same height. Otherwise
+            // the last row of fabric smears across the entire cap.
+            if(j>0 && material>=1 && material<=3) {
+                const auto& previous=sections.begin()[j-1];
+                double rise=s.y-previous.y;
+                double radius=.5*(s.width+s.depth-previous.width-previous.depth);
+                length+=sqrt(rise*rise+radius*radius);
+            } else length=s.y;
             return [&,s,j](double x,double z,double& light,Vec& dye) {
                 double a=x*(1.+square*z*z), b=z*(1.+square*x*x);
                 Vec local{s.x+s.width*a,s.y,s.z+s.depth*b};
@@ -234,6 +247,7 @@ Mesh makeRucksack(bool detail,uint32_t colors) {
         [](Vec& p,double&,int j,double a,double b){if(j>3)p.y+=.023*a*a+.004*b;});
     // Supple leather storm flap with a bowed lip, sunlight catching
     // the edge of its turned seam. The top rolls under the hood.
+    const auto flapStart=parts.vertices.size();
     bag.form(sack,leather,{{.006,.112,.057,-.049,0,.5},
         {.014,.139,.077,-.041,0,.68},{.022,.15,.088,-.034,0,.9},
         {.028,.15,.09,-.034,0,1.42},{.034,.149,.088,-.033,0,1.04},
@@ -247,6 +261,14 @@ Mesh makeRucksack(bool detail,uint32_t colors) {
             shade*=.97-.22*smooth(.106,.17,p.y)+.073*cos(7.*a+2.*b);
         });
     if (detail) {
+        // Follow the scalloped leather, including the lift under each
+        // strap. This piping stays flush for every canvas dye.
+        auto bindingAt=[&](int i) {
+            return Knot{bag.fabricPoint(flapStart,24,4,i),.0018};
+        };
+        bag.cord(binding*.81,sack.vertical,{bindingAt(13),bindingAt(14),bindingAt(15),
+            bindingAt(16),bindingAt(17),bindingAt(18),bindingAt(19),bindingAt(20),
+            bindingAt(21),bindingAt(22),bindingAt(23)},4);
         // Double-sided leather lash tab with a pair of punch slots.
         Basis tab=sack.shifted(.003,.072,-.118);
         bag.form(tab,dark,{{-.035,.006,.005},{-.003,.039,.008},
@@ -298,6 +320,17 @@ Mesh makeRucksack(bool detail,uint32_t colors) {
             {point(.079,.147,.028),.014,.004}},8,
             [](Vec&,double& light,int,double a,double){light*=.82+.34*a*a;});
         if (!detail) continue;
+        // Turned keeper trapping the free end below the adjuster.
+        bag.cord(leather,sack.vertical,{{point(.067,-.055,-.124),.005,.003},
+            {point(.071,-.055,-.141),.006,.004},{point(.089,-.055,-.144),.006,.004},
+            {point(.105,-.055,-.141),.006,.004},{point(.109,-.055,-.122),.005,.003}});
+        for(double bias:{-.011,.011}) {
+            bag.cord(binding*.89,sack.vertical,{{point(.089+bias,-.091,-.142),.001},
+                {point(.089+bias,-.067,-.1395),.001},{point(.083+bias,-.013,-.1335),.001},
+                {point(.08+bias,.036,-.1295),.001},{point(.078+bias,.095,-.123),.001},
+                {point(.076+bias,.133,-.106),.001},{point(.078+bias,.167,-.081),.001},
+                {point(.077+bias,.183,-.03),.001}},4);
+        }
         // Pressed metal frame, separate tongue and rivet.
         Basis buckle=sack.shifted(.084*side,-.013-.004*side,-.136);
         bag.material=6;
@@ -339,6 +372,14 @@ Mesh makeRucksack(bool detail,uint32_t colors) {
     if (detail) {
         bag.material=1;
         bag.form(roll.shifted(0,.107,0),flax*.84,{{-.003,.049,.046},{.003,.049,.046}},16);
+        bag.form(roll.shifted(0,-.13,0),flax*.84,{{-.003,.047,.047},{.003,.047,.047}},16);
+        // Exposed rolled edge of the blanket.
+        bag.cord(jade*1.29,rollUp,{{roll.at(.023,.129,.023),.002},
+            {roll.at(.035,.133,.003),.003},{roll.at(.023,.131,-.024),.003},
+            {roll.at(0,.13,-.031),.003},{roll.at(-.021,.132,-.018),.003},
+            {roll.at(-.023,.134,.004),.003},{roll.at(-.009,.134,.017),.003},
+            {roll.at(.009,.133,.015),.003},{roll.at(.014,.133,.002),.003},
+            {roll.at(.004,.13,-.008),.002}});
     }
     Basis flask=sack.shifted(.149,-.064,-.024);
     bag.material=2;
@@ -350,10 +391,12 @@ Mesh makeRucksack(bool detail,uint32_t colors) {
             light+=.172*sin(7.*a+5.*b+1.54*j);
         });
     bag.material=6;
-    bag.form(flask,jade,{{-.042,.036,.04},{.086,.037,.041},
+    bag.form(flask,jade,{{-.042,.036,.04},{.037,.037,.041},{.041,.036,.04},
+        {.044,.037,.041},{.084,.037,.041},{.089,.036,.04},{.092,.037,.041},
         {.103,.035,.036},{.113,.026,.027},{.118,.018,.019}},16);
     bag.form(flask,brass,{{.115,.018,.018},{.12,.024,.024},
-        {.137,.024,.024},{.139,.019,.019},{.14,.003,.003}},12);
+        {.123,.024,.024},{.124,.022,.022},{.126,.024,.024},
+        {.137,.024,.024},{.139,.019,.019},{.14,.003,.003}},16);
     if (detail) {
         bag.cord(leather,sack.front,{{flask.at(-.02,.13,0),.004},
             {flask.at(-.01,.15,0),.005},{flask.at(.018,.153,0),.005},
@@ -744,6 +787,9 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     auto drape=[&](double a,double y) {
         return (.017*rest+.057*reachPhase)*std::clamp(a/.106,-1.,1.)*(1.-smooth(.795,1.029,y))*(1.-legPose.down);
     };
+    constexpr int legSides=24;
+    constexpr int legPitch=legSides+1; // Includes the UV seam.
+    size_t hipRing[2]{};
 
     for (int side : {-1,1}) {
         double s=double(side), swing=side*stride;
@@ -816,6 +862,11 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         model.material=2;
         Vec topCorrection=footUp*.054-(knee-ankle)*.135;
         double calfAngle=dot(unit(knee-ankle),f), thighAngle=dot(unit(hip-knee),f);
+        // A resting foot on a high bank can flex the knee as much as
+        // an active climb. Round the fabric about the planted leg too.
+        GroundPose trouserPose=legPose;
+        trouserPose.down=std::max(trouserPose.down,smooth(.43,.86,std::max(fabs(calfAngle),fabs(thighAngle))));
+        const Vec ankleBend=knee-ankle-footUp*dot(knee-ankle,footUp);
         double compression=smooth(.03,.27,flex);
         std::array<Basis,24> planes;
         int count=0;
@@ -830,13 +881,11 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             // Allow for the horizontal slice through a diagonally
             // flexed limb without pinching the fabric in profile.
             double angle=t<1.?calfAngle:thighAngle;
-            depth*=1.+.46*angle*angle*(1.-legPose.down);
-            if (legPose.down>0.) {
-                planes[count++]=legPose.legRing(p,t,ankle,knee,hip,lateral,u,x);
-                return Slice{.41*t,width,depth,fore,0,light};
-            }
-            Vec local=p-origin;
-            return Slice{dot(local,u),width,depth,dot(local,f)+fore,dot(local,x),light};
+            depth*=1.+.46*angle*angle*(1.-trouserPose.down);
+            // Use rest-pose distance for UVs in every stance. Switching
+            // to world-space height mid-stride would slide the weave.
+            planes[count++]=trouserPose.legRing(p,t,ankle,knee,hip,lateral,u,x);
+            return Slice{.41*t,width,depth,fore,0,light};
         };
         const std::initializer_list<Slice> trousers={
             leg(-.03,.038,.044,0,.57),leg(.188,.046,.055,0,.67),
@@ -851,7 +900,9 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             leg(1.275,.078,.089,-.002),leg(1.39,.082,.096,-.005),
             leg(1.56,.087,.101,-.009),leg(1.71,.095,.11,-.016),
             leg(1.84,.098,.117,-.018,.87),leg(2.06,.098,.112,-.014,.59)};
-        model.form({origin,x,u,f},denim,trousers,24,.057,
+        const auto legStart=m.vertices.size();
+        if(isolate==cloth::Pants) hipRing[side>0]=legStart+(trousers.size()-1)*legPitch;
+        model.form({origin,x,u,f},denim,trousers,legSides,.057,
             [&](Vec& p,double& shade,int j,double a,double b,Vec& dye) {
                 double out=a*s;
                 double wrinkle=sin(4.8*b+2.84*a+3.6*j+side+.55*compression);
@@ -873,7 +924,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                     p.z+=.007*gather;
                     p.x-=.005*gather*a;
                     shade+=.21*gather;
-                    if (j>=10 && j<=15 && b>-.04) dye=denim*.8;
+                    if (j>=10 && j<=16 && b>-.04) dye=denim*.74;
                 }
                 if (j>=15 && j<=19) {
                     double taper=smooth(14.,17.,j)*(1.-smooth(17.,20.,j));
@@ -890,14 +941,42 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                 if (out<-.51 && j>15) shade*=1.-.23*smooth(.51,.99,-out);
                 if (out>.7 && b<-.3 && j>5) shade*=1.09;
                 shade*=.978+.068*b+.072*out;
-                if (legPose.down>0.) {
+                {
                     // Bring the thigh into a closed trouser seat when
                     // lifting the knee rather than cutting off its top.
                     double gather=1.-legPose.down*smooth(20.,23.,j)*.56;
                     Vec v=planes[j].at(p.x*gather,p.y-trousers.begin()[j].y,p.z*gather)-origin;
                     p={dot(v,x),dot(v,u),dot(v,f)};
                 }
+                if (boots && j<6) {
+                    // Tuck the compressed fabric inside the *tilted*
+                    // collar. At the calf the pattern is free to follow
+                    // the knee again, without a rigid cuff or clipping.
+                    constexpr double height[]={.136,.171,.193,.207,.222,.239};
+                    constexpr double width[]={.029,.037,.044,.054,.058,.062};
+                    double y=height[j]+.012*b+.003*a+(j>2?.003*wrinkle:0.);
+                    Vec fitted=foot.at(a*width[j],y,b*width[j]*1.063-.005)
+                               +ankleBend*(.115*smooth(.093,.193,y))-origin;
+                    p=GroundPose::blend(Vec{dot(fitted,x),dot(fitted,u),dot(fitted,f)},p,smooth(2.,6.,j));
+                }
                 if (j<20) return;
+                // For the unoccupied garment, join each leg to one
+                // half of the waistband. Roll the inseam inward as the
+                // legs meet so there is no overlapping seat shell.
+                if (isolate==cloth::Pants) {
+                    double join=smooth(19.,22.,j);
+                    double h=trousers.begin()[j].y+.09;
+                    if (j==22) h=.841;
+                    if (j==23) h=.894;
+                    double fullness=smooth(20.,23.,j);
+                    double half=.18+.009*fullness;
+                    double w=std::max(0.,out)*(1.+.16*b*b);
+                    double depth=b*(1.+.16*a*a);
+                    Vec goal=body.at(s*half*w,h,-.008+(.11+.016*fullness)*depth)-origin;
+                    p=GroundPose::blend(p,{dot(goal,x),dot(goal,u),dot(goal,f)},join);
+                    shade=mix(shade,1.,join);
+                    return;
+                }
                 // Hide the waistband beneath the parka even at full
                 // stride. Only the upper leg is constrained by the seam.
                 Vec v=x*p.x+u*p.y+f*p.z+origin-body.origin;
@@ -911,6 +990,49 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                 Vec fit=(lateral*(inner-outer)+body.front*(inset-depth))*smooth(.743,.811,height);
                 p=p+Vec{dot(fit,x),dot(fit,u),dot(fit,f)}*(1.-smooth(.08,.7,legPose.down));
             });
+        if (!lowDetail && (peer.outfit&16)) {
+            // Use the actual warped fabric as the pattern for the
+            // reinforced knee panel, not a vertical axis at the shin.
+            auto ring=[&](int row,int i) {
+                return model.fabricPoint(legStart,legSides,row,i);
+            };
+            for(int j:{10,16}) {
+                auto tack=[&](int i) {return Knot{ring(j,i),i==1 || i==11?.0007:.0022};};
+                model.cord(denim*.93,u,{tack(1),tack(2),tack(3),tack(4),tack(5),
+                    tack(6),tack(7),tack(8),tack(9),tack(10),tack(11)},4);
+            }
+            // A low-profile bellows pocket folds around the outer thigh.
+            // The narrower left pocket carries a slanted zip instead.
+            const int outside=s>0 ? 0 : 12;
+            Vec pocketAxis=unit(ring(21,outside)-ring(18,outside));
+            Vec across=unit(cross(ring(20,outside)-ring(20,12-outside),pocketAxis));
+            Vec normal=cross(pocketAxis,across);
+            Basis pocket{(ring(19,outside)+ring(20,outside))*.5,across,pocketAxis,normal};
+            auto tailor=[&](Vec& p,double& shade,int,double a,double b) {
+                p.x*=s>0?1.:.83;
+                p.z-=4.1*p.x*p.x+.83*p.y*p.y;
+                p.y+=.005*s*a;
+                shade*=.91+.12*b-.092*a*a;
+            };
+            model.form(pocket,denim*.91,{{-.079,.043,.005,-.004,0,.58},
+                {-.071,.054,.01,.003},{-.056,.056,.014,.005},
+                {.04,.057,.012,.004},{.052,.055,.009,.003,0,.61},
+                {.065,.052,.007}},12,.354,tailor);
+            if(s>0) {
+                model.form(pocket,denim,{{.017,.035,.002,.016,0,.76},
+                    {.024,.055,.004,.017},{.042,.058,.006,.016},
+                    {.063,.055,.006,.008},{.07,.05,.006,.001,0,1.31}},12,.34,tailor);
+                model.material=6;
+                model.form(pocket.shifted(0,.034,.021),brass*.76,
+                    {{-.006,.001,.001},{0,.006,.003},{.006,.001,.001}},8);
+            } else {
+                model.cord(denim*.47,pocketAxis,{{pocket.at(-.044,.026,.01),.004},
+                    {pocket.at(0,.035,.018),.004},{pocket.at(.044,.044,.009),.004}});
+                model.material=6;
+                model.cord(brass*.76,across,{{pocket.at(.031,.041,.016),.0032},
+                    {pocket.at(.029,.025,.019),.0032}});
+            }
+        }
         model.section(cloth::Shoes);
         if (boots) {
             const bool dyed=wardrobeIndex(colors,cloth::Shoes)!=0;
@@ -919,62 +1041,90 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             const Vec seamLeather=dyed ? upper*.56+flax*.44 : welt;
             const Vec collar=dyed ? upper*.43 : lining;
             model.material=3;
-            Vec bendVector=knee-ankle-footUp*dot(knee-ankle,footUp);
-            auto bootAt=[&](double a,double h,double b) {
-                return foot.at(a,h,b)+bendVector*(.115*smooth(.093,.193,h));
-            };
-            auto last=[](Vec& p,double& shade,int row,double a,double b) {
-                p.y+=.024*smooth(.58,1.,b)+.006*smooth(.67,1.,-b);
-                p.x*=1.+.069*b-.057*cos(5.*b);
-                if (row==2) shade*=.8+.116*a;
-            };
-            model.form(foot,rubber,{{.001,.049,.112,.041},{.007,.063,.129,.046},
-                {.019,.063,.137,.047},{.028,.064,.14,.048},{.035,.063,.14,.048}},16,.242,last);
-            model.form(foot,seamLeather,{{.029,.063,.139,.048},{.032,.065,.14,.048},
-                {.039,.063,.139,.048}},16,.236,last);
-            model.form(foot,upper,{{.034,.062,.137,.048,0,.63},{.053,.062,.133,.045,0,1.15},
-                {.064,.06,.125,.041,0,1.06},{.084,.057,.104,.027},
-                {.113,.056,.079,.008,0,.9},{.143,.054,.067,-.003},
-                {.166,.059,.066,-.005},{.178,.061,.067,-.005,0,.93},
-                {.192,.058,.062,-.006,0,1.16},{.19,.046,.05,-.006,0,.6}},16,.217,
+            // A single last from tread to lining. The welt used to be a
+            // separate open cylinder with a different toe spring from
+            // the vamp, leaving a strip of daylight on either side.
+            const auto first=m.vertices.size();
+            model.form(foot,upper,{
+                {.001,.001,.001,.043},{.001,.054,.124,.046},
+                {.006,.063,.134,.047},{.018,.064,.137,.048},
+                {.025,.065,.139,.048},{.028,.066,.14,.048},
+                {.032,.066,.14,.048},{.034,.062,.137,.048,0,.68},
+                {.043,.062,.136,.048},{.051,.062,.133,.047,0,1.09},
+                {.068,.06,.12,.041},{.082,.058,.105,.029},
+                {.101,.057,.088,.018},{.121,.055,.073,.006},
+                {.143,.055,.066,-.002},{.165,.058,.064,-.005,0,.86},
+                {.169,.061,.067,-.005},{.181,.062,.068,-.005,0,1.22},
+                {.192,.058,.064,-.006},{.194,.05,.054,-.005},
+                {.183,.046,.05,-.005,0,.48},{.122,.045,.046,0,0,.28}},lowDetail?16:24,.217,
                 [&](Vec& p,double& shade,int j,double a,double b,Vec& dye) {
-                    if (j<=3) {
-                        p.y+=.017*b;
-                        if (b>.68 || b<-.41) dye=capLeather;
-                    }
-                    if (j>=6) {p.y+=.018*b+.004*a; dye=j==6 ? seamLeather : collar;}
+                    double arch=1.-smooth(.03,.55,fabs(b+.26));
+                    double forward=smooth(.57,1.,b);
+                    double base=1.-smooth(8.,13.,j);
+                    p.y+=base*(.019*forward+.004*smooth(.67,1.,-b));
+                    p.x*=1.+base*(.067*b-.071*arch-.037*a*s*forward);
+                    p.x-=s*.005*base*forward;
+                    if(j<5) {
+                        p.y+=.009*arch*(1.-smooth(1.,4.,j));
+                        dye=rubber*(j==4?.7:1.);
+                    } else if(j<7) dye=seamLeather*(j==5?.8:1.12);
+                    else if(j<10 || (j<=11 && (b>.71 || b<-.5))) dye=capLeather;
+                    else if(j>=16) dye=collar;
+                    else if(b>.78) dye=upper*.68;
+                    if(j>9 && j<16) shade*=.99+.074*a*s;
+                    if(j>=16) p.y+=.013*b+.003*a;
                     double bendBoot=.115*smooth(.093,.193,p.y);
-                    p.x+=bendBoot*dot(bendVector,shoeAxis);
-                    p.z+=bendBoot*dot(bendVector,foot.front);
-                    if (j==4 || j==5) shade*=.92+.16*a*s;
+                    p.x+=bendBoot*dot(ankleBend,shoeAxis);
+                    p.z+=bendBoot*dot(ankleBend,foot.front);
                 });
             if (!lowDetail) {
-                for(int j=0;j<4;j++) {
-                    double y=.091+.019*j, d=.135-.022*j-.006*j*(3.-j);
-                    for (double sign:{-1.,1.}) {
-                        Vec eyelet=bootAt(-sign*.039,y,d-.014);
+                // Sample the deformed quarters for the lace path. The
+                // binding, eyelets and pull tab stay attached as the
+                // ankle bends on a slope or a pedal.
+                auto upperPoint=[&](int row,int offset) {
+                    return model.fabricPoint(first,24,row,6+offset);
+                };
+                const Vec laceClearance=foot.front*.003+footUp*.002;
+                for(int sign:{-1,1}) {
+                    model.material=3;
+                    auto laceStay=[&](int row){return upperPoint(row,3*sign)+laceClearance*.45;};
+                    model.cord(capLeather,shoeAxis,{{laceStay(11),.006,.003},
+                        {laceStay(12),.008,.003},{laceStay(13),.008,.003},
+                        {laceStay(14),.008,.003},{laceStay(15),.007,.003}},6);
+                    model.cord(capLeather,footUp,{{laceStay(12),.004,.003},
+                        {upperPoint(11,5*sign),.006,.003},{upperPoint(10,7*sign),.007,.003},
+                        {upperPoint(10,9*sign),.005,.003}},6);
+                    for(int j=11;j<=15;++j) {
+                        Vec eye=laceStay(j)+laceClearance;
+                        model.material=6;
+                        model.cord(brass*.89,shoeAxis,{{laceStay(j)-laceClearance,.005},
+                            {eye,.0055},{eye+laceClearance*.3,.002}},6);
+                        if(j==15) continue;
                         model.material=1;
-                        model.cord(flax*.84,footUp,{{eyelet,.0027},
-                            {bootAt(0,y+.007,d+.002*sign),.003},
-                            {bootAt(sign*.039,y+.014,d-.02),.0027}},4);
-                        if (sign==-s) {
-                            model.material=6;
-                            model.cord(brass,footUp,{{eyelet-shoeAxis*(s*.005),.0055},
-                                {eyelet+shoeAxis*(s*.003),.0055}},6);
-                        }
+                        auto lace=[&](int n) {
+                            double t=(3.-n)/6.;
+                            Vec top=upperPoint(j,n*sign)*(1.-t)+upperPoint(j+1,n*sign)*t;
+                            return Knot{top+laceClearance*(1.33+.49*sign*(1.-fabs(n/3.))),.0024};
+                        };
+                        model.cord(flax*.88,footUp,{{eye,.0021},lace(2),lace(1),lace(0),
+                            lace(-1),lace(-2),{upperPoint(j+1,-3*sign)+laceClearance*1.45,.0021}},4);
                     }
                 }
                 model.material=3;
-                // Stiff heel counter below a supple suede collar.
-                model.cord(capLeather,footUp,{{bootAt(-.053,.064,-.033),.013,.005},
-                    {bootAt(-.043,.075,-.068),.023,.006},{bootAt(0,.079,-.085),.027,.007},
-                    {bootAt(.043,.075,-.068),.023,.006},{bootAt(.053,.064,-.033),.013,.005}});
-                model.cord(upper,shoeAxis,{{bootAt(0,.047,-.091),.015,.006},
-                    {bootAt(0,.092,-.09),.016,.005},{bootAt(0,.121,-.073),.013,.006},
-                    {bootAt(0,.166,-.073),.01,.005},{bootAt(0,.196,-.069),.01,.004},
-                    {bootAt(0,.198,-.057),.01,.004},{bootAt(0,.166,-.055),.01,.004}});
-                model.cord(capLeather,footUp,{{bootAt(.048*s,.048,.102),.007},
-                    {bootAt(.063*s,.077,.019),.012},{bootAt(.057*s,.134,-.022),.009}});
+                Vec tab=upperPoint(18,12);
+                model.cord(upper,shoeAxis,{{upperPoint(10,-12),.014,.005},
+                    {upperPoint(13,-12),.015,.005},{upperPoint(16,-12),.011,.004},
+                    {tab-foot.front*.004,.01,.004},{tab+footUp*.016,.01,.004},
+                    {tab+footUp*.016+foot.front*.011,.01,.004},
+                    {tab+foot.front*.012,.01,.004}});
+                // Split lug sole. Raised ribs wrap each sidewall but
+                // stay within the foot's original collision dimensions.
+                for(int i:{-10,-8,-6,-4,-2,2,4,6,8,10}) {
+                    Vec inward=unit(upperPoint(2,i+12)-upperPoint(2,i));
+                    Vec across=unit(upperPoint(2,i+1)-upperPoint(2,i-1));
+                    model.cord(rubber*.86,across,{{upperPoint(1,i)+inward*.004,.01,.002},
+                        {upperPoint(2,i),.011,.003},{upperPoint(3,i)+inward*.003,.01,.002}},6);
+                }
             }
         } else {
             // Tuck the sock into the moving trouser leg. A rigid vertical
@@ -1052,7 +1202,9 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         };
         // Use one continuous raglan sleeve. Folds run diagonally inward
         // toward the crook of the elbow, with a dark woven outer panel.
-        Vec cap=swim.amount>0. ? GroundPose::blend(spine,unit(shoulder-elbow),swim.amount) : spine;
+        Vec armRise=unit(shoulder-elbow);
+        double raisedArm=std::max(swim.amount,.78*(1.-smooth(.14,.82,dot(spine,armRise))));
+        Vec cap=unit(GroundPose::blend(spine,armRise,raisedArm));
         model.material=1;
         model.cord(shell,lateral,{sleeve(.01,.037,.04,.66),sleeve(.11,.043,.049,.86),
             sleeve(.137,.053,.059,1.06),sleeve(.19,.059,.063),
@@ -1074,9 +1226,9 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                 // outside of the loaded elbow taut as the arm flexes.
                 double tuck=sin(4.8*out-2.7*b+2.02*j+.7*s);
                 double stress=smooth(5.,9.,j)*(1.-smooth(14.,17.,j));
-                double fold=tuck*((j>=2 && j<=6?.004:0.)+stress*(.005+.0027*b));
+                double fold=tuck*((j>=2 && j<=6?.003:0.)+stress*(.0038+.0019*b));
                 if (j<=6) p.y+=.013*out-.009*b+.003*tuck;
-                if (j>=7 && j<=15) p.y+=.009*out*sin(1.22*j)+.006*b;
+                if (j>=7 && j<=15) p.y+=.006*out*sin(1.22*j)+.005*b;
                 if (j>=16 && j<=21) {
                     p.y+=.022*b-.018*out;
                     p.x-=.008*s*b;
@@ -1086,7 +1238,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                 p.z+=b*fold;
                 if (j>=19) dye=yoke;
                 if (j<=1) dye=storm;
-                if (j>=6 && j<=14 && b<-.28) dye=shell+(storm-shell)*(.65*stress);
+                if (j>=6 && j<=14 && b<-.28) dye=shell+(storm-shell)*(.82*stress);
                 if (j>=3 && j<=18 && out<-.64) dye=shell*.78;
                 shade*=.94+.11*out+.032*b+15.*fold;
                 if (j>=18) shade*=1.-.29*smooth(.24,.8,-out);
@@ -1176,8 +1328,21 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         }
         Vec glove=handTint;
         model.form(hand,glove,{{-.109,.012,.029,-.002},{-.092,.018,.041,-.001},
-            {-.064,.022,.044,.003},{-.041,.021,.039,.005},
-            {-.012,.019,.031},{.017,.025,.032},{.036,.023,.028}},12,.126);
+            {-.079,.021,.042},{-.064,.022,.044,.003},{-.041,.021,.039,.005},
+            {-.028,.02,.035,.002},{-.012,.019,.031},{.017,.025,.032},
+            {.034,.024,.029},{.036,.022,.027},{.033,.018,.024,0,0,.47},
+            {.016,.017,.023,0,0,.42}},lowDetail?12:16,.126,
+            [&](Vec& p,double& light,int j,double a,double b,Vec& dye){
+                if(!gloves) return;
+                double out=a*s;
+                if(j>=2 && j<=5) {
+                    p.y+=.006*b*b-.003*b;
+                    if (out<-.38) dye=glove*.69;
+                    if (out>.61) dye=glove*1.18+gloveTab*.22;
+                    if (j==2 || j==5) light*=.76;
+                }
+                if(j>=7) dye=glove*.73;
+            });
         if(lowDetail) {
             model.form(hand,glove,{{-.166,.008,.019,-.003,-.027*s},
                 {-.141,.015,.033,0,-.013*s},{-.089,.018,.04}},8);
@@ -1191,12 +1356,32 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                     {hand.at(.005*s,-.104,z),r,r*1.23},
                     {hand.at(-(.003+.02*run)*s,-tip+.017-.02*run,z+.003),r,r*1.18},
                     {hand.at(-curl*s,-tip+.002,z+.004),r*.91,r},
-                    {hand.at(-(curl+.007)*s,-tip+.005+.019*run,z+.005),r*.53,r*.58}},8);
+                    {hand.at(-(curl+.007)*s,-tip+.005+.019*run,z+.005),r*.53,r*.58},
+                    {hand.at(-(curl+.009)*s,-tip+.007+.019*run,z+.005),.0006,.0006}},8,
+                    [&](Vec&,double& light,int j,double,double b) {
+                        if(gloves) light*=(j==1?.78:1.)*(.96+.12*s*b);
+                    });
             }
             if(gloves) {
-                model.cord(gloveTab,hand.front,{{hand.at(.016*s,-.079,0),.026,.003},
-                    {hand.at(.022*s,-.05,.004),.029,.005},
-                    {hand.at(.021*s,-.035,.007),.018,.004}});
+                // Follow the whole wrist rather than letting a flat
+                // leather tab cut through the back of the hand.
+                model.form(hand,gloveTab,{{-.024,.02,.035,0,0,.69},
+                    {-.021,.023,.036,0,0,1.13},{-.007,.023,.035},
+                    {-.004,.021,.033,0,0,.69}},16,.105);
+                model.cord(gloveTab,handUp,{{hand.at(.016*s,-.014,-.025),.009,.003},
+                    {hand.at(.024*s,-.014,-.008),.009,.003},
+                    {hand.at(.024*s,-.014,.008),.008,.003},
+                    {hand.at(.022*s,-.014,.015),.004,.002}});
+                for(double v:{-.014,0.,.014}) {
+                    double knuckleArc=4.8*v*v;
+                    model.cord(glove*1.29,hand.front,{{hand.at((.019-knuckleArc)*s,-.078,v),.0007},
+                        {hand.at((.0225-knuckleArc)*s,-.063,v+.001),.0016},
+                        {hand.at((.021-knuckleArc)*s,-.041,v+.003),.0008}},4);
+                }
+                model.material=6;
+                model.form(hand.shifted(.026*s,-.014,.006),brass*.89,
+                    {{-.004,.0007,.001},{0,.002,.004},{.004,.0007,.001}},8);
+                model.material=3;
             }
         }
         model.cord(glove,handRight,{{hand.at(-.005*s,-.035,.023),.016},
@@ -1211,12 +1396,46 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         // The jacket normally hides the waist. Close the seat and fold
         // the waistband inward when the trousers are shown on their own.
         model.material=2;
-        model.form(body,denim,{{.805,.063,.071,-.026,0,.71},{.829,.151,.107,-.018},
-            {.856,.193,.124,-.01},{.894,.189,.126,-.008},{.944,.173,.118,-.006},
+        const auto waist=m.vertices.size();
+        model.form(body,denim,{{.894,.189,.126,-.008},{.944,.173,.118,-.006},
             {.973,.16,.109,-.003,0,.79},{.984,.163,.112},{1.011,.158,.107},
-            {1.016,.156,.106},{1.014,.147,.097,0,0,.56},{.935,.128,.089,0,0,.23}},24,.16);
+            {1.016,.156,.106},{1.014,.147,.097,0,0,.56},{.935,.128,.089,0,0,.23}},legSides,.16);
+        // Both sweeps use the same angular samples. Share the join
+        // normals and material coordinates to avoid a horizontal line.
+        auto across=m.vertices[hipRing[1]+legSides].uv.x/m.vertices[waist+legSides].uv.x;
+        auto rise=m.vertices[hipRing[1]-legPitch].uv.y+.053f-m.vertices[waist].uv.y;
+        for(size_t i=waist;i<m.vertices.size();++i) {
+            m.vertices[i].uv.x*=across;
+            m.vertices[i].uv.y+=rise;
+        }
+        for(int i=0;i<=legSides;++i) {
+            if(i<=legSides/4 || i>=3*legSides/4) m.vertices[hipRing[1]+i]=m.vertices[waist+i];
+            if(i>=legSides/4 && i<=3*legSides/4) m.vertices[hipRing[0]+i]=m.vertices[waist+i];
+            if(i==legSides/4 || i==3*legSides/4) {
+                auto& a=m.vertices[hipRing[0]-legPitch+i];
+                auto& b=m.vertices[hipRing[1]-legPitch+i];
+                a.normal=b.normal=unit(Vec(a.normal)+Vec(b.normal));
+            }
+        }
+        model.cord(denim*.59,lateral,{{body.at(.016,1.012,.105),.003},
+            {body.at(.016,.969,.11),.003},{body.at(.016,.921,.12),.003},
+            {body.at(.012,.894,.121),.003},{body.at(-.004,.881,.12),.002}});
+        for(double hand:{-1.,1.}) {
+            model.cord(denim*1.15,lateral,{{body.at(.079*hand,.957,.098),.009,.005},
+                {body.at(.076*hand,.975,.102),.011,.006},
+                {body.at(.073*hand,1.011,.1),.011,.006},
+                {body.at(.072*hand,1.015,.096),.01,.004}});
+            model.cord(denim*.71,spine,{{body.at(.097*hand,.97,.094),.004},
+                {body.at(.121*hand,.943,.089),.004},
+                {body.at(.142*hand,.921,.08),.004},
+                {body.at(.159*hand,.91,.071),.004},
+                {body.at(.175*hand,.9,.052),.004},
+                {body.at(.181*hand,.89,.03),.002}});
+        }
         model.material=6;
-        model.cord(brass,lateral,{{body.at(0,.997,.106),.008},{body.at(0,.997,.115),.008}},12);
+        model.form(body.shifted(0,.997,.11),brass,
+            {{-.008,.001,.001},{-.006,.007,.003},{0,.008,.003},
+             {.006,.007,.003},{.008,.001,.001}},8);
     } else if (legPose.down>0.) {
         model.material=2;
         model.form(body.shifted(0,.929,0),denim*.83,
@@ -1241,7 +1460,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         {1.224,.172,.135,.018},{1.255,.177,.14,.018},
         {1.285,.178,.137,.015},{1.301,.178,.132,.013},
         {1.332,.181,.117,.009},{1.359,.182,.11,.002},
-        {1.388,.164,.101,-.004},{1.403,.133,.089,-.005},{1.427,.069,.071}};
+        {1.388,.164,.101,-.004},{1.403,.133,.089,-.005},{1.41,.056,.058}};
     auto sculpt=[&](Vec& p,double& shade,int row,double a,double b,Vec& dye) {
         double curl=sin(13.*a+2.*b+p.y*4.21);
         double pinch=sin(a*8.+p.y*32.)*sin(b*3.-p.y*14.);
@@ -1251,9 +1470,11 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             double pleat=sin(12.3*a+.76*row+1.24*weight+.84*reachPhase);
             p.y+=(.039*b+.006*curl+.01*a)*drop;
             if (coat) {
-                p.y-=rear*drop*(.024*smooth(0.,.26,std::abs(a))-.006);
+                p.y-=rear*drop*(.014*smooth(0.,.41,std::abs(a))-.003);
                 p.z-=rear*drop*(.012+.008*pleat+.014*motion);
                 p.x+=.005*pleat*a*drop;
+                // Retain enough ease over the raised knee and seat.
+                p.y-=.013*scramble*rear*drop;
                 shade+=.093*pleat*rear;
             }
             p.z+=.004*curl+drape(p.x,p.y);
@@ -1308,10 +1529,35 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
     model.section(coat ? cloth::Jacket : cloth::Shirt);
     if (!coat) {
         model.material=1;
-        model.form(body,shirt*.79,{{1.392,.101,.091,-.002,0,.67},
-            {1.412,.109,.095,-.002},{1.433,.075,.076,.001,0,1.13},
-            {1.441,.064,.068,.004},{1.439,.042,.043,.005,0,.6}},24,0.,
-            [](Vec& p,double&,int,double a,double b) {p.y+=.006*a-.011*b;});
+        model.form(body,shirt*.84,{{1.388,.118,.1,-.002,0,.67},
+            {1.408,.115,.097,-.002},{1.414,.111,.094,-.002,0,1.17},
+            {1.433,.075,.076,.001},{1.44,.067,.069,.004,0,1.15},
+            {1.441,.064,.068,.004},{1.439,.042,.043,.005,0,0.6},
+            {1.394,.042,.043,.004,0,.31}},32,0.,
+            [](Vec& p,double&,int,double a,double b) {p.y+=.003*a-.005*b;});
+        if(!lowDetail && (peer.outfit&2)) {
+            // Henley placket. Continue onto the knit collar and fold
+            // the ends under so the bottom has a visible return.
+            model.cord(shirt*.85,lateral,{{seam(15,0,-.003),.012,.003},
+                {seam(15,0,.004),.016,.004},{seam(17,0),.016,.004},
+                {seam(19,0),.016,.004},{seam(21,0),.016,.004},
+                {seam(22,0,.006),.016,.004},{body.at(0,1.4,.101),.016,.004},
+                {body.at(0,1.431,.07),.014,.003}},8);
+            model.cord(shirt*.58,lateral,{{seam(15,-.066,.008),.0015},
+                {seam(17,-.063,.008),.0016},{seam(19,-.062,.008),.0016},
+                {seam(21,-.063,.008),.0016},{body.at(-.011,1.396,.105),.0015}});
+            for(double side:{-1.,1.}) {
+                auto tape=[&](int j,double a){return Knot{seam(j,side*a),.002};};
+                model.cord(shirt*.84,lateral,{tape(18,.95),tape(19,.9),
+                    tape(20,.79),tape(21,.67),tape(22,.58),tape(23,.54)});
+            }
+            model.material=3;
+            for(int j:{16,18,20,22}) {
+                Basis button{seam(j,0,.009),lateral,spine,forward};
+                model.form(button,saddle*.66,{{-.006,.001,.001},{-.004,.005,.002},
+                    {0,.006,.002},{.004,.005,.002},{.006,.001,.001}},8);
+            }
+        }
     }
     if (coat) {
         model.material=1;
@@ -1320,6 +1566,22 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             {seam(11,.035),.009,.005},{seam(13,.025),.009,.005},{seam(15,.017),.009,.005},
             {seam(17,.02),.009,.005},{seam(19,.034),.009,.005},{seam(21,.067),.009,.005}});
         if (!lowDetail) {
+            model.cord(shell*.63,lateral,{{seam(2,.014,.009),.0018},
+                {seam(5,.027,.009),.0018},{seam(8,.034,.009),.0018},
+                {seam(9,.031,.009),.0018},{seam(11,.035,.009),.0018},
+                {seam(13,.025,.009),.0018},{seam(15,.017,.009),.0018},
+                {seam(17,.02,.009),.0018},{seam(19,.034,.009),.0018}},4);
+            auto slider=[&](Vec top,Vec bottom) {
+                Vec width=unit(cross(forward,top-bottom));
+                Vec lower=bottom+forward*.001;
+                Vec high=top+forward*.003;
+                model.material=6;
+                model.cord(brass,width,{{top-forward*.006,.005,.005},
+                    {high,.006,.004},{high-spine*.005,.004,.004}});
+                model.cord(brass*.89,forward,{{high,.0018},
+                    {lower+width*.0035,.0018},{lower-width*.0035,.0018},{high,.0018}},4);
+            };
+            slider(seam(20,.053,.012),seam(19,.033,.013));
             // Contrast tape at the yoke and a diagonal map pocket.
             for (int side:{-1,1}) {
                 double s=double(side);
@@ -1329,16 +1591,16 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                 model.cord(storm,lateral,{{seam(2,.37*s),.006},
                     {seam(3,.466*s),.009},{seam(4,.624*s),.009},
                     {seam(5,.761*s),.008},{seam(6,.792*s),.004}});
-                model.material=6;
-                model.cord(brass,lateral,{{seam(4,.65*s,.011),.004},
-                    {seam(5,.736*s,.011),.004}});
+                slider(seam(5,.76*s,.013),seam(4,.657*s,.014));
             }
             model.material=1;
-            model.cord(storm,lateral,{{seam(14,-.24),.006},
-                {seam(16,-.342),.006},{seam(18,-.433),.006}});
-            model.material=6;
-            model.cord(brass,lateral,{{seam(17,-.41,.012),.004},
-                {seam(18,-.435,.013),.004}});
+            model.cord(storm,lateral,{{seam(14,-.24,.001),.008,.003},
+                {seam(15,-.292,.002),.009,.004},{seam(16,-.342,.002),.009,.004},
+                {seam(17,-.39,.002),.009,.004},{seam(18,-.433,.001),.007,.003}});
+            model.cord(storm*.6,lateral,{{seam(14,-.24,.005),.002},
+                {seam(15,-.292,.006),.002},{seam(16,-.342,.006),.002},
+                {seam(17,-.39,.006),.002},{seam(18,-.433,.005),.002}},4);
+            slider(seam(18,-.433,.01),seam(17,-.404,.012));
         }
         // A slouched hood behind the nape and an asymmetric rolled
         // merino neck warmer tucked into the open storm collar.

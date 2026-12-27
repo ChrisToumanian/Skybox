@@ -23,6 +23,12 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.snap_capable = self.world[-1] == "SNAP"
+        if self.snap_capable:
+            self.world.pop()
+        self.voice_capable = self.world[-1] == "VOICE"
+        if self.voice_capable:
+            self.world.pop()
         self.terrain_capable = self.world[-1] == "TERRAIN"
         if self.terrain_capable:
             self.world.pop()
@@ -199,6 +205,37 @@ def edit_pack(path, files):
     temp.replace(path)
 
 
+def check_voice(a, b):
+    assert a.voice_capable and b.voice_capable and math.dist(a.foot, b.foot) < 2
+    # A protocol 13 peer that hasn't opted in neither receives nor transmits.
+    # Wait for PONG on the sender before checking the listener's queue.
+    a.send("VOICE ON\nVOICE f8fffe\nPING")
+    a.read("PONG")
+    b.send("VOICE f8fffe\nVOICE ON\nPING")
+    b.read("PONG")
+
+    # Discard malformed, oversized and spoofed frames without affecting play.
+    for invalid in ("", "f8fff", "f8XXfe", "ff" * 121, "Scout f8fffe", "f8fffe extra"):
+        a.send("VOICE " + invalid)
+    a.send("VOICE f8fffe\nPING")  # A 20 ms Opus silence packet.
+    a.read("PONG")  # No echo.
+    b.send("PING")
+    frame = b.read("VOICE")
+    assert len(frame) == 6 and frame[1] == "Scout" and frame[-1] == "f8fffe", frame
+    assert math.dist(tuple(map(float, frame[2:5])), a.foot) < .001
+    b.read("PONG")
+
+    # Repeating ON must not refill the sender's burst budget.
+    b.send("VOICE ON\nVOICE f8fffe\n" * 24 + "PING")
+    b.read("PONG")
+    a.send("PING")
+    received = 0
+    while (row := a.read())[0] != "PONG":
+        assert row[:2] == ["VOICE", b.world[-1]] and row[-1] == "f8fffe", row
+        received += 1
+    assert 0 < received < 24, received
+
+
 def check(source, path):
     shutil.copytree(source, path, ignore=shutil.ignore_patterns("data", "*.log", "__pycache__"))
     with socket.socket() as s:
@@ -248,6 +285,7 @@ def check(source, path):
         for peer in a,b:
             peer.send("GO Meadow")
             peer.read("ARRIVE")
+        check_voice(a, b)
         a.send("ACT 0 0 1.25 0\nPING")
         a.read("PONG")  # Cannot place into the sky
         for yaw in (0, 1, -1, 2, -2, 3):
@@ -372,6 +410,12 @@ def check(source, path):
         assert a.read("FLIGHT")[1:3]==["0","0"]
         a.send("GO Cove")
         arrival = a.read("ARRIVE")
+        assert math.dist(a.foot, b.foot) > 42
+        a.send("VOICE f8fffe\nPING")
+        a.read("PONG")
+        b.send("PING")
+        b.read("PONG")  # No audio across the map, even with both peers opted in.
+        print("PASS: proximity voice, legacy opt-in, no echo, validation and burst limit")
         b.send("GO Cove")
         assert b.read("ARRIVE") == arrival
         assert b.read("VISITOR")[-1] == "Scout"
@@ -493,7 +537,10 @@ def check(source, path):
                     chat_sent = False
                     while result.poll() is None and time.monotonic() < deadline:
                         if not chat_sent and (client / "engine" / "ready-for-chat").exists():
-                            a.send("CHAT Heading up to the lookout?")
+                            opus = (client / "engine" / "ready-for-chat").read_text()
+                            if not opus:
+                                continue
+                            a.send("VOICE ON\nVOICE " + opus + "\nCHAT Heading up to the lookout?")
                             while (row := b.read())[0] != "CHAT":
                                 pass
                             assert row[1] == "Scout"

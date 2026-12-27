@@ -1,13 +1,30 @@
 #pragma once
 #include "net.hpp"
 #include "mesh.hpp"
+#include "rabbit_mesh.hpp"
 #include <fstream>
 
 namespace skybox {
 namespace wildlifeArt {
+// In bind-height units. The source cat is already looking slightly to
+// one side, so both eye sockets need independent coordinates.
+struct Orbit { Vec left,right,iris; double radius,side,aperture,pupil; };
+inline constexpr Orbit orbits[]={
+    {{-.049,.705,.502},{.049,.704,.502},{.53,.278,.109},.0144,.35,.81,.97},
+    {{-.054,.802,.631},{.056,.802,.631},{.87,.542,.167},.0178,.45,.70,.90},
+    {{-.155,.812,.833},{-.038,.814,.874},{.68,.573,.238},.0182,.29,.82,.97},
+    {{-.049,.796,.539},{.048,.795,.538},{.88,.461,.108},.0178,.54,.73,.58},
+    {{-.102,.604,.436},{.104,.604,.429},{.42,.223,.105},.027,.89,.96,1.},
+    {{-.049,.883,.339},{.049,.884,.341},{.54,.307,.146},.0142,.71,.75,1.19}
+};
 // Files produced by tools/wildlife.py. The last four bytes of each vertex
 // contain leg influence, front/rear blend, neck influence and tail influence.
 inline constexpr const char* species[]={"bears","wolves","mountain-lions","foxes","squirrels","deer"};
+struct Motion { double height,neck,chin,cycle,stride; };
+inline constexpr Motion presets[]={
+    {1.36,.25,.74,6.1,.177}, {1.01,.34,.709,8.4,.225}, {.908,.41,.708,8.7,.24},
+    {.522,.194,.67,12.6,.247},{.295,.051,.49,18.,.17},{1.48,.31,.611,7.5,.186}
+};
 struct Point {
     Float3 p, n;
     float u,v;
@@ -15,8 +32,14 @@ struct Point {
 };
 static_assert(sizeof(Point)==36);
 struct Skin {
+    // Derived once per LOD, never serialized into the skypack mesh.
+    struct Body {
+        float side,chest,upper;
+        uint32_t rest;
+    };
     std::vector<Point> points;
     std::vector<uint16_t> triangles;
+    std::vector<Body> frame;
     Skin(const char* name,int lod) {
         const char* file[]={"body.owm","middle.owm","far.owm"};
         std::ifstream f(home()/"assets"/"wildlife"/name/file[lod],std::ios::binary);
@@ -32,11 +55,85 @@ struct Skin {
             std::any_of(triangles.begin(),triangles.end(),[&](uint16_t i){return i>=points.size();}))
             throw std::runtime_error("Invalid wildlife mesh data");
     }
+    static Body weights(Vec p,double tail) {
+        auto channel=[](double c){return uint32_t(std::clamp(c,0.,1.)*255.+.5);};
+        uint32_t rest=channel(.5+.81*p.x) | (channel(.94*p.y)<<8) | (channel(.5+.326*p.z)<<16);
+        return {float(std::clamp(5.*p.x,-1.,1.)),float(smooth(-.24,.21,p.z)),
+                float(smooth(.23,.67,p.y)*(1.-tail)),rest};
+    }
+    void fitWithers(double height) {
+        // A row of tiny folded tufts on the imported doe catches light
+        // like feathers. Fit one tangent plane across each tuft, weighting
+        // by actual triangle area rather than the many split UV vertices.
+        struct Patch { Vec center,area; };
+        std::vector<Patch> surface;
+        auto nearNeck=[](Vec p){
+            return p.y>.47 && p.y<.805 && p.z>.012 && p.z<.359;
+        };
+        for (size_t i=0;i<triangles.size();i+=3) {
+            Vec a=Vec(points[triangles[i]].p)/height;
+            if (!nearNeck(a)) continue;
+            Vec b=Vec(points[triangles[i+1]].p)/height;
+            Vec c=Vec(points[triangles[i+2]].p)/height;
+            surface.push_back({(a+b+c)/3.,cross(b-a,c-a)});
+        }
+        for (auto& v:points) {
+            Vec p=Vec(v.p)/height;
+            if (!nearNeck(p)) continue;
+            double amount=smooth(.545,.61,p.y)*(1.-smooth(.74,.782,p.y))
+                         *smooth(.05,.138,p.z)*(1.-smooth(.298,.327,p.z));
+            if (amount==0.) continue;
+            Vec n{},center{};
+            double weight=0.;
+            for(auto& sample:surface) {
+                double k=1.-(p-sample.center).length2()/(.047*.047);
+                if (k<=0.) continue;
+                double w=sample.area.length()*k*k;
+                n=n+sample.area*(k*k);
+                center=center+sample.center*w;
+                weight+=w;
+            }
+            if (weight<1.e-9 || n.length2()<1.e-16) continue;
+            n=unit(n);
+            v.p=(p+n*(amount*.7*dot(center/weight-p,n)))*height;
+            v.n=unit(n*amount+Vec(v.n)*(1.-amount));
+        }
+    }
+    void fitBody(int type,double height) {
+        if (type==5) fitWithers(height);
+        frame.reserve(points.size());
+        for (auto& v:points) {
+            Vec p=Vec(v.p)/height;
+            // Flatten the tiny folded-over patches on the bear's
+            // shoulders. Blend both position and slope into the
+            // surrounding convex surface, including duplicated UV seams.
+            if (type==0 && fabs(p.x)>.303) {
+                double y=p.y-.602,z=p.z-.121;
+                double k=y>0.?1.76:.99;
+                double sign=p.x>0.?1.:-1.;
+                double influence=smooth(.303,.328,fabs(p.x))*(1.-smooth(.088,.145,fabs(y)))*
+                    (1.-smooth(.024,.062,fabs(z)));
+                p.x=mix(p.x,sign*(.354-k*y*y-2.67*z*z),influence);
+                v.n=unit(Vec(v.n)*(1.-influence)+unit({sign,2.*k*y,5.34*z})*influence);
+                v.p=p*height;
+            }
+            if (type==5 && p.z<-.357 && p.y>.555) {
+                double taper=1.-.39*smooth(.381,.433,-p.z)*smooth(.555,.601,p.y);
+                p.x*=taper;
+                p.y=.631+(p.y-.631)*taper;
+                v.p=p*height;
+            }
+            frame.push_back(weights(p,v.tail/255.));
+        }
+    }
 };
 inline const Skin& skin(int type,int lod) {
     static std::array<std::array<std::unique_ptr<Skin>,3>,6> models;
     auto& model=models[type][lod];
-    if (!model) model=std::make_unique<Skin>(species[type],lod);
+    if (!model) {
+        model=std::make_unique<Skin>(species[type],lod);
+        model->fitBody(type,presets[type].height);
+    }
     return *model;
 }
 } // namespace wildlifeArt
@@ -45,13 +142,9 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
                        double speed,double idle,bool distant,double size,double distance=0.) {
     if (kind<1 || kind>6) return;
     const int index=kind-1;
-    struct Motion { double height,neck,chin,cycle,stride; };
-    static constexpr Motion presets[]={
-        {1.36,.25,.74,6.1,.177}, {1.01,.34,.709,8.4,.225}, {.908,.41,.708,8.7,.24},
-        {.522,.194,.67,12.6,.247},{.295,.051,.49,18.,.17},{1.48,.31,.611,7.5,.186}
-    };
-    const auto& m=presets[index];
-    const auto& art=wildlifeArt::skin(index,distance>29.*m.height ? 2 : distant || distance>10.*m.height ? 1 : 0);
+    const auto& m=wildlifeArt::presets[index];
+    const int lod=distance>29.*m.height ? 2 : distant || distance>10.*m.height ? 1 : 0;
+    const auto& art=wildlifeArt::skin(index,lod);
     const double move=smooth(.01,.68,speed), run=smooth(1.65,4.2,speed);
     const double step=idle*m.cycle;
     double bound=kind==5 ? move*4.*t*(1.-t) : run*smooth(-.3,1.,sin(step));
@@ -103,7 +196,7 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
         pitch+=.102*listen-forage*(.87+.043*sin(6.2*idle));
         lower=.066*forage;
         yaw+=.28*glance;
-        tailLift=.061*twitch;
+        tailLift=-1.01+.83*twitch+.95*run;
         break;
     }
     double ears[2]={twitch,quiet*smooth(.937,.997,cos(1.32*idle-.52))};
@@ -123,11 +216,34 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
     }
     feet[1][1].rise+=.078*paw;
     feet[1][1].swing-=.049*paw;
+    // Transfer weight onto the supporting leg, lifting the shoulder
+    // blade opposite it. Let the pelvis lead the rib cage in a gallop.
+    const double carriage=move*sin(step+.41)*(1.-.64*run);
+    const double heave=move*cos(step+.22)*(kind==3?.042:kind==1?.025:.021);
+    const double inhale=breath*(kind==5?5.2:3.1);
+    const double noseSway=m.height*.016*carriage;
+    const double flagCos=cos(tailLift),flagSin=sin(tailLift);
+    auto flag=[&](Vec q){return Vec{q.x,flagCos*q.y-flagSin*q.z,flagSin*q.y+flagCos*q.z};};
+    const double tuck=kind==5 ? bound*(.42-.84*t) : 0.;
+    // Hocks attach below the sternum. Restrict the drive to that area
+    // instead of pulling a wedge out of the abdomen on the return stroke.
+    constexpr double sockets[]={.38,.441,.42,.374,.115,.427};
+    auto torso=[&](Vec& p,Vec& n,const wildlifeArt::Skin::Body& w,double leg,double head) {
+        const double upper=w.upper*(1.-leg);
+        const double ribs=upper*(1.-head);
+        const double side=w.side,chest=w.chest;
+        const double arc=heave*ribs*(.74-1.74*chest);
+        p.x+=upper*noseSway*(2.*chest-1.)+p.x*ribs*inhale;
+        p.y+=side*m.height*arc;
+        p.z+=side*m.height*carriage*ribs*(.027-.058*chest);
+        n.x-=arc*5.*n.y;
+    };
     const Float3 pigment{5.+std::min(.999,coat.x),coat.y,coat.z};
     auto first=uint32_t(mesh.vertices.size());
     mesh.vertices.resize(first+art.points.size());
     auto* out=mesh.vertices.data()+first;
-    for (auto& v:art.points) {
+    for (size_t i=0;i<art.points.size();++i) {
+        const auto& v=art.points[i];
         Vec p=v.p,n=v.n;
         double h=p.y/m.height;
         if (v.head) {
@@ -146,16 +262,32 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
             // The imported tail envelope includes some hind feet. Isolate
             // the plume from the hocks before applying the tip gesture.
             constexpr double rump[]={0.,.40,.55,.33,.12,.36};
-            constexpr double end[]={1.,.70,.89,.61,.88,.43};
+            constexpr double end[]={1.,.70,.89,.61,.88,.409};
             double tip=smooth(rump[index],end[index],kind==5 ? h : -v.p.z/m.height);
-            if (kind==6) tip*=smooth(.41,.55,h);
+            if (kind==6) tip*=smooth(.55,.602,h);
             double tail=tip*(v.tail/255.);
-            p.x+=m.height*tail*(wave+lash*tip);
-            p.y+=m.height*tail*tailLift;
+            p.x+=m.height*tail*((kind==6?.24:1.)*wave+lash*tip);
+            if (kind==6) {
+                // Hang the tail from its root, revealing the white
+                // underside as the doe flags at the start of a run.
+                Vec plume=p-Vec{0.,.631,-.36}*m.height;
+                p=p+(flag(plume)-plume)*tail;
+                n=n+(flag(n)-n)*tail;
+            } else p.y+=m.height*tail*tailLift;
             leg=std::min(1.,leg+(v.tail/255.-tail)*(1.-smooth(.21,.44,h)));
         }
+        if (kind==5) {
+            // The squirrel mesh is upright with both forepaws folded.
+            // Spring from the paired hind feet and let the tail trail.
+            // Driving it as a quadruped tears the tail into the hind leg.
+            double heel=(1.-smooth(.012,.162,h))*smooth(-.248,-.021,v.p.z/m.height);
+            p.z+=m.height*(heel*.22*tuck-.051*bound*(v.tail/255.));
+            p.y+=m.height*heel*.025*bound;
+            leg=0.;
+        } else leg*=1.-smooth(.14,sockets[index],h);
         p.y+=(bob+m.height*(breath-.43*lower)*smooth(.1,.83,h))*(1.-leg);
         p.x-=m.height*.031*paw*smooth(.15,.64,h);
+        if (lod<2) torso(p,n,art.frame[i],leg,v.head/255.);
         if (leg>0. && (move>0. || paw>0.)) {
             // Blended skin weights keep the inside of each leg contiguous
             // as the fore and hind paws pass one another.
@@ -167,17 +299,13 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
                               blend(feet[1][0],feet[1][1],fore),side);
             double lever=leg*m.height;
             double bend=sin(3.14159*std::clamp(h*2.35,0.,1.));
-            p.z+=lever*(a.swing*(1.-1.38*h)+a.rise*bend*mix(.74,-.6,fore));
-            p.y+=lever*(a.rise+bound*.048);
+            p.z+=lever*(a.swing*(1.-1.38*h)+a.rise*bend*mix(.56,-.43,fore));
+            p.y+=lever*(a.rise*.79+bound*.048);
             n.y+=leg*a.swing*1.55*n.z;
         }
         // Reuse the otherwise empty paint bytes for a continuous coat
         // coordinate. It follows the bind pose across atlas seams and joints.
-        auto channel=[](double c){return uint32_t(std::clamp(c,0.,1.)*255.+.5);};
-        uint32_t rest=channel(.5+.81*v.p.x/m.height) |
-                     (channel(.94*v.p.y/m.height)<<8) |
-                     (channel(.5+.326*v.p.z/m.height)<<16);
-        *out++={foot+rotate(p)*size,rotate(n),pigment,{v.u,v.v,-10.-index},rest};
+        *out++={foot+rotate(p)*size,rotate(n),pigment,{v.u,v.v,-10.-index},art.frame[i].rest};
     }
     // The renderer's animal frame has reversed handedness.
     auto base=mesh.indices.size();
@@ -186,6 +314,22 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
         mesh.indices[base+i]=first+art.triangles[i];
         mesh.indices[base+i+1]=first+art.triangles[i+2];
         mesh.indices[base+i+2]=first+art.triangles[i+1];
+    }
+    if (lod==0) {
+        const auto& orbit=wildlifeArt::orbits[index];
+        const double blink=smooth(.991,.9997,cos(1.61*idle+.45*sin(idle)));
+        critter::Sculpt face{mesh,foot,right,up,forward,size};
+        for (double side:{-1.,1.}) {
+            Vec bind=(side<0 ? orbit.left : orbit.right)*m.height;
+            const double h=bind.y/m.height, head=kind==5?.95:1.;
+            Vec gaze=unit({side*orbit.side+(kind==3?-.32:0.),.029,sqrt(1.-orbit.side*orbit.side)});
+            Vec p=bind+(turn(bind-pivot)-(bind-pivot))*head;
+            p.y+=bob+m.height*((breath-.43*lower)*smooth(.1,.83,h)-lower*head);
+            p.x-=m.height*.031*paw*smooth(.15,.64,h);
+            torso(p,gaze,wildlifeArt::Skin::weights(bind/m.height,0.),0.,head);
+            critter::eye(face,p,turn(gaze),m.height*orbit.radius,Vec{.148,.088,.057},orbit.iris,
+                         orbit.pupil,orbit.aperture*(1.-.93*blink),false);
+        }
     }
 }
 } // namespace skybox

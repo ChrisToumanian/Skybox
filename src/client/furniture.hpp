@@ -9,6 +9,9 @@ class Furniture {
     struct Model {
         Mesh mesh, distant;
         size_t steeringIndices=0;
+        size_t authoredIndices=0;
+        Vec emitter{};
+        bool fixture=false;
         GLuint maps[2]{};
         std::vector<Vec> light;
         std::vector<double> ends;
@@ -21,6 +24,9 @@ public:
     void clear() { for (auto& model : models) model.reset(); }
     void erase(int slot) { models[slot].reset(); }
     bool load(int slot, const std::string& bytes);
+    const Vec* emitter(int slot) const {
+        return models[slot] && models[slot]->fixture ? &models[slot]->emitter : nullptr;
+    }
     static bool distant(int slot, double metres) {
         if (foliage(slot)) return metres > (assets[slot].half.y > 1. ? 48. : 24.);
         if (slot <= litTable || slot >= materialCount || !assets[slot].city) return false;

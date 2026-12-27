@@ -202,23 +202,39 @@ def urn():
     m.profile(0,0,[(0,0),(0,.185),(.06,.195),(.081,.156),(.183,.239),
                    (.518,.337),(.67,.348),(.816,.311),(.944,.182),(.993,.145),
                    (1.099,.154),(1.124,.188),(1.178,.184),(1.19,.14),
-                   (1.077,.121),(.939,.127),(.88,.229),(.86,0)],32,28,True)
+                   (1.077,.121),(.939,.127),(.88,.229),(.86,0)],32,56,True)
     for y,r,d,mat in ((.581,.35,.017,24),(.655,.355,.045,31),(.735,.344,.014,24),
                       (1.148,.188,.024,31)):
-        m.profile(0,0,[(y-d,r-.009),(y-d,r),(y+d,r),(y+d,r-.009)],mat,28)
+        m.profile(0,0,[(y-d,r-.009),(y-d,r),(y+d,r),(y+d,r-.009)],mat,56)
     for s in (-1,1):
-        sweep(m,[(s*x,y,0) for x,y in ((.135,1.064),(.235,1.066),(.303,1.039),
-              (.338,.992),(.339,.928),(.292,.854))],.029,32,10)
-    lathe(m,[(.061,.19),(.071,.19),(.078,.159)],31,28)
-    lathe(m,[(.977,.165),(.983,.166),(.991,.151)],11,28)
+        # A pulled strap, pinched at the crown and pressed into the clay at
+        # both roots. Cubic spans share a tangent at the outside of the bend.
+        points, gauges = [], []
+        for i in range(21):
+            t = i/10
+            if i<=10:
+                knots = ((.135,1.064),(.206,1.08),(.339,1.076),(.339,.967))
+            else:
+                t -= 1
+                knots = ((.339,.967),(.339,.899),(.282,.873),(.236,.858))
+            q = 1-t
+            x,y = (sum(a*b for a,b in zip(column,(q**3,3*t*q*q,3*q*t*t,t**3))) for column in zip(*knots))
+            points.append((s*x,y,0))
+            gauges.append(.026+.011*((i-10)/10)**2)
+        # Stay inside the handle clearance recorded by existing worlds.
+        gauges[10]=.02619074
+        sweep(m,points,gauges,32,12)
+    lathe(m,[(.061,.19),(.071,.19),(.078,.159)],31,56)
+    lathe(m,[(.977,.165),(.983,.166),(.991,.151)],11,56)
     # Brush diamonds on the central band, inset from the handles.
     for i in range(28):
         a=(i+.5)*tau/28
         def at(j,y):
             t=a+j*tau/28
-            r=.355*cos(pi/28)/cos(j*tau/28)+.0009
+            r=.355*cos(pi/56)/cos((abs(j)-.25)*tau/28)+.00047
             return r*cos(t),.655+y,r*sin(t)
-        m.quad(at(-.36,0),at(0,.034),at(.36,0),at(0,-.034),24 if i%2 else 11)
+        m.tri(at(-.36,0),at(0,.034),at(0,-.034),24 if i%2 else 11)
+        m.tri(at(0,.034),at(.36,0),at(0,-.034),24 if i%2 else 11)
     return m
 
 

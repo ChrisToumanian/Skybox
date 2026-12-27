@@ -67,14 +67,16 @@ vec3 architecture(vec3 faceUV,float finish,out float height){
         return mix(mortar,brick,mix(fill,.85,smoothstep(.029,.074,aa)));
     }
     if(id==1){ // Irregular courses, pale worn crowns, mineral speckling.
-        vec4 stone=buildCells(p*vec2(3.,4.)+vec2(cloud,.45-cloud)*.087+.04*grainy);
+        vec4 stone=buildCells(p*vec2(3.46,5.05)+vec2(cloud,.45-cloud)*.163+.052*grainy);
         vec3 rock=mix(vec3(.371,.401,.419),vec3(.834,.721,.589),stone.y);
         if(alt)rock*=vec3(.62,.72,.79);
         rock+=.16*(cloud-.5)+.099*grainy;
-        height=fine*(.012*smoothstep(.045,.202,stone.x)+.0027*cloud+.0008*grainy);
-        rock*=.844+.19*smoothstep(.056,.204,stone.x)+.23*stone.w-.12*stone.z;
-        return mix(vec3(.271,.255,.237)+.09*grainy,rock,
-                   smoothstep(.043-4.*aa,.117+4.*aa,stone.x));
+        float edge=stone.x+.019*grainy+.029*(cloud-.5);
+        float strata=noise(p*vec2(4.3,38.)+cloud*2.4);
+        height=fine*(.008*smoothstep(.021,.139,edge)+.0027*cloud+.0014*grainy+.0017*strata);
+        rock*=.86+.14*smoothstep(.028,.137,edge)+.23*stone.w-.12*stone.z+.104*(strata-.5);
+        vec3 mortar=mix(vec3(.416,.39,.354),rock,.16)+.115*grainy;
+        return mix(mortar,rock,mix(smoothstep(.009-3.*aa,.067+3.*aa,edge),.94,smoothstep(.03,.075,aa)));
     }
     if(id==2){ // Bedded sandstone with fine diagonal cross-lamination.
         float bed=p.y+.029*cloud+.014*sin(p.x*8.-p.y*4.)+.003*grainy;

@@ -152,8 +152,10 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
         double trough=bell((h+16.-.011*(k-30)*(k-30))/4.6)*bell((k-25)/13);
         double hollow=bell((h+47.-.37*(k-49))/16.)*bell((k-48)/17.);
         double plane=bell((k-40.)/16.)*bell((h+19.-.31*(k-40.))/5.8);
-        tint=tint*(1.-.021*trough-.033*hollow-.07*smooth(23.,48.,h)+.026*plane);
-        return tint*(1.+.038*bell((k-37)/16)*bell((h+21.)/7.)+
+        // A soft contact shadow follows the side part over the forehead.
+        double fringe=smooth(17.,46.,h-.16*px)*smooth(11.,42.,h);
+        tint=tint*(1.-.038*trough-.043*hollow-.125*fringe+.015*plane);
+        return tint*(1.+.021*bell((k-37)/16)*bell((h+21.)/7.)+
             .017*bell(k/4.)*bell((h+23)/11.)-.053*bell((k-13)/5)*bell((h+31)/15)-
             .052*bell(k/13.)*bell((h+69.8)/3.6));
     };
@@ -224,18 +226,18 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
             // Densely space the ends of the iris aperture to round both
             // canthi. Pass the same perimeter through every lid patch.
             double wave=std::max(.0003,sin(a*tau*.5)), u=.5-.5*cos(a*tau*.5);
-            double px=15.74+31.59*u;
+            double px=16.39+30.28*u;
             double shape=wave*(.481+.519*wave);
-            double mid=-6.99+3.17*u+.25*side-.61*bell((u-.093)/.124);
-            double top=(6.61-1.29*u+.16*side)*shape;
-            double base=(-4.31-1.42*u)*shape;
+            double mid=-6.62+2.62*u+.25*side-.72*bell((u-.093)/.124);
+            double top=(6.42-1.79*u+.16*side)*shape;
+            double base=(-3.68-1.72*u)*shape;
             double h=mid+(shut ? shape*(-3.84+.014*b) : mix(base,top,b));
             double dx=px-31.35, dy=h+4.33-.31*side;
             double globe=92.72-.197*dx-.029*dx*dx-.026*dy*dy;
             double z=std::max(front(px*side,h)+.41,globe);
             double white=.74+.26*smooth(.0,.72,shape);
-            Vec dye=blend({.715,.471,.372},{.967,.935,.882},smooth(.04,.47,shape));
-            dye=dye*(white-.398*smooth(.48,.97,b)-.097*bell(b/.164));
+            Vec dye=blend({.723,.483,.4},{.945,.91,.855},smooth(.08,.53,shape));
+            dye=dye*(white-.426*smooth(.48,.97,b)-.092*bell(b/.164));
             return SamplePoint{{px*side,h,z},dye};
         };
         patch(detailed?28:12,detailed?10:4,side,eye,7);
@@ -248,14 +250,14 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
                 double h=rim.y+(upper?1.:-1.)*b*(.31+span*shape);
                 double px=rim.x+side*(a-.5)*b*(2.2+2.4*shape);
                 double rise=rim.z-front(rim.x,rim.y);
-                double lip=falloff*(upper?1.:.66)*(.78*bell((b-.27)/.238)+.68*bell((b-.087)/.067));
+                double lip=falloff*(upper?.91:.5)*(.78*bell((b-.27)/.238)+.68*bell((b-.087)/.067));
                 double d=mix(rise,-.37,smooth(.09,1.,b))+lip;
-                if(upper) d-=.64*shape*bell((b-.67)/.148);
+                if(upper) d-=.51*shape*bell((b-.61+.13*a)/.148);
                 Vec tint=complexion(px,h);
                 if(upper) {
-                    double crease=bell((b-.712)/.136);
-                    tint=blend(tint,{.489,.314,.258},.36*crease*shape);
-                    double lash=(1.-smooth(.045,shut?.101:.185,b))*(.27+.73*smooth(.07,.43,a));
+                    double crease=bell((b-.65+.13*a)/.123);
+                    tint=blend(tint,{.489,.314,.258},.32*crease*shape);
+                    double lash=(1.-smooth(.038,shut?.095:.144,b))*(.21+.79*smooth(.07,.43,a));
                     tint=blend(tint,{.171,.096,.08},lash);
                 } else {
                     tint=blend(tint,{.367,.216,.177},(.36+.52*smooth(.46,.81,a))*bell(b/.108));
@@ -266,26 +268,32 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
                 return SamplePoint{{px,h,front(px,h)+d},tint};
             },4,true);
         }
-        patch(detailed?28:12,3,side,[&](double a,double b) {
+        // Taper the outer lashes in small clusters. Root and tip follow
+        // the same lid in both poses so the silhouette survives a blink.
+        patch(detailed?58:12,3,side,[&](double a,double b) {
             auto base=eye(a,1.).pos;
             double blade=.006+pow(std::max(0.,sin(a*tau*.5)),.73)*smooth(.12,.57,a);
             double flare=smooth(.52,.85,a)*(1.-smooth(.82,1.,a));
-            double h=base.y+b*((shut?.37:1.11)*blade+1.45*flare);
-            double px=base.x+side*b*(1.23*blade+3.05*flare);
-            double d=base.z+.24+b*(2.18*blade+.43*flare);
-            Vec lash=blend({.121,.075,.059},{.281,.169,.103},smooth(.58,1.,b));
+            double tuft=detailed ? .36+.64*pow(.5+.5*sin(111.*a+sin(31.*a)),2) : .66;
+            double length=b*(.66+.59*tuft);
+            double h=base.y+length*((shut?-.29:.9)*blade+1.03*flare);
+            double px=base.x+side*length*(.91*blade+1.76*flare);
+            double d=base.z+.19+length*(2.44*blade+.61*flare);
+            Vec lash=blend({.179,.102,.086},{.374,.226,.169},smooth(.36,1.,b));
             return SamplePoint{{px,h,d},lash};
         });
         // A short, softly angled brow. The two arches have subtly different
         // heights, leaving a little expression even when the head is still.
-        patch(detailed?30:10,detailed?6:3,side,[&](double a,double b) {
-            double px=11.71+41.8*a+1.4*b, outer=smooth(.61,1.12,a);
+        patch(detailed?46:10,detailed?6:3,side,[&](double a,double b) {
+            double px=12.26+41.8*a+(.93+1.48*a)*b, outer=smooth(.61,1.12,a);
             double h=10.76+4.11*sin(2.03*a)-6.1*outer+.36*a+side*(.33+.82*a);
-            double thick=(2.14+.2*sin(a*8.1))*(1.-.96*smooth(.55,1.,a))*(.59+.41*smooth(.0,.15,a));
-            h+=(2*b-1)*thick+.079*sin(55.*a+side+b*.95);
-            double fade=.37*smooth(.58,1.,fabs(2.*b-1.))+.62*bell(a/.104);
-            Vec brow=Vec{.257,.152,.115}*(1.+.39*b+.144*sin(a*84.-b*2.9));
-            return local(px,h,.52+.52*sin(b*tau*.5),blend(brow,complexion(px,h),fade));
+            double thick=(2.33+.2*sin(a*8.1))*(1.-.97*smooth(.5,1.,a))*(.34+.66*smooth(.0,.16,a));
+            double fiber=sin(119.*a+side+sin(52.*a)-b*2.24);
+            h+=(2*b-1)*thick+.088*fiber;
+            double fade=.54*smooth(.56,1.,fabs(2.*b-1.));
+            fade=mix(fade,.93,bell(a/.105));
+            Vec brow=Vec{.292,.177,.125}*(1.+.31*b+.112*fiber);
+            return local(px,h,.32+.25*sin(b*tau*.5)*thick,blend(brow,complexion(px,h),fade));
         });
         if(detailed) {
             patch(10,4,side,[&](double a,double b) {
@@ -368,8 +376,8 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         auto p=vertex.pos, n=vertex.normal;
         if(vertex.uv.z==7.f) {
             double side=p.x>0 ? 1. : -1.;
-            vertex.uv={(p.x*1000.-30.56*side)/7.86-gazeX,
-                       (p.y*1000.+3.92-.25*side)/7.86-gazeY,7.};
+            vertex.uv={(p.x*1000.-30.89*side)/6.91-gazeX,
+                       (p.y*1000.+4.27-.25*side)/6.91-gazeY,7.};
         }
         if(p.z>.06f && vertex.uv.z==4.f) {
             p.y+=float(expression*vertex.uv.x+inquiry*vertex.uv.y);
@@ -532,6 +540,13 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
                 {{-.093,.028,.029},.022,.008},{{-.097,-.002,.012},.014,.006},
                 {{-.095,-.033,.008},.004,.002},{{-.088,-.05,.016},.0002,.0002}});
             if (shape.detail) {
+                // Carry the short side of the part over the crown into the
+                // shoulder locks, crossing the vertical grain of the roots.
+                lock(dye*1.13,{
+                    {{.022,.107,.039},.004,.002,.78},{{.04,.114,.029},.014,.005,.95},
+                    {{.065,.098,.003},.022,.006},{{.077,.077,-.027},.021,.007},
+                    {{.084,.048,-.048},.015,.004},{{.085,.013,-.063},.007,.003},
+                    {{.081,-.015,-.074},.0002,.0002}});
                 // Fold a tapered lock over the part. The tip breaks the
                 // hairline at an angle and runs back into the larger wave.
                 lock(dye*1.15,{
@@ -632,6 +647,7 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
     // roots follow the head, the tips follow the shoulders with a small lag.
     using Trail=std::array<Vec,8>;
     const Vec drift=lateral*(.01*weight)+forward*(.009*stride);
+    const Vec gravity=(body.vertical-u)*.018;
     auto hairPath=[&](double a,double phase,double lift) {
         double sx=sin(a), sz=-cos(a);
         Vec across=right*cos(a)+front*sin(a);
@@ -646,9 +662,9 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         double follow=.41*(1.-smooth(.04,.39,pitch));
         Vec nape=point(.091*sx,-.072,.123*sz-.015)*follow+
                  (ear*.54+shoulder*.46)*(1.-follow)+across*(.009*wave+.004*bend-.008);
-        Vec collar=body.at(.111*sx+lag-.008*wave,1.46+.008*wave,.166*sz-.021+.031*edge)+drift*.76;
-        Vec nearEnd=body.at(.109*sx+lag-.004*wave,1.434+.56*trim-.52*drop,.173*sz-.024+.035*edge)+drift;
-        Vec end=body.at(.102*sx+lag+.011*wave,1.413+.9*trim-drop,.181*sz-.022+.025*edge)+drift*1.22;
+        Vec collar=body.at(.111*sx+lag-.008*wave,1.46+.008*wave,.166*sz-.021+.031*edge)+drift*.76+gravity*.35;
+        Vec nearEnd=body.at(.109*sx+lag-.004*wave,1.434+.56*trim-.52*drop,.173*sz-.024+.035*edge)+drift+gravity*.73;
+        Vec end=body.at(.102*sx+lag+.011*wave,1.413+.9*trim-drop,.181*sz-.022+.025*edge)+drift*1.22+gravity;
         // The underlayer ends above the layered tips. A few locks curl
         // forward around the shoulder, leaving space below the jaw.
         if(lift>0.) {
@@ -735,13 +751,13 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
                 double tip=smooth(.55+.089*curl,1.,t);
                 double fold=sin(5.3*t+.64*phase);
                 if (!wisp) current=current+tangent*(width*(.065*fold+.217*tip*curl)*smooth(.24,.76,t));
-                if (wisp) current=current+(out*(.007+.003*curl)+
+                if (wisp) current=current+(out*(.0056+.002*curl)+
                     tangent*(.011*sweep+tip*.009))*smooth(.075,.32,t);
                 length+=(current-center).length();
                 center=current;
                 double size=w*(.055+smooth(.002,.226,t))*(1.-.986*tip);
                 double depth=size*(wisp?.52:.28);
-                double sheen=(wisp?1.17:1.03)*(.746+.32*smooth(.13,.55,t));
+                double sheen=(wisp?1.19:1.03)*(.73+.31*smooth(.13,.59,t)+.067*smooth(.74,.94,t));
                 return [=](double r,double n,double& light,Vec& stain) {
                     double ribbon=std::max(0.,1.-3.4*(r-.3*sweep)*(r-.3*sweep));
                     light=sheen*(.84+.117*n-.065*r+.102*ribbon);
@@ -770,16 +786,27 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
     const Vec felt=fabric(peer.wardrobe,cloth::Hat,{.758,.551,.354});
     const Vec band=wardrobeIndex(peer.wardrobe,cloth::Hat) ? felt*.48+Vec{.052,.031,.018} : Vec{.406,.218,.139};
     model.material=1;
-    auto brim=[](Vec& p,double& shade,int,double a,double b) {
+    auto brim=[&](Vec& p,double& shade,int j,double a,double b,Vec& dye) {
         double r=smooth(.094,.162,sqrt(p.x*p.x+p.z*p.z));
-        p.y+=r*(.011*a*a-.008*b*b+.004*a+.004*b+.004*a*b);
+        p.y+=r*(.016*a*a-.011*b*b+.004*a+.004*b+.004*a*b);
+        if(j>=3 && j<=6) dye=band*.66+felt*.34;
         shade*=.956+.062*a-.026*b+.034*sin(3.*a+1.7*b);
     };
+    // The brim is cut from flat fabric. Project through its thickness
+    // to keep the weave continuous as the brim curls at either side.
+    const auto brimStart=mesh.vertices.size();
     model.form(hat,felt,{{-.004,.073,.086,0,0,.47},{-.004,.105,.119,0,0,.65},
         {-.004,.145,.164,0,0,.82},{-.003,.15,.169,0,0,.86},
         {-.001,.152,.171,0,0,.97},{.002,.151,.17,0,0,1.12},
         {.002,.148,.167,0,0,.82},{.002,.144,.163,0,0,1.06},
         {.002,.114,.134},{.004,.084,.097,0,0,.85}},48,0.,brim);
+    for(auto i=brimStart;i<mesh.vertices.size();++i) {
+        auto& vertex=mesh.vertices[i];
+        Vec v=Vec(vertex.pos)-hat.origin;
+        vertex.uv.x=float(dot(v,hat.right));
+        vertex.uv.y=float(dot(v,hat.front));
+    }
+    const auto crown=mesh.vertices.size();
     model.form(hat,felt,{{.001,.094,.114,0,0,.78},{.021,.091,.112},
         {.044,.09,.106},{.063,.087,.099,0,0,1.04},{.079,.081,.094},
         {.085,.074,.087,0,0,1.08},{.085,.067,.081},{.081,.06,.076,0,0,.97},
@@ -787,15 +814,31 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         48,.035,[](Vec& p,double& shade,int j,double a,double b) {
             double top=smooth(.021,.068,p.y)*smooth(.005,.048,sqrt(p.x*p.x+p.z*p.z));
             double pinch=smooth(.12,.72,b)*sin(3.22*a);
-            p.x-=top*pinch*.013*smooth(.008,.03,fabs(p.x));
+            p.x-=top*pinch*.017*smooth(.008,.03,fabs(p.x));
             p.y+=top*(.006*a*a+.01*b-.0025*a);
             if (j<9) shade*=1.-top*.23*pinch*pinch;
         });
     model.material=3;
     model.form(hat,band,{{.004,.093,.114,0,0,.81},{.006,.095,.116,0,0,1.24},
-        {.009,.095,.116},{.021,.093,.114},{.024,.093,.114,0,0,1.28},
+        {.007,.095,.116,0,0,.77},{.009,.095,.116,0,0,1.16},
+        {.021,.093,.114},{.022,.093,.114,0,0,.77},{.024,.093,.114,0,0,1.28},
         {.025,.091,.112,0,0,.88}},32,.035);
     if (model.detail) {
+        for(int i:{-2,0,2,22,24,26}) {
+            // Small ventilation grommets sit normal to the sloping felt.
+            Vec center=model.fabricPoint(crown,48,2,i);
+            Vec out=unit(center-hat.at(0,.026,0));
+            Basis grommet{center,unit(cross(out,hat.vertical)),out,{}};
+            grommet.front=cross(out,grommet.right);
+            model.material=6;
+            model.form(grommet,brass*.79,{{-.001,.0046,.0046},{.001,.0046,.0046},
+                {.0018,.0039,.0039},{.0017,.0026,.0026}},12);
+            model.material=3;
+            model.form(grommet,band*.34,{{.0016,.003,.003},{.0015,.0001,.0001}},12);
+        }
+        model.cord(band*1.23,hat.front,{{hat.at(-.092,.004,-.02),.005,.002},
+            {hat.at(-.096,.007,-.02),.006,.003},{hat.at(-.094,.023,-.02),.006,.003},
+            {hat.at(-.089,.025,-.02),.005,.002}});
         model.material=6;
         const Basis pin{hat.at(-.093,.015,.011),hat.front,hat.vertical,hat.right};
         model.form(pin,brass,{{-.01,.003,.002},{-.006,.009,.003},{0,.011,.004},

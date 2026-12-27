@@ -2,7 +2,7 @@
 from math import copysign, cos, sin, tau
 
 from manhattan_street import (
-    Mesh, TYRE, HEAD, TAIL, GLASS, CHROME, WHITE, SAGE, ONYX, AMBER, HIDE, SADDLE,
+    Mesh, TYRE, HEAD, TAIL, GLASS, CHROME, WHITE, SAGE, ONYX, NAVY, AMBER, HIDE, SADDLE,
     _disc, _end, _face, _rolling, _round_section, _section, _side, _skin,
 )
 from venice_mesh import cross, sub, unit
@@ -225,23 +225,28 @@ def _front(m):
         for s in (-1,1):
             _face(m,SAGE,(0,0,1),(x,.826-h,2.036),(x,.826+h,2.036),
                   (x+s*.023,.826+h,2.007),(x+s*.023,.826-h,2.007))
-    _end(m,2.009,0,.814,.757,.018,CHROME)
+    # Satin fins deep in the grille. The leading ribs stay body coloured.
+    for h in (.722,.77,.818,.866,.914):
+        _end(m,2.009,0,h,.744,.009,NAVY)
     for s in (-1,1):
         # Recessed lamp with a machined stepped bezel, a narrow daylight
         # ring, dark reflector and warm inset projector.
         def point(i,r,z):
-            t=i*tau/16
+            t=i*tau/24
             return s*.596+r*cos(t),.846+r*sin(t),z
         prev = None
-        for r,z,paint in ((.163,1.993,TYRE),(.153,2.021,ONYX),(.131,2.035,CHROME),
-                          (.117,2.035,HEAD),(.098,2.018,ONYX)):
-            rim = [point(j,r,z) for j in range(16)]
+        for r,z,paint in ((.163,1.993,TYRE),(.153,2.021,ONYX),(.143,2.032,TYRE),
+                          (.127,2.035,CHROME),(.113,2.035,HEAD),(.098,2.018,ONYX)):
+            rim = [point(j,r,z) for j in range(24)]
             if prev:
-                for j in range(16):
+                for j in range(24):
                     _face(m,paint,(0,0,1),prev[j-1],prev[j],rim[j],rim[j-1])
             prev=rim
-        for r,z,paint in ((.101,2.019,TYRE),(.071,2.024,CHROME),(.056,2.03,HEAD)):
-            _disc(m,lambda u,v:(s*.596+u,.846+v,z),r,paint,(0,0,1),16)
+        for r,z,paint in ((.101,2.019,TYRE),(.071,2.024,CHROME),
+                          (.062,2.028,GLASS),(.042,2.03,HEAD)):
+            _disc(m,lambda u,v:(s*.596+u,.846+v,z),r,paint,(0,0,1),20)
+        # A narrow bridge shades the top half of the projector.
+        _end(m,2.033,s*.596,.899,.163,.009,CHROME)
         _end(m,2.002,s*.598,.614,.216,.083,TYRE)
         _end(m,2.007,s*.598,.614,.193,.059,AMBER)
         _end(m,2.009,s*.635,.623,.096,.021,WHITE)
@@ -267,11 +272,16 @@ def _rear(m):
     m.box((-.464,.918,-1.899),(.102,.042,.049),TYRE)
     for s in (-1,1):
         # Twin stop lights in rubber housings and clear reverse lenses.
-        m.box((s*.682,.816,-1.889),(.195,.309,.083),ONYX,bevel=.024)
+        m.box((s*.682,.816,-1.889),(.195,.309,.083),TYRE,bevel=.024)
         for y in (.748,.897):
-            for r,z,paint in ((.068,-1.932,CHROME),(.058,-1.935,TAIL),(.031,-1.937,TYRE)):
-                _disc(m,lambda a,b:(s*.682+a,y+b,z),r,paint,(0,0,-1),12)
-        _end(m,-1.935,s*.682,.821,.12,.022,WHITE)
+            for r,z,paint in ((.068,-1.932,CHROME),(.058,-1.935,TAIL),
+                              (.039,-1.937,GLASS),(.021,-1.94,TAIL if y>.8 else WHITE)):
+                _disc(m,lambda a,b:(s*.682+a,y+b,z),r,paint,(0,0,-1),16)
+        for a in (-1,1):
+            for b in (-1,1):
+                _disc(m,lambda u,v:(s*.682+.073*a+u,.816+.134*b+v,-1.932),
+                      .007,CHROME,(0,0,-1),6)
+        _end(m,-1.935,s*.682,.821,.094,.013,AMBER)
         _side(m,s*.86,-1.724,.739,.112,.051,TAIL)
         _end(m,-2.03,s*.706,.433,.145,.038,TAIL)
     plate=len(m.faces)
@@ -383,10 +393,61 @@ def _bucket(m,x):
              (1.503,.052,-.318,.03)],closed_base=True)
 
 
+# On motor vehicles these finishes use local coordinates, including after
+# a turn. They never sample the world-space paving or grass projections.
+MIRROR, PAD = 66, 67
+
+
+def _mirror_glass(m, x, y, z, w, h):
+    # Rounded silver, thin aluminium edge and an inward bevel set in rubber.
+    # Give the glass a shallow convex normal field to widen the horizon.
+    previous = []
+    for inset, depth, part in ((0,.003,TYRE),(.003,0,CHROME),(.005,.001,ONYX)):
+        ring=[]
+        for i in range(4):
+            a=(i+.5)*tau/4
+            cx=x+copysign(w*.5-.014,cos(a))
+            cy=y+copysign(h*.5-.014,sin(a))
+            for j in range(4):
+                t=i*tau/4+j*tau/12
+                ring.append((cx+(.014-inset)*cos(t),cy+(.014-inset)*sin(t),z+depth))
+        if previous:
+            for i,p in enumerate(ring):
+                _face(m,part,(0,0,-1),previous[i-1],previous[i],p,ring[i-1])
+        previous=ring
+    # Bisect the angle between the driver's eye and the rearward sightline.
+    eye=unit((.4-x,1.466-y,-.117-z))
+    pole=unit((eye[0]+.12*x,eye[1],eye[2]-1.))
+    center=(x,y,z+.001)
+    m.normals[center]=pole
+    for i,p in enumerate(ring):
+        m.normals[p]=unit((pole[0]+.26*(p[0]-x)/w,pole[1]+.205*(p[1]-y)/h,pole[2]))
+        _face(m,MIRROR,(0,0,-1),ring[i-1],p,center)
+
+
 def _dashboard(m):
     # A padded dashboard, inset instruments and the centre console.
     m.box((0,.968,.735),(1.594,.294,.343),TYRE)
-    m.box((0,1.113,.719),(1.616,.071,.368),HIDE,bevel=.024)
+    m.box((0,1.113,.719),(1.616,.071,.368),PAD,bevel=.019)
+    m.box((0,1.076,.549),(1.596,.009,.012),CHROME)
+    # Shallow defroster slats and brushed end caps near the glass.
+    for x in (-.505,0.,.505):
+        for k in range(3):
+            m.box((x,1.147,.765+k*.018),(.32,.006,.012),TYRE)
+        for s in (-1,1):
+            m.box((x+s*.163,1.148,.783),(.005,.006,.048),CHROME)
+    # Hood over both moving dials. Leave the gauge faces clear of the
+    # lower lip, even at the edge of the passenger's field of view.
+    def hood(t,r,z):
+        return .4+r*.182*cos(t),1.123+r*.149*sin(t),z
+    for i in range(16):
+        a,b=i*tau/32,(i+1)*tau/32
+        n=(cos(a),sin(a),0)
+        _face(m,PAD,n,hood(a,1.,.603),hood(b,1.,.603),hood(b,.95,.73),hood(a,.95,.73))
+        _face(m,TYRE,(0,0,-1),hood(a,1.,.603),hood(b,1.,.603),hood(b,.938,.603),hood(a,.938,.603))
+        _face(m,TYRE,(-n[0],-n[1],0),hood(a,.938,.603),hood(b,.938,.603),
+              hood(b,.90,.73),hood(a,.90,.73))
+        _face(m,TYRE,(0,0,1),hood(a,.95,.73),hood(b,.95,.73),(.4,1.123,.73))
     m.box((0,.965,.55),(.308,.234,.085),CHROME)
     _face(m,GLASS,(0,0,-1),(-.13,.901,.502),(.13,.901,.502),
           (.13,1.057,.502),(-.13,1.057,.502))
@@ -454,7 +515,7 @@ def _cab(m):
     m.box((0,1.802,.594),(1.472,.089,.089),SAGE,tilt=-.379,bevel=.017)
     m.box((0,1.129,.862),(1.595,.048,.075),TYRE)
     m.box((0,1.696,.587),(.276,.073,.048),TYRE,bevel=.012)
-    _end(m,.56,0,1.696,.235,.051,GLASS)
+    _mirror_glass(m,0,1.696,.556,.254,.059)
     _tube(m,(0,1.69,.6),(0,1.805,.588),.016,TYRE)
     for s in (-1,1):
         _bucket(m,s*.4)
@@ -470,8 +531,7 @@ def _cab(m):
         _tube(m,(s*.798,1.129,.769),(s*.97,1.276,.72),.027,ONYX)
         m.box((s*.973,1.288,.731),(.254,.164,.112),TYRE,bevel=.033)
         _end(m,.788,s*.973,1.272,.182,.019,WHITE)
-        _face(m,GLASS,(0,0,-1),*((s*x,y,.673) for x,y in
-              ((.889,1.244),(1.056,1.244),(1.056,1.335),(.889,1.335))))
+        _mirror_glass(m,s*.973,1.288,.668,.194,.109)
 
 
 def trail():

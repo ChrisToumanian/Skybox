@@ -255,7 +255,7 @@ std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules) {
         if (!hasCard(r)) continue;
         int left=64*(r.layer%16)+16, bottom=64*(r.layer/16)+16;
         // Packs read top to bottom, MSB left. Plant UVs start at the root.
-        for (int y=0; y<32; ++y) {
+        for (int y=31; y>=0; --y) {
             const char* row=r.silhouette.data()+(31-y)*8;
             uint32_t mask=0;
             if (std::from_chars(row,row+8,mask,16).ptr!=row+8) continue;
@@ -265,7 +265,24 @@ std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules) {
                 pixels[k]=255;
                 // Lift the tips, leaving clear pixels black in both channels
                 // for the same coverage-weighted filtering as native leaves.
-                pixels[k+1]=uint8_t(98+3*y+(hash32(y*32+x)&31));
+                if (r.species>=34) {
+                    pixels[k+1]=uint8_t(98+3*y+(hash32(y*32+x)&31));
+                } else {
+                    // Colour the silhouette itself. Read the three taps in
+                    // the row already painted, so a skylit ledge catches
+                    // light even halfway down the shaded side of the tree.
+                    int above=k+2*textureSize;
+                    int shade=(pixels[above-2]+pixels[above]+pixels[above+2])/255;
+                    double spread=fabs(x-15.5);
+                    auto form=TreeForm(r.species);
+                    bool tiers=form==TreeForm::Conifer || form==TreeForm::WeepingCedar ||
+                               form==TreeForm::Larch;
+                    double pad=tiers ? sin(1.83*y+.58*spread+.71*sin(.94*x))
+                                     : sin(.85*y+1.46*sin(.72*x+.47*y))*cos(1.42*x-.35*y);
+                    double green=112.+y*1.35+spread*1.82-14.*shade
+                                 +37.*pad+(hash32(y*32+x)&31);
+                    pixels[k+1]=uint8_t(std::clamp(green,16.,250.));
+                }
             }
         }
     }

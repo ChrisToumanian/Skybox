@@ -2,9 +2,19 @@
 #include "wildlife_audio.hpp"
 #include "net.hpp"
 #include <xaudio2.h>
+#include <mmsystem.h>
+#include <mmddk.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
+#include <opus.h>
 #include <fstream>
 #include <array>
+#include <map>
+#include <initguid.h>
+#include <propkeydef.h>
+#include <functiondiscoverykeys_devpkey.h>
 namespace skybox {
+#include "voice_audio.inl"
 namespace {
 enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder,
             Wild=18, Receiver=Wild+19, Exhaust, Tread, Skid, Gear, Horn, Count };
@@ -81,9 +91,11 @@ int ground(const Body& b, const Planet& p, const Blocks& blocks) {
 }
 } // namespace
 struct Sound::Mixer {
+    AudioCom com;
     IXAudio2* engine = nullptr;
     IXAudio2MasteringVoice* master = nullptr;
     IXAudio2SourceVoice* voices[Voices]{};
+    std::map<std::string, Talker> talkers;
     struct {
         double rpm=810., load=0., tyres=0., skid=0., gain=0., shift=0.;
         int gear=0;
@@ -95,8 +107,8 @@ struct Sound::Mixer {
     // Align the impact rather than the beginning of each recording. Values
     // are offsets in milliseconds into the bundled mono recordings.
     static constexpr unsigned lead[] = {50, 85, 95, 115, 108, 115, 65, 65, 61, 67, 75, 95};
-    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     ~Mixer() {
+        talkers.clear();
         for (auto voice : voices)
             if (voice)
                 voice->DestroyVoice();
@@ -104,14 +116,14 @@ struct Sound::Mixer {
             master->DestroyVoice();
         if (engine)
             engine->Release();
-        if (SUCCEEDED(com))
-            CoUninitialize();
     }
-    bool init(bool muted) {
-        if (FAILED(XAudio2Create(&engine)) || FAILED(engine->CreateMasteringVoice(&master)))
+    bool init(bool muted, const wchar_t* device) {
+        if (FAILED(XAudio2Create(&engine)) ||
+            FAILED(engine->CreateMasteringVoice(&master, XAUDIO2_DEFAULT_CHANNELS,
+                                                XAUDIO2_DEFAULT_SAMPLERATE, 0, device)))
             return false;
-        if (muted)
-            master->SetVolume(0);
+        if (muted && FAILED(master->SetVolume(0)))
+            return false;
         WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 24000, 48000, 2, 16, 0};
         for (auto& voice : voices)
             if (FAILED(engine->CreateSourceVoice(&voice, &format, XAUDIO2_VOICE_USEFILTER)))
@@ -156,16 +168,53 @@ bool Sound::ready() const {
     return bool(mixer);
 }
 void Sound::start(bool muted) {
-    mixer = std::make_unique<Mixer>();
-    if (!mixer->init(muted)) {
-        mixer.reset();
-        return;
-    }
+    input.reset();
+    mixer.reset();
+    mutedOutput = muted;
+    selectOutput({});
+}
+bool Sound::selectOutput(const std::string& name) {
+    AudioDevice device;
+    if (!findAudioDevice(false, name, device)) return false;
+    // Keep the current sink playing if the requested endpoint disappeared.
+    auto next = std::make_unique<Mixer>();
+    if (!next->init(mutedOutput, device.id.empty() ? nullptr : device.id.c_str())) return false;
+    mixer = std::move(next);
     play(Wind, 0);
     play(Receiver, 0);
     play(Exhaust, 0);
     play(Tread, 0);
     play(Skid, 0);
+    return true;
+}
+void Sound::silenceVoices() {
+    if (mixer) mixer->talkers.clear();
+}
+bool Sound::hear(const std::string& name, const std::string& packet, float gain, float pan) {
+    if (!mixer || !validName(name) || !std::isfinite(gain) || !std::isfinite(pan) ||
+        gain <= 0 || packet.empty() || packet.size() > maxVoiceBytes) return false;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(packet.data());
+    if (opus_packet_get_nb_channels(bytes) != 1 ||
+        opus_packet_get_nb_samples(bytes, int(packet.size()), voiceRate) != voiceSamples) return false;
+
+    auto& peers = mixer->talkers;
+    auto peer = peers.find(name);
+    if (peer == peers.end()) {
+        // Bound the number of independent decoders even across player churn.
+        if (peers.size() >= 16) {
+            auto idle = std::find_if(peers.begin(), peers.end(),
+                                     [](const auto& p) { return !p.second.queued(); });
+            if (idle == peers.end()) return false;
+            peers.erase(idle);
+        }
+        peer = peers.try_emplace(name).first;
+        if (!peer->second.open(mixer->engine)) {
+            peers.erase(peer);
+            return false;
+        }
+    }
+    return peer->second.submit(mixer->master, bytes, int(packet.size()),
+                               std::min(1.f, gain), std::clamp(pan, -1.f, 1.f));
 }
 void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
     if (!mixer)

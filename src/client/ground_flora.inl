@@ -70,7 +70,8 @@ struct GroundFlora {
             return;
         }
         Vec dir=unit(b-a), u=unit(cross(dir,{1,0,0})), v=cross(dir,u);
-        int sides=detail?(bell?20:35):close?15:10, rings=detail?8:close?5:3;
+        int lobes=bell ? 6 : 5;
+        int sides=detail?(bell?24:35):close?(bell?18:15):10, rings=detail?(bell?6:8):close?(bell?4:5):3;
         uint32_t first=uint32_t(m.vertices.size());
         for (int j=0;j<=rings;++j) {
             double t=double(j)/rings;
@@ -78,16 +79,17 @@ struct GroundFlora {
             for (int i=0;i<sides;++i) {
                 double angle=tau*i/sides;
                 Vec d=u*cos(angle)+v*sin(angle);
-                double scallop=cos(5.*angle+.37);
+                double phase=lobes*angle+.37;
+                double scallop=cos(phase);
                 double rim=smooth(.67,1.,t);
-                double lobe=rim*(.53+.47*scallop)*(bell?.112:.14);
-                double flare=bell?0.:.158*smooth(.78,1.,t);
-                Vec p=a+(b-a)*(t+lobe)+d*(radius*(r+.93*lobe+.047*scallop+flare));
+                double lobe=rim*(.53+.47*scallop)*(bell?.116:.179)*(1.+.18*sin(angle*3.));
+                double flare=(bell?.062:.128)*smooth(.78,1.,t);
+                Vec p=a+(b-a)*(t+lobe)+d*(radius*(r+.87*lobe+.059*scallop+flare));
                 Vec n=unit(d+dir*(bell?-.79*cos(t*2.43):-.29-.45*rim)
-                              +cross(dir,d)*(.24*sin(5.*angle+.37)));
-                Vec tint=(low+(high-low)*smooth(.0,.95,t))*(.886+.106*scallop+.064*t);
-                double vein=smooth(.68,1.,scallop)*(1.-.78*rim);
-                point(p,n,tint+Vec{.168,.145,.119}*rim+Vec{.13,.154,.136}*vein);
+                              +cross(dir,d)*((.31+.28*rim)*sin(phase)));
+                Vec tint=(low+(high-low)*smooth(.0,.95,t))*(.87+(bell?.078:.162)*scallop+.076*t);
+                double vein=smooth(.61,1.,scallop)*(1.-.78*rim);
+                point(p,n,tint+Vec{.148,.129,.102}*rim+Vec{.202,.224,.157}*vein);
                 if (j) {
                     uint32_t k=first+(j-1)*sides+i, q=first+(j-1)*sides+(i+1)%sides;
                     m.indices.insert(m.indices.end(),{k,q,k+sides,k+sides,q,q+sides});
@@ -147,7 +149,7 @@ struct GroundFlora {
     void barrelCactus() {
         // Long flutes alternate light and shade from the buried heel to a
         // depressed crown. The pad shader supplies the fine areole clusters.
-        Vec jade=Vec{.322,.542,.242}*hue;
+        Vec jade=Vec{.39,.577,.262}*hue;
         double height=.91+.18*sin(turn);
         int sides=detail?60:close?36:middle?24:9, rings=detail?12:close?8:middle?5:4;
         for (int j=0;j<=rings;++j) {
@@ -159,8 +161,11 @@ struct GroundFlora {
                 Vec d=ray(theta);
                 Vec n=unit(d*cos(a)+up*sin(a)+cross(d,up)*(.51*cos(a)*sin(12.*tau*u)));
                 Vec p=d*(r*(1.+.098*rib))+up*(height*y-.087);
-                Vec skin=jade*(.58+.49*y+.143*rib)+Vec{.014,.027,.061}*(1.-y);
-                point(p,n,skin+Vec{.104,.066,.008}*(y*y),Pad,u,y);
+                Vec skin=jade*(.61+.49*y+.18*rib+.033*sin(theta*7.+5.*t))+Vec{.014,.027,.061}*(1.-y);
+                // The pad material repeats 14 by 6 staggered rows. Place
+                // each dot on a raised rib, centred under its needles.
+                double s=(12.*u+(j%2 ? 0. : .5))/14.;
+                point(p,n,skin+Vec{.137,.089,.008}*(y*y),Pad,s,(j+.5)/6.);
                 if (j && i) {
                     uint32_t k=uint32_t(m.vertices.size())-1,q=k-sides-1;
                     m.indices.insert(m.indices.end(),{q-1,q,k-1,k-1,q,k});
@@ -168,25 +173,29 @@ struct GroundFlora {
             }
         }
         if (close) {
-            // Fine paired golden needles break the silhouette on each rib.
+            // Each cluster shares a dark base and three ivory tips.
             for (int i=0;i<12;++i) for (int j=2;j<rings-1;++j) {
                 double t=double(j)/rings, angle=(t-.5)*tau*.5;
                 Vec d=ray(tau*i/12.+.13*t);
-                Vec p=d*(.39*pow(cos(angle),.64)*1.093)+up*(height*(.5+.5*sin(angle))-.087);
+                Vec p=d*(.39*pow(cos(angle),.64)*1.098)+up*(height*(.5+.5*sin(angle))-.087);
                 Vec edge=cross(d,up);
-                for (double side:{-1.,1.}) {
-                    auto k=uint32_t(m.vertices.size());
-                    point(p-edge*.007,d,honey*.61);
-                    point(p+edge*.007,d,honey*.73);
-                    point(p+d*.041+up*.039+edge*(side*.035),up,cream);
-                    m.indices.insert(m.indices.end(),{k,k+1,k+2});
+                Vec n=unit(d*cos(angle)+up*sin(angle)), along=cross(edge,n);
+                auto k=uint32_t(m.vertices.size());
+                point(p-edge*.007+n*.001,n,honey*.51);
+                point(p+edge*.007+n*.001,n,honey*.77);
+                point(p+along*.009+n*.001,n,honey*.69);
+                for (int s=0;s<3;++s) {
+                    double spin=tau*s/3.+.36*sin(3.1*i+1.7*j);
+                    Vec spread=edge*sin(spin)-along*cos(spin);
+                    point(p+(n*.047+spread*.044)*(.83+.19*cos(i*2.+j*2.61+s)),up,cream);
+                    m.indices.insert(m.indices.end(),{k+s,k+(s+1)%3,k+3+s});
                 }
             }
         }
         for (int i=0;i<(middle?4:1);++i) {
-            Vec d=ray(i*1.59), root=up*(height-.11)+d*.102;
+            Vec d=ray(i*1.59), root=up*(height-.105)+d*.124;
             Vec axis=unit(up+d*.46);
-            petals(root,axis,.087,6,.41,.75,i%2?honey:Vec{.978,.422,.076});
+            petals(root,axis,.097+.011*cos(turn+2.*i),6,.41,.88,i%2?honey:Vec{.978,.422,.076});
             if (middle) bud(root,root+axis*.068,.033,cream);
         }
     }
@@ -196,7 +205,7 @@ struct GroundFlora {
         for (int i=0;i<(close?9:middle?7:5);++i) {
             Vec d=ray(i*2.39996);
             double t=.5+.5*sin(turn+i*1.91);
-            Vec a=d*.044-up*.14, elbow=d*(.23+.35*t)+up*(.72+.35*t)+cross(d,up)*(.096*cos(i*3.7));
+            Vec a=d*.09-up*.14, elbow=d*(.19+.41*t)+up*(.72+.35*t)+cross(d,up)*(.113*cos(i*3.7));
             Vec b=d*(.26+.62*t)+up*(2.21-.7*t+.13*cos(i*3.2));
             Vec dir=unit(b-elbow);
             if (middle) {
@@ -204,15 +213,18 @@ struct GroundFlora {
                 stalk(elbow,b,.022,cane);
             } else stalk(a,b,.027,cane);
             if (close) {
-                for (int k=0;k<5;++k) {
-                    Vec p=elbow+(b-elbow)*(.07+k*.18);
+                // Clusters of tiny fleshy leaves gather near the raceme.
+                for (int k=0;k<(detail?9:5);++k) {
+                    Vec p=elbow+(b-elbow)*(.073+(detail?.108:.18)*k);
                     Vec side=ray(k*2.4+i);
-                    blade(p,p+(side*.074+up*.065),cross(side,up),.026,.012,green);
+                    if (detail) leaf(m,Blade,green*(.76+.046*k),at(p),at(p+side*.08+up*.061),
+                                     cross(side,up)*(.029*h),up*(.014*h),0.,3);
+                    else blade(p,p+(side*.074+up*.065),cross(side,up),.026,.012,green);
                 }
                 for (int k=0;k<4;++k) {
                     Vec p=b+dir*(k*.033);
-                    Vec end=p+dir*.088+ray(k*2.4)*.03;
-                    bud(p,end,.034,red*(1.-.071*k));
+                    Vec end=p+dir*(.102+.009*k)+ray(k*2.4)*(.059-.009*k);
+                    bud(p,end,.033,red*(.85+.064*k));
                     if (detail) bud(end-dir*.011,end+dir*.028,.012,honey);
                 }
             } else bud(b,b+dir*.171,.055,red);
@@ -221,10 +233,10 @@ struct GroundFlora {
     void gentian() {
         rosetteLeaves(13,.393,.22,.078,{.219,.417,.179});
         for (int i=0;i<(middle?3:1);++i) {
-            Vec d=ray(i*2.27), axis=unit(up+d*(.16+.24*i));
+            Vec d=ray(i*2.11), axis=unit(up+d*(.16+.28*i));
             Vec p=axis*(.245-.026*i);
             stalk(up*(-.065),p,.018,green);
-            trumpet(p,p+axis*.205,.073,{.125,.112,.471},{.33,.511,.927},false);
+            trumpet(p,p+axis*(.216-.017*i),.073,{.115,.145,.455},{.31,.476,.934},false);
             if (detail) for(int j=0;j<5;++j) {
                 Vec side=ray(j*tau/5.+i*.9);
                 blade(p-axis*.028,p+axis*.079+side*.051,cross(side,up),.018,.008,shade);
@@ -244,9 +256,21 @@ struct GroundFlora {
             for (int j=0;j<count;++j) {
                 double t=.14+.88*j/count;
                 Vec d=ray(j*2.4+i), root=p*t;
-                Vec tip=root+d*(.21-.134*t)+axis*(.115+.052*t);
-                Vec c=t<.57?green*(.73+t*.55):Vec{.956,.103+.47*(t-.57),.052};
-                blade(root,tip,cross(d,up),t<.57?.027:.056,.018,c);
+                Vec tip=root+d*(.23-.147*t)+axis*(.101+.07*t+.022*cos(j*4.3));
+                Vec c=t<.57?green*(.73+t*.55):Vec{.956,.105+.31*(t-.57),.047};
+                if (t>=.57 && detail) {
+                    // Split tips on the scarlet bracts. The sheltered heel
+                    // shades from muted olive to the bright exposed margin.
+                    auto start=m.vertices.size();
+                    blade(root,tip,cross(d,up),.051,.022,c);
+                    for (auto k=start;k<m.vertices.size();++k) {
+                        auto& v=m.vertices[k];
+                        double u=v.uv.x*2.-1., y=v.uv.y;
+                        if (y>.79 && y<1.) v.pos=Vec(v.pos)+(axis*.027+cross(d,up)*(.009*u))*(h*u*u);
+                        double blend=smooth(.13,.68,y);
+                        v.material=color(Blade,(green*.72*(1.-blend)+c*blend)*(.89+.14*y+.089*u));
+                    }
+                } else blade(root,tip,cross(d,up),t<.57?.027:.051,.018,c);
             }
             bud(p,p+axis*.128,.051,{.997,.381,.084});
         }
@@ -255,11 +279,12 @@ struct GroundFlora {
     void lupine() {
         if (middle) {
             for (int i=0;i<(close?4:2);++i) {
-                Vec p=ray(i*2.4)*.25+up*(.25+.075*i);
+                Vec p=ray(i*2.4)*(.251+.067*sin(turn+i*1.8))+up*(.238+.074*i);
                 stalk(up*(-.07),p,.012,green);
                 for (int j=0;j<6;++j) {
                     Vec d=ray(j*tau/6+i*.27);
-                    blade(p,p+d*.26+up*.07,cross(d,up),.059,.053,{.229,.466,.354});
+                    blade(p,p+d*(.25+.045*sin(1.8*j+i))+up*(.068+.057*cos(3.9*j+i)),
+                          cross(d,up),.051,.042,{.229,.466,.354});
                 }
             }
         }
@@ -273,7 +298,7 @@ struct GroundFlora {
                     double t=double(j)/n;
                     Vec a=p*(.586+.414*t);
                     Vec d=ray(j*2.4+i);
-                    Vec tint=Vec{.407,.195,.737}+Vec{.37,.45,.172}*t;
+                    Vec tint=Vec{.416,.213,.742}+Vec{.37,.45,.172}*t;
                     Vec end=a+(d*.109+up*.085)*(1.-.72*t);
                     double r=.042*(1.-.52*t);
                     if (detail) {
@@ -284,7 +309,7 @@ struct GroundFlora {
                         Vec forward=unit(d+up*.52);
                         Vec normal=unit(up-d*.52);
                         petalRibbon(m,at(hinge),normal,forward,h*r*1.51,.75,.69,.23*sin(j*1.4),tint);
-                        bud(hinge,hinge+(forward*.97+normal*.75)*r,r*.294,cream);
+                        bud(hinge,hinge+(forward*.84+normal*1.03)*r,r*.293,cream);
                     } else bud(a,end,r,tint);
                 }
             } else bud(p*.56,p,.114,{.506,.326,.825});
@@ -293,7 +318,7 @@ struct GroundFlora {
     void susan() {
         for (int i=0;i<(middle?4:2);++i) {
             Vec d=ray(i*2.39996);
-            Vec p=up*(.91+.27*cos(turn+i*2.4))+d*(.12+.115*i);
+            Vec p=up*(.91+.27*cos(turn+i*2.4))+d*(.173+.092*i);
             Vec axis=unit(up+d*(.27+.19*i));
             stalk(up*(-.064),p,.016,green);
             if (middle) {
@@ -302,11 +327,12 @@ struct GroundFlora {
                     blade(root,root+q*.229+up*.109,cross(q,up),.062,.035,green);
                 }
             }
-            petals(p,axis,.148,close?12:7,.185,-.31,honey);
+            petals(p,axis,.143+.013*sin(turn+i*2.1),close?12:7,.19,-.31,honey);
             if (middle) {
                 bud(p-axis*.019,p+axis*.059,.055,{.298,.132,.071});
                 if (detail) for(int j=0;j<7;++j) {
-                    Vec tip=p+axis*.043+ray(j*tau/7.)*.045;
+                    Vec q=ray(j*tau/7.);
+                    Vec tip=p+axis*.044+unit(q-axis*dot(q,axis))*.042;
                     bud(tip-axis*.016,tip,.009,{.798,.373,.044});
                 }
             }
@@ -328,27 +354,39 @@ struct GroundFlora {
             for (int j=0;j<count;++j) {
                 double t=middle?.5+.5*j/(count-1):1.;
                 Vec a=curve(t);
-                Vec b=a+cross(d,up)*(j%2?.042:-.042)-up*(.162-.105*t);
+                Vec b=a+cross(d,up)*(j%2?.042:-.042)-up*(.162-.105*t+.024*sin(4.1*j+i));
                 stalk(a,b,.008,green);
-                trumpet(b,b-up*.096+d*.024,.055,{.72,.791,.439},cream,true);
+                double size=1.26-.37*t;
+                trumpet(b,b+(d*(.034-.027*t)-up*.097+cross(d,up)*(.019*cos(3.2*j)))*size,
+                        .054*size,{.81,.867,.593},{.998,.984,.925},true);
             }
         }
     }
     void trillium() {
         for (int i=0;i<(middle?2:1);++i) {
-            Vec d=ray(2.51*i), p=d*(.08+i*.371)+up*(.432-.104*i);
-            stalk(up*(-.075),p,.021,shade);
+            Vec d=ray(2.51*i), p=d*(.066+i*.243)+up*(.461-.116*i);
+            stalk(d*(.018+.157*i)-up*.075,p,.016,shade);
             for (int j=0;j<3;++j) {
                 Vec q=ray(tau*j/3+i*.48);
-                blade(p,p+q*(.489-i*.145)-up*.074,cross(q,up),.157,.123,shade*1.14);
+                blade(p,p+q*(.417-i*.098)-up*(.082+.056*cos(4.2*j+i)),cross(q,up),.148,
+                      .083+.023*cos(j*3.+i),shade*1.32);
             }
-            Vec axis=unit(up+d*.246);
+            Vec axis=unit(up+d*(.451-.16*i));
             stalk(p,p+axis*.113,.014,green);
             Vec bloom=p+axis*.113;
-            petals(bloom,axis,.186,3,.54,.492,{.785,.115,.214});
+            petals(bloom,axis,.192,3,.419,.634,{.771,.089,.174});
             if (middle) {
-                for (int j=0;j<5;++j)
-                    bud(bloom,bloom+axis*.081+ray(j*1.257)*.039,.018,honey);
+                if (detail) {
+                    Vec u=unit(cross(axis,{1,0,0})),v=cross(axis,u);
+                    for(int j=0;j<3;++j) {
+                        double angle=turn+(j+.5)*tau/3.;
+                        Vec q=u*cos(angle)+v*sin(angle);
+                        leaf(m,Blade,green*.85,at(bloom),at(bloom+q*.158-axis*.041),
+                             cross(axis,q)*(.043*h),axis*(.021*h),0.,3,.007*h);
+                    }
+                }
+                for (int j=0;j<(detail?3:5);++j)
+                    bud(bloom,bloom+axis*.086+ray(j*(detail?2.094:1.257))*.043,.011,honey);
             }
         }
     }
@@ -356,12 +394,12 @@ struct GroundFlora {
     void heliconia() {
         rosetteLeaves(8,.99,1.36,.148,{.151,.502,.244});
         auto p=up*1.68+ray(.4)*.166;
-        stalk(up*(-.102),p,.029,green);
-        auto across=ray(.9);
+        stalk(up*(-.102),p*(middle?.916:.884),.029,green);
+        auto across=ray(.043);
         for (int j=0;j<(middle?6:4);++j) {
             double t=j/(middle?6.:4.);
-            Vec d=across*(j%2?-1.:1.);
-            Vec a=p*(.553+.43*t), b=a+d*(.379-.19*t)+up*.19;
+            Vec d=unit(across+cross(across,up)*(.27*sin(j*2.)))*(j%2?-1.:1.);
+            Vec a=p*(.553+.43*t), b=a+d*(.431-.22*t)+up*(.171+.099*t);
             if (detail) {
                 // A folded boat-shaped bract, alternating across the
                 // stalk, with a tiny yellow flower emerging at its lip.
@@ -369,8 +407,8 @@ struct GroundFlora {
                 for (int k=0;k<=7;k++) {
                     double x=double(k)/7.;
                     double w=sin(3.14159265*x);
-                    Vec mid=a+(b-a)*x-up*(.106*w);
-                    Vec tint=red*(.79+.25*x)+Vec{.142,.405,.028}*smooth(.69,1.,x);
+                    Vec mid=a+(b-a)*x-up*(.075*w);
+                    Vec tint=red*(.84+.23*x)+Vec{.154,.529,.028}*smooth(.53,.98,x);
                     auto start=uint32_t(m.vertices.size());
                     for (int s=-1;s<=1;s++) {
                         Vec v=mid+(side*(s*.066)+up*(s*s*.14))*w;
@@ -398,10 +436,10 @@ struct GroundFlora {
         Vec p=up*.914+ray(0.)*.059;
         stalk(up*(-.081),p,.026,green);
         for (int i=0;i<(middle?3:1);++i) {
-            Vec d=ray(2.33*i), axis=unit(up+d*(i==0?.16:1.18));
-            Vec a=p+axis*.219;
+            Vec d=ray(2.17*i), axis=unit(up+d*(i==0?.16:1.52));
+            Vec a=p+axis*(i==0?.264:.302);
             stalk(p,a,.013,green);
-            petals(a,axis,.234,6,.105,-.58,cream);
+            petals(a,axis,.248,6,.091,-.69,{.998,.973,.858});
             if (middle) {
                 trumpet(a,a+axis*.083,.064,{.711,.825,.399},cream,false);
                 if (close) {

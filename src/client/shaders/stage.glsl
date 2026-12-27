@@ -36,6 +36,14 @@ vec3 ledSurface(float code,vec2 st){
         return mix(vec3(.026,.034,.082),glass,gain+.10*beat)+inset*(glass*.33+.074);
     }
     vec3 col=showColor(t*.7854+st.x*2.);
+    if(role>=26 && role<=30) {
+        // Lenses are curved meshes. Their centre blooms while the
+        // reflector rim keeps a dark return and a pale grazing glint.
+        float aperture=clamp(abs(dot(normalize(norm),normalize(eye-pos))),0.,1.);
+        float focus=pow(aperture,8.);
+        float rim=pow(1.-aperture,3.);
+        return col*(.43+.54*focus+.15*beat)+vec3(.85,.9,1.)*(.34*focus+.21*rim);
+    }
     if(role>=35 && role<=37) {
         vec2 grid=vec2(104.,52.);
         vec2 p=(floor(st*grid)+.5)/grid;

@@ -235,9 +235,14 @@ constexpr DWORD ivory = 0xfff7f8f9, muted = 0xffc6cace, accent = 0xffffc283, dar
 constexpr const char* weatherNames[] = {"Auto","Clear","Rain","Storm","Fog","Dust"};
 struct Layout {
     float s, W, H, L, Y;
-    Layout(int w, int h, bool compact = false) {
+    static bool enlarged(const UiState& a) {
+        return a.vrActive && (a.page==Page::Settings || a.page==Page::Paused ||
+                              (a.scene() && !a.help));
+    }
+    Layout(int w, int h, bool compact = false, bool enlarge = false) {
         s = float(uiScale(w, h));
-        if (compact) s = std::min(s * .86f, h / 926.f);
+        if (enlarge) s = float(headsetScale(w,h));
+        else if (compact) s = std::min(s * .86f, h / 926.f);
         W = w / s;
         H = h / s;
         L = std::max(38.f, W * .078f);
@@ -245,9 +250,15 @@ struct Layout {
     }
     static constexpr float swatchStep = 26, paletteSide = 3*swatchStep+12, columnPitch = 66;
     static constexpr float guideWidth = 368;
+    RectF keyboardKey(int id) const {
+        const float x=W*.5f-280, y=H*.5f-88;
+        const int i=id-VrKey;
+        if (i<40) return {x+56*(i%10),y+47*(i/10),51,42};
+        return {x+112*(id-VrCaps),y+188,107,42};
+    }
     RectF settingsPanel(const UiState& a) const {
         const float width = 456 + (a.keyPage && !a.controllerPage ? guideWidth : 0);
-        const float height = a.keyPage ? 432.f : 388.f;
+        const float height = a.keyPage ? 432.f : 446.f;
         return {(W - width) * .5f, (H - height) * .5f, width, height};
     }
     static RectF helpPanel(const UiState& a) {
@@ -312,16 +323,18 @@ struct Layout {
             if (id == Accessory)
                 return {x + 268, y + 316, 78, 74};
         }
-        const float toolsWidth = 6.f + 42 * a.buildSlots();
+        const float toolsWidth = 6.f + 42 * (a.buildSlots() + int(a.canSnap));
         const float barTop = H - 56;
         if (a.inWorld) {
             const bool tools = a.toolsOpen && !a.inVehicle;
             const float width = tools ? toolsWidth + (a.attached ? 49.f : 0.f)
                                       : 6.f + 42 * a.barSlots();
-            const float left = (W-width-(a.inVehicle ? 0 : 98))*.5f;
-            if (!a.inVehicle) {
+            const float left = (W-width-a.utilityWidth())*.5f;
+            if (a.utilityWidth()) {
                 const float utility = left + width + 8;
-                if (id == UtilityBody) return {utility,barTop,90,42};
+                if (id == UtilityBody) return {utility,barTop,float(a.utilityWidth()-8),42};
+                if (id == MicToggle && a.voiceAvailable)
+                    return {utility + (a.inVehicle ? 1 : 88),barTop+4,40,34};
                 if (id == MenuButton || id == BackpackButton)
                     return {utility + (id == MenuButton ? 4 : 46),barTop+4,40,34};
             }
@@ -332,11 +345,13 @@ struct Layout {
             }
         }
         if (a.toolsOpen && !a.inVehicle) {
-            const float left = (W - toolsWidth - 98 + (a.attached ? 49.f : 0.f)) * .5f;
+            const float left = (W - toolsWidth - a.utilityWidth() + (a.attached ? 49.f : 0.f)) * .5f;
             if (id == AttachedItem && a.attached)
                 return {left-49, barTop, 42, 42};
             if (id == BarBody)
                 return {left, barTop, toolsWidth, 42};
+            if (id == GridToggle && a.canSnap)
+                return {left+4+42*a.buildSlots(),barTop+4,40,34};
             for (int i=0;i<a.buildSlots();++i)
                 if (id==UiState::buildButton(i))
                     return {left+4+42*i,barTop+4,40,34};
@@ -377,11 +392,10 @@ struct Layout {
                     // Include the caption in each item's click and drag target.
                     return inventorySlot(x,y,cell);
             }
-            return {};
         }
-        if (a.page == Page::Map) {
+        if (a.mapOpen() && (id==MapClose || id==MapView || id==Radar || id==Teleport)) {
             float x = W * .5f - 420, y = H * .5f - 263;
-            if (id == ClosePanel)
+            if (id == MapClose)
                 return {x + 783, y + 13, 34, 34};
             if (id == Teleport && a.targetMap && a.canTeleport) {
                 float px = a.mapDownX / s, py = a.mapDownY / s;
@@ -415,14 +429,31 @@ struct Layout {
             if (id == SwitchSeed) return {x+288,y+347,138,36};
             return {};
         }
-        if (a.page == Page::Settings) {
+        if (a.settingsOpen()) {
             const auto panel = settingsPanel(a);
             float x = panel.X + 32, y = panel.Y + 30;
             if (id == KeyPanel)
                 return {x + 251, y + 1, 141, 35};
+            if (!a.keyPage && id == VrTab) return {x + 179, y + 1, 64, 35};
+            if (!a.keyPage && id == AudioTab) return {x+103,y+1,68,35};
+            if (a.audioPage && id!=ApplySettings && id!=CancelSettings) {
+                if (id==MicSelect || id==SpeakerSelect) return {x,y+92+78*(id-MicSelect),392,39};
+                if (a.dropdown>=0) {
+                    const float top=y+134+78*a.dropdown;
+                    if (id>=AudioRow && id<AudioRow+4) return {x,top+32*(id-AudioRow),353,32};
+                    if (id==AudioUp || id==AudioDown) return {x+354,top+64*(id-AudioUp),38,64};
+                }
+                return {};
+            }
             if (a.keyPage && id != ApplySettings && id != CancelSettings) {
-                if (id == KeyboardTab || id == ControllerTab)
-                    return {x + (id == ControllerTab ? 204 : 0), y + 47, 188, 33};
+                if (id >= KeyboardTab && id <= VrTab)
+                    return {x + (id-KeyboardTab)*133, y + 47, 126, 33};
+                if (a.vrPage) {
+                    if (id >= VrHand && id <= VrReset)
+                        return {x,y + 101 + 48*(id-VrHand),392,38};
+                    if (id==Defaults) return {x+143,y+1,98,35};
+                    return {};
+                }
                 if (a.controllerPage) return {};
                 if (id == Defaults)
                     return {x + 143, y + 1, 98, 35};
@@ -432,7 +463,6 @@ struct Layout {
                 }
                 return {};
             }
-            if (a.keyPage) y += 44;
             switch (id) {
             case Name:
                 return {x, y + 87, 392, 45};
@@ -440,10 +470,12 @@ struct Layout {
                 return {x, y + 182, 392, 40};
             case AntiAlias:
                 return {x, y + 231, 392, 40};
+            case ToggleVR:
+                return {x, y + 276, 392, 49};
             case ApplySettings:
-                return {x + 198, y + 282, 194, 46};
+                return {x + 198, panel.GetBottom() - 76, 194, 46};
             case CancelSettings:
-                return {x, y + 282, 186, 46};
+                return {x, panel.GetBottom() - 76, 186, 46};
             default:
                 return {};
             }
@@ -588,7 +620,8 @@ int badgeAt(const UiState& a,const Layout& layout,const std::vector<TravelBadge>
 struct Paint : Layout {
     Graphics& g;
     Ui::Brand* art = nullptr;
-    Paint(int w, int h, Graphics& graphics, bool compact = false) : Layout(w, h, compact), g(graphics) {
+    Paint(int w, int h, Graphics& graphics, bool compact = false, bool enlarge=false)
+        : Layout(w, h, compact, enlarge), g(graphics) {
         g.ScaleTransform(s, s);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -661,6 +694,30 @@ struct Paint : Layout {
         matte(r, on ? 0xff273b43 : over ? 0xff595c60 : 0xff404246,
                  on ? 0xff34535d : over ? 0xff424549 : 0xff303235,
                  on ? 0xff87dce8 : over ? 0xff8c9296 : 0xff161719, on);
+    }
+    void keyboard(const UiState& a) {
+        const float x=W*.5f-300,y=H*.5f-164;
+        box({x,y,600,328},16,0xff151a23,0xff657383);
+        box({x+20,y+18,555,44},8,0xff090e14);
+        std::string field=a.page==Page::Edit ? a.edit.input :
+                          a.environment() ? (a.world.confirm ? a.world.name : a.world.input) :
+                          a.settingsOpen() ? a.draft : a.naming ? a.player : a.address;
+        std::wstring value=a.chatting ? a.chatInput : std::wstring(field.begin(),field.end());
+        if (value.size()>39) value=L"..."+value.substr(value.size()-36);
+        Font font(L"Consolas",19.f,FontStyleRegular,UnitPixel);
+        SolidBrush ink{Color(a.selectAll ? accent : ivory)};
+        value+=L"|";
+        g.DrawString(value.c_str(),int(value.size()),&font,PointF(x+34,y+28),&ink);
+        const char* special[]={"Shift","Space","Delete","Clear",a.chatting ? "Send" : "Done"};
+        for (int id=VrKey;id<=VrDone;++id) {
+            RectF r=keyboardKey(id);
+            bool on=(id==VrCaps && a.vrCaps) || id==VrDone;
+            keycap(r,a.hover==id,on);
+            const auto key=id<VrCaps ? std::string(1,(a.vrCaps ? vrShiftKeys : vrKeys)[id-VrKey]) :
+                                       std::string(special[id-VrCaps]);
+            label(key,r.X+r.Width/2,r.Y+20,id<VrCaps ? 21.f : 16.f,
+                  on ? accent : ivory,L"Segoe UI Semibold",true);
+        }
     }
     void categoryIcon(int id, float x, float y, DWORD ink) {
         auto state = g.Save();
@@ -773,7 +830,7 @@ struct Paint : Layout {
         }
         hint("7 / 8 / 9", "Raise / Lower / Flatten terrain");
         hint("Terrain brush", "Drag to sculpt, wheel to resize");
-        hint("Wheel on bar", "Cycle through object tools");
+        hint("0  /  Wheel on bar", "Grid snap / cycle tools");
         hint(binding('R'), "Change finish, glow or power");
         hint("Size field", "Enter a size in cm or %");
         hint("Enter / Esc", "Save and deselect");
@@ -789,8 +846,10 @@ struct Paint : Layout {
         hint("Stretch", "Scale evenly from the base");
     }
     void settings(const UiState& a) {
-        SolidBrush shade(Color(77, 19, 15, 34));
-        g.FillRectangle(&shade, 0.f, 0.f, W, H);
+        if (!a.space.active) {
+            SolidBrush shade(Color(77,19,15,34));
+            g.FillRectangle(&shade,0.f,0.f,W,H);
+        }
         const auto panel = settingsPanel(a);
         float x = panel.X + 32, y = panel.Y + 30;
         surface(panel);
@@ -798,18 +857,111 @@ struct Paint : Layout {
         bool reconnect = a.inWorld && a.draft != a.player;
         auto r = rect(KeyPanel, a);
         keycap(r, a.hover == KeyPanel);
-        label(a.keyPage ? "General" : "Key bindings", r.X + r.Width / 2, r.Y + 17, 14, ivory,
+        label(a.keyPage ? "General" : "Controls", r.X + r.Width / 2, r.Y + 17, 14, ivory,
               L"Segoe UI Semibold", true);
         if (a.keyPage) {
-            for (int id : {KeyboardTab, ControllerTab}) {
-                bool controller = id == ControllerTab;
+            for (int id : {KeyboardTab, ControllerTab, VrTab}) {
                 r = rect(id, a);
-                keycap(r, a.hover == id, a.controllerPage == controller);
-                label(controller ? "Controller" : "Keyboard", r.X + r.Width / 2, r.Y + 16, 14, ivory,
+                keycap(r, a.hover == id, id==(a.vrPage ? VrTab : a.controllerPage ? ControllerTab : KeyboardTab));
+                label(id==VrTab ? "VR" : id==ControllerTab ? "Controller" : "Keyboard", r.X + r.Width / 2, r.Y + 16, 14, ivory,
                       L"Segoe UI Semibold", true);
             }
         }
-        if (a.keyPage && a.controllerPage) {
+        if (!a.keyPage) {
+            for (int id : {AudioTab,VrTab}) {
+                auto tab=rect(id,a);
+                keycap(tab,a.hover==id,id==AudioTab && a.audioPage);
+                label(id==AudioTab ? (a.audioPage ? "General" : "Audio") : "VR",tab.X+tab.Width*.5f,tab.Y+17,14,
+                      ivory,L"Segoe UI Semibold",true);
+            }
+        }
+        if (a.audioPage) {
+            auto device=[&](RectF b,const std::string& name) {
+                const int count=MultiByteToWideChar(CP_UTF8,0,name.data(),int(name.size()),nullptr,0);
+                std::wstring text(size_t(count),L' ');
+                MultiByteToWideChar(CP_UTF8,0,name.data(),int(name.size()),text.data(),count);
+                Font font(L"Segoe UI",14,FontStyleRegular,UnitPixel);
+                SolidBrush brush{Color(ivory)};
+                StringFormat fmt;
+                fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+                fmt.SetFormatFlags(StringFormatFlagsNoWrap);
+                fmt.SetLineAlignment(StringAlignmentCenter);
+                g.DrawString(text.c_str(),count,&font,RectF(b.X+11,b.Y,b.Width-38,b.Height),&fmt,&brush);
+            };
+            for (int i=0;i<2;++i) {
+                auto field=rect(MicSelect+i,a);
+                label(i ? "SPEAKERS" : "MICROPHONE",x,field.Y-15,12,accent,L"Segoe UI Semibold");
+                keycap(field,a.hover==MicSelect+i,a.dropdown==i);
+                device(field,a.devices[i][a.selectedDevice[i]]);
+                for (int d:{-1,1}) line(x+371+5*d,field.Y+17,x+371,field.Y+22,ivory,2);
+            }
+            label("Proximity voice",x,y+244,16,ivory,L"Segoe UI Semibold");
+            label("Use the microphone on the Play bar to talk nearby.",x,y+268,14,muted);
+            label(a.audioIssue.empty() ? "You join muted. Voices fade out by 138 feet." : a.audioIssue,
+                  x,y+291,14,a.audioIssue.empty() ? muted : accent);
+            if (a.dropdown>=0) {
+                const auto& list=a.devices[a.dropdown];
+                auto first=rect(AudioRow,a);
+                box({x-2,first.Y-2,396,132},7,0xff1d202a,0xff626777);
+                for (int j=0;j<4 && j+a.deviceScroll<int(list.size());++j) {
+                    auto option=rect(AudioRow+j,a);
+                    if (a.hover==AudioRow+j || a.selectedDevice[a.dropdown]==j+a.deviceScroll)
+                        box(option,5,a.hover==AudioRow+j ? 0xff33606b : 0xff464854);
+                    device(option,list[j+a.deviceScroll]);
+                }
+                for (int id:{AudioUp,AudioDown}) {
+                    auto b=rect(id,a);
+                    float ax=b.X+19, ay=b.Y+32;
+                    bool enabled=id==AudioUp ? a.deviceScroll>0 : a.deviceScroll+4<int(list.size());
+                    for (int d:{-1,1}) line(ax+6*d,ay,ax,ay+(id==AudioUp ? -6 : 6),
+                                              enabled ? a.hover==id ? accent : ivory : 0xff5a6072,2);
+                }
+            }
+        } else if (a.keyPage && a.vrPage) {
+            r=rect(Defaults,a);
+            keycap(r,a.hover==Defaults);
+            label("Defaults",r.X+r.Width/2,r.Y+17,14,ivory,L"Segoe UI Semibold",true);
+            const auto& v=a.draftControls;
+            const bool left=v.leftHanded;
+            const char* titles[]={"Pointer hand","Snap turn","Pointer smoothing"};
+            std::string values[]={left?"Left":"Right",std::to_string(v.turnDegrees)+" degrees",
+                                  v.smoothing==0?"Off":v.smoothing==1?"Light":"Steady"};
+            for (int i=0;i<3;++i) {
+                r=rect(VrHand+i,a);
+                label(titles[i],x,r.Y+19,15,ivory,L"Segoe UI Semibold");
+                keycap({x+248,r.Y,144,38},a.hover==VrHand+i);
+                label(values[i],x+312,r.Y+19,14,ivory,L"Segoe UI Semibold",true);
+                label(">",x+368,r.Y+17,20,accent);
+            }
+            r=rect(VrReset,a);
+            keycap(r,a.hover==VrReset && a.vrActive);
+            label("Reset head position",x+196,r.Y+19,15,a.vrActive ? ivory : muted,L"Segoe UI Semibold",true);
+            label(a.vrActive ? "Face forward, then reset your seated or standing view." :
+                  "Enable VR headset in General and save to start.",x,y+304,13,muted);
+            line(x+412,y+3,x+412,y+366,0x45ffffff,1);
+            label("VR CONTROLS",x+433,y+14,12,accent,L"Segoe UI Semibold");
+            float cy=y+43;
+            auto row=[&](const char* key,const char* act) {
+                label(key,x+433,cy,13,0xffa6e7f0,L"Segoe UI Semibold");
+                label(act,x+548,cy,13,ivory);
+                cy+=23;
+            };
+            row(left?"Right stick":"Left stick","Walk / steer / gas / brake");
+            row(left?"Left stick":"Right stick","Turn / cycle hotbar / scroll");
+            row(left?"Press left stick":"Press right stick","Reset head position");
+            row(left?"Press right stick":"Press left stick","World map");
+            row(left?"Left trigger":"Right trigger","Place / use / drag / select");
+            row(left?"Right trigger":"Left trigger","Descend / join pieces");
+            row(left?"X  /  Y":"A  /  B","Jump or rise  /  back or exit");
+            row(left?"A  /  B":"X  /  Y","Bag  /  Off, Play, Build");
+            row(left?"Left grip":"Right grip","Use slot / hold to delete in build");
+            row(left?"Right grip":"Left grip","Sprint / snap or uniform scale");
+            row("Both grips","Undo edit or deletion");
+            row(left?"R grip + scroll":"L grip + scroll","Rotate placement / resize brush");
+            row(left?"R grip + map":"L grip + map","Toggle flight if allowed");
+            row(left?"R grip + bag":"L grip + bag","Outfit and equipment");
+            row(left?"R grip + build":"L grip + build","Chat");
+        } else if (a.keyPage && a.controllerPage) {
             controllerGuide(x, y + 91);
         } else if (a.keyPage) {
             for (int i = 0; i < int(a.draftKeys.size()); ++i) {
@@ -839,11 +991,15 @@ struct Paint : Layout {
             label(a.draft + (a.naming && !a.selectAll ? "|" : ""), r.X + 15, r.Y + 22, 18, ivory,
                   L"Consolas");
             label("Letters, numbers, - and _     /     Blank for guest", x + 1, y + 151, 13, muted);
-            r = rect(ToggleTags, a);
+            auto toggle = [&](int id, bool on) {
+                auto row = rect(id, a);
+                float cy = row.Y + row.Height * .5f;
+                box({row.GetRight() - 48, cy - 13, 48, 26}, 13, on ? accent : 0xff59545f,
+                    a.hover == id ? ivory : 0);
+                circle(row.GetRight() - (on ? 13.f : 35.f), cy, 9, on ? dark : ivory);
+            };
             label("Show player names", x, y + 202, 15, ivory, L"Segoe UI Semibold");
-            box({r.GetRight() - 48, r.Y + 7, 48, 26}, 13, a.draftTags ? accent : 0xff59545f,
-                a.hover == ToggleTags ? ivory : 0);
-            circle(r.GetRight() - (a.draftTags ? 13.f : 35.f), r.Y + 20, 9, a.draftTags ? dark : ivory);
+            toggle(ToggleTags, a.draftTags);
             r = rect(AntiAlias, a);
             label("Anti-aliasing", x, r.Y + 18, 15, ivory, L"Segoe UI Semibold");
             keycap({r.GetRight() - 127, r.Y, 127, 36}, a.hover == AntiAlias);
@@ -852,6 +1008,11 @@ struct Paint : Layout {
                                    : "High",
                   r.GetRight() - 65, r.Y + 18, 14, ivory, L"Segoe UI Semibold", true);
             label(">", r.GetRight() - 19, r.Y + 16, 21, accent);
+            r = rect(ToggleVR, a);
+            label("VR headset", x, r.Y + 14, 15, ivory, L"Segoe UI Semibold");
+            label(a.vrIssue.empty() ? "Use OpenXR on this PC" : a.vrIssue,
+                  x, r.Y + 35, 13, a.vrIssue.empty() ? muted : accent);
+            toggle(ToggleVR, a.draftVR);
         }
         for (int id : {CancelSettings, ApplySettings}) {
             r = rect(id, a);
@@ -883,7 +1044,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.13.0", W - L - 36, H - 43, 13, ivory,
+        label("0.14.0", W - L - 36, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -918,8 +1079,8 @@ struct Paint : Layout {
         label("Settings", r.X + r.Width * .5f, Y + 86, 15, ivory, L"Segoe UI Semibold", true);
         if (!a.message.empty())
             label(a.message, L + 1, Y + 131, 15, accent);
-        label("Enter   Connect      /      F11   Fullscreen      /      Esc   Quit", L, H - 43, 13,
-              muted);
+        label(a.vrActive ? "Point and pull the trigger to select. Press the pointer stick to recenter." :
+              "Enter   Connect      /      F11   Fullscreen      /      Esc   Quit", L, H - 43, 13, muted);
     }
     void pause(const UiState& a) {
         SolidBrush dim(Color(62, 18, 16, 24));
@@ -1060,6 +1221,29 @@ struct Paint : Layout {
     }
     void utilities(const UiState& a) {
         box(rect(UtilityBody,a),12,0xf2191923,0x99e6c397);
+        if (a.voiceAvailable) {
+            const auto b=rect(MicToggle,a);
+            float x=b.X+20,y=b.Y+17;
+            bool hot=a.hover==MicToggle;
+            DWORD color=a.micLive ? 0xff8ff3d3 : 0xffe3ddd6;
+            DWORD background=hot ? 0xff454551 : a.micLive ? 0xff17433c : 0xff2a2a33;
+            box(b,5,background);
+            if (hot && a.space.active) {
+                label(a.micLive ? "Mute" : "Unmute",x,y,a.micLive ? 12.f : 9.5f,color,L"Segoe UI Semibold",true);
+            } else {
+                box({x-3.6f,y-10,7.2f,13},3.6f,color);
+                Pen pen(Color(color),1.8f);
+                g.DrawArc(&pen,x-7,y-8,14.f,14.f,0.f,180.f);
+                line(x,y+6,x,y+10,color,1.8f);
+                line(x-4,y+10,x+4,y+10,color,1.8f);
+                if (!a.micLive) {
+                    line(x-9,y-9,x+9,y+9,background,4.5f);
+                    line(x-9,y-9,x+9,y+9,0xffff978b,2);
+                }
+                if (hot) tip(x,b.Y,a.micLive ? "Mute microphone" : "Unmute nearby voice");
+            }
+        }
+        if (a.inVehicle) return;
         for (int id : {MenuButton, BackpackButton}) {
             auto r = rect(id,a);
             bool pack = id==BackpackButton, active = pack && a.catalog(), over = id==a.hover;
@@ -1067,7 +1251,8 @@ struct Paint : Layout {
             float x = r.X+20, y = r.Y+17;
             if (pack) {
                 backpack(x+2,y,ivory);
-                label(keyName(a.physical('E')),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
+                if (!a.vrActive)
+                    label(keyName(a.physical('E')),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
             } else {
                 for (int k=0;k<8;k++) {
                     float u=cosf(k*.78539816f), v=sinf(k*.78539816f);
@@ -1114,6 +1299,57 @@ struct Paint : Layout {
         }
         g.Restore(saved);
     }
+    void quickIcon(UiState::Quick action, float x, float y, bool active) {
+        using Quick=UiState::Quick;
+        const DWORD ink=active ? accent : ivory;
+        auto saved=g.Save();
+        g.TranslateTransform(x,y);
+        switch (action) {
+        case Quick::Map:
+            // Three folded panels, separated by the button background.
+            poly({{-11,-6},{-5,-9},{-5,6},{-11,9}},ink);
+            poly({{-3,-9},{3,-6},{3,9},{-3,6}},ink);
+            poly({{5,-6},{11,-9},{11,6},{5,9}},ink);
+            break;
+        case Quick::Fly:
+            line(-10,9,10,9,ink,2);
+            g.TranslateTransform(0,-1);
+            g.RotateTransform(active ? 19.f : -19.f);
+            poly({{-10,-6},{-8,-6},{-5,-1},{-1,-1},{-5,-9},{-2,-9},
+                  {4,-1},{9,-1},{11,1},{9,2.5f},{-8,2.5f}},ink);
+            break;
+        case Quick::Gear:
+        case Quick::Build:
+            g.ScaleTransform(.86f,.86f);
+            categoryIcon(action==Quick::Gear ? ClothingTab : BuildingTab,0,0,ink);
+            break;
+        case Quick::Chat: {
+            GraphicsPath bubble(FillModeAlternate);
+            bubble.AddArc(-11,-9,9,9,180,90);
+            bubble.AddArc(2,-9,9,9,270,90);
+            bubble.AddArc(2,-3,9,9,0,90);
+            bubble.AddLine(-1,6,-7,11);
+            bubble.AddArc(-11,-3,9,9,90,90);
+            bubble.CloseFigure();
+            for (float dx : {-5.f,0.f,5.f}) bubble.AddEllipse(dx-1.5f,-3.f,3.f,3.f);
+            SolidBrush fill{Color(ink)};
+            g.FillPath(&fill,&bubble);
+            break;
+        }
+        case Quick::Center: {
+            Pen ring(Color(ink),2.f);
+            g.DrawEllipse(&ring,-7.5f,-7.5f,15.f,15.f);
+            circle(0,0,2.8f,ink);
+            for (float side : {-1.f,1.f}) {
+                line(0,side*7,0,side*10.5f,ink,2.3f);
+                line(side*7,0,side*10.5f,0,ink,2.3f);
+            }
+            break;
+        }
+        case Quick::Empty: break;
+        }
+        g.Restore(saved);
+    }
     void actionBar(const UiState& a) {
         box(rect(BarBody,a),12,0xf2191923,0x99e6c397);
         const int count=a.barSlots();
@@ -1121,14 +1357,34 @@ struct Paint : Layout {
             auto r=rect(ActionSlot+i,a);
             const int item=a.inVehicle ? 0 : a.shortcuts[i];
             const bool over=a.scene() && a.hover==ActionSlot+i && r.Contains(a.mx/s,a.my/s);
-            const bool active=a.inVehicle ? a.drivingCar && i==0 && a.headlights :
+            const bool hint=over && !a.dragging();
+            const auto quick=a.quickAction(i);
+            const bool active=quick==UiState::Quick::Map ? a.mapOpen() :
+                              quick==UiState::Quick::Fly ? a.flying :
+                              quick==UiState::Quick::Gear ? a.gear() :
+                              a.inVehicle ? a.drivingCar && i==0 && a.headlights :
                               item==flashlightItem ? a.flash : item>=firstClothing && holds(a,item);
-            box(r,5,active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,active ? accent : 0);
+            const bool focused=a.vrActive && i==a.vrSlot;
+            box(r,5,focused ? 0xff355561 : active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,
+                focused ? 0xffa6e7f0 : active ? accent : 0);
             if (a.inVehicle) vehicleIcon(i,count,r.X+22,r.Y+18);
+            else if (quick!=UiState::Quick::Empty) {
+                constexpr const char* names[]={"","Map","Fly","Gear","Build","Chat","Center"};
+                const char* title=quick==UiState::Quick::Fly && a.flying ? "Land" : names[int(quick)];
+                // The VR panel ends at the bar's edge. Keep its hover text inside the slot.
+                if (hint && a.space.active)
+                    label(title,r.X+20,r.Y+20,quick==UiState::Quick::Center ? 11.f : 12.f,
+                          active ? accent : ivory,L"Segoe UI Semibold",true);
+                else {
+                    const bool twoDigits=i>=9;
+                    quickIcon(quick,r.X+(twoDigits ? 24 : 22),r.Y+(twoDigits ? 19 : 18),active);
+                    if (hint) tip(r.X+20,r.Y,title);
+                }
+            }
             else if (item >= flashlightItem || a.available(item-1)) icon(a,r.X+22,r.Y+18,item,.60f);
             else if (item) label("?",r.X+21,r.Y+17,15,muted,L"Segoe UI",true);
             label(std::to_string(i+1),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
-            if (over && !a.dragging()) {
+            if (hint && !a.space.active && quick==UiState::Quick::Empty) {
                 if (a.inVehicle) {
                     tip(r.X+20,r.Y,i==count-1 ? "Exit vehicle" : i==1 ? "Horn" : i==2 ? "Right vehicle" :
                         a.headlights ? "Turn headlights off" : "Turn headlights on");
@@ -1221,9 +1477,25 @@ struct Paint : Layout {
             }
             g.Restore(miniature);
         }
+        if (a.canSnap) {
+            const auto r=rect(GridToggle,a);
+            const bool over=a.hover==GridToggle;
+            box(r,5,a.gridSnap ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,a.gridSnap ? accent : 0);
+            label("0",r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
+            if (over && (a.space.active || a.showPalette())) {
+                label("Snap",r.X+20,r.Y+20,12,a.gridSnap ? accent : ivory,L"Segoe UI Semibold",true);
+            } else {
+                const float x=r.X+22,y=r.Y+18;
+                for (float d : {-9.f,-3.f,3.f,9.f}) {
+                    line(x+d,y-9,x+d,y+9,0xffffffff,1.35f);
+                    line(x-9,y+d,x+9,y+d,0xffffffff,1.35f);
+                }
+                if (over) tip(x,r.Y,a.gridSnap ? "Disable grid snap" : "Enable grid snap");
+            }
+        }
     }
     void panel(RectF r, const UiState& a, const std::string& heading, int closeButton = ClosePanel) {
-        if (a.page == Page::Map) {
+        if (a.page == Page::Map && !a.space.active) {
             SolidBrush dim(Color(70, 18, 16, 24));
             g.FillRectangle(&dim, 0.f, 0.f, W, H);
         }
@@ -1623,7 +1895,7 @@ struct Paint : Layout {
         circle(x,y-2,2.3f,dark);
     }
     void mapPanel(const UiState& a) {
-        panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "Map");
+        panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "Map",MapClose);
         const float header=H*.5f-234;
         label(a.worldName,W*.5f-329,header,a.worldName.size()>27 ? 13.f : 15.f,muted,L"Segoe UI Semibold");
         // A clear preset can leave the entire radar empty. Keep the actual
@@ -1942,7 +2214,7 @@ struct Paint : Layout {
     void play(const UiState& a) {
         if (!a.menu()) chat(a);
         float x = W * .5f, y = H * .5f;
-        if (a.firstPerson && !a.inVehicle && !a.menu() && !a.chatting) {
+        if (a.firstPerson && !a.vrActive && !a.inVehicle && !a.menu() && !a.chatting) {
             circle(x, y, 3.05f, 0x7b231920);
             circle(x, y, 1.95f, ivory);
             if (a.crosshairAction!=CursorGlyph::Count && !a.help) {
@@ -2028,20 +2300,76 @@ void upload(Bitmap& bitmap, int w, int h, const Rect* region=nullptr) {
     bitmap.UnlockBits(&bits);
 }
 } // namespace
+// A pane is anchored once per opening. Its GDI layout may change with
+// resolution or tab without moving the anchor in planet coordinates.
+void layoutVR(UiState& a,int w,int h,Vec eye,Frame axes,Vec up) {
+    auto& space=a.space;
+    space.active=true;
+    Layout m(w,h,a.environment(),Layout::enlarged(a));
+    const Vec look=axes.z*-1.;
+    const Vec side=cross(look,up).length2()>.0001 ? unit(cross(look,up)) : axes.x;
+    const Vec vertical=unit(cross(side,look));
+    auto show=[&](Pane id,bool visible,RectF r,double dx=0.,double dy=0.,
+                  double size=.00165,int title=0,double distance=1.55) {
+        auto& p=space[id];
+        if (!visible) { p.open=false; return; }
+        p.rail=int(round(WorldPanel::railHeight*m.s));
+        p.title=title*m.s;
+        p.x=int(floor(r.X*m.s))-2;
+        p.y=int(floor(r.Y*m.s))-2-p.rail;
+        p.w=int(ceil(r.Width*m.s))+5;
+        p.h=int(ceil(r.Height*m.s))+5+p.rail;
+        p.pixel=size/m.s;
+        if (!p.open) {
+            p.open=true;
+            p.axes={side,vertical,look*-1.};
+            dy+=.5*p.rail*p.pixel;
+            if (id==Pane::Map || id==Pane::Settings || id==Pane::Bag || id==Pane::Gear ||
+                id==Pane::Chat || id==Pane::Measurements || id==Pane::Palette)
+                p.center=space.freeCenter(id,eye,p.axes,distance,dx,dy);
+            else p.center=eye+look*distance+side*dx+vertical*dy;
+        }
+    };
+    auto bar=m.rect(BarBody,a);
+    bar.Width+=a.utilityWidth();
+    if (a.toolsOpen && a.attached && !a.inVehicle) { bar.X-=49; bar.Width+=49; }
+    show(Pane::Bar,a.workspace() && !space.hidden,bar,0.,-.48,.0021,6);
+    show(Pane::Bag,a.catalog(),m.rect(PanelBody,a),.32,.04,.0016,52);
+    show(Pane::Gear,a.gear(),m.rect(PlayerBody,a),-.45,.04,.0016,52);
+    // The bag normally occupies the right-hand side. Leave its tiles and
+    // the tool strip exposed, and never re-anchor either one on Settings.
+    const double sx=a.catalog() ? (a.gear() ? 0. : -.55) : (a.gear() ? .40 : 0.);
+    show(Pane::Settings,a.settingsOpen(),m.settingsPanel(a),sx,.04,.0017,70,1.34);
+    show(Pane::Pause,a.page==Page::Paused,m.rect(MenuBody,a),sx,.06,.00195,55,1.34);
+    show(Pane::World,a.environment(),m.rect(DockBody,a),0,0,.0018,50);
+    show(Pane::Lobby,a.page==Page::Welcome || a.page==Page::Connecting,{0,0,m.W,m.H},0,0,2./m.W,42);
+    show(Pane::Map,a.mapOpen(),{m.W*.5f-420,m.H*.5f-263,840,526},0,.14,.00155,56,1.56);
+    show(Pane::Keyboard,a.vrTyping,{m.W*.5f-300,m.H*.5f-164,600,328},0,-.17,.00135,60,1.06);
+    show(Pane::Help,a.help && a.scene(),m.helpPanel(a),0,0,.0017,42);
+    float height=a.chatting ? 331.f : 142.f;
+    show(Pane::Chat,a.page==Page::Play && (a.chatting || (a.chatVisible && !a.chat.empty())),
+         {22,m.H-(m.W<1470 ? 66.f : 23.f)-height,440,height},-.75,.66,.0013);
+    show(Pane::Measurements,a.page==Page::Edit && a.mode==EditTool::stretchMode,
+         {m.W*.5f-176,21,352,42},0,.38,.0019,40);
+    show(Pane::Palette,a.showPalette(),m.rect(PaletteBody,a),0,-.29,.0019,8);
+    if (a.page!=Page::Edit) space[Pane::Handles].open=false;
+    if (!space[space.drag].open) space.drag=Pane::None;
+}
 bool overDock(const UiState& a, int w, int h, int x, int y) {
-    Layout m(w, h, true);
+    if (a.space.active) return a.space.target==Pane::Bag || a.space.target==Pane::Gear;
+    Layout m(w,h,true,Layout::enlarged(a));
     return (a.catalog() && m.rect(PanelBody,a).Contains(x/m.s,y/m.s)) ||
            (a.gear() && m.rect(PlayerBody,a).Contains(x/m.s,y/m.s)) ||
            (a.menu() && m.rect(VariantBody,a).Contains(x/m.s,y/m.s));
 }
 void scrollList(UiState& a, int w, int h, int y) {
-    Layout m(w, h, true);
+    Layout m(w,h,true,Layout::enlarged(a));
     auto r = m.rect(ScrollTrack, a);
     if (r.Height > 0)
         a.scroll = std::clamp(int((y / m.s - r.Y) * a.rows() / r.Height) - UiState::visibleRows / 2, 0, a.overflow());
 }
 void panMap(UiState& a, int w, int h, int dx, int dy) {
-    Layout m(w, h);
+    Layout m(w,h,false,Layout::enlarged(a));
     auto r = m.rect(MapView, a);
     a.mapX -= dx / (m.s * r.Width * a.mapZoom);
     a.mapX -= floor(a.mapX);
@@ -2049,12 +2377,12 @@ void panMap(UiState& a, int w, int h, int dx, int dy) {
     a.mapY = std::clamp(a.mapY - dy / (m.s * r.Height * a.mapZoom), margin, 1. - margin);
 }
 int travelPinAt(const UiState& a, int w, int h, int x, int y) {
-    if (a.page!=Page::Map || !a.travelCapable) return -2;
-    Layout m(w,h);
+    if (!a.mapOpen() || !a.travelCapable) return -2;
+    Layout m(w,h,false,Layout::enlarged(a));
     return badgeAt(a,m,travelLayout(a,m.rect(MapView,a)),x,y);
 }
 void chooseMapSpot(UiState& a, int w, int h) {
-    Layout m(w, h);
+    Layout m(w,h,false,Layout::enlarged(a));
     auto r = m.rect(MapView, a);
     double x = a.mapDownX / m.s, y = a.mapDownY / m.s;
     a.targetX = a.mapX + ((x - r.X) / r.Width - .5) / a.mapZoom;
@@ -2073,6 +2401,7 @@ void Ui::prepareMap(const Planet& p) {
         mapPlanet.radius == p.radius && mapPlanet.ocean == p.ocean && mapPlanet.continents == p.continents &&
         mapPlanet.terrain == p.terrain)
         return;
+    vrMapKey.clear();
     atlas = {};
     detail = {};
     cancelMap=cancelDetail=true;
@@ -2084,19 +2413,57 @@ void Ui::prepareMap(const Planet& p) {
     pendingMap = std::async(std::launch::async, cartography::make, p, .5, .5, 1., &cancelMap);
 }
 int hitButton(int w, int h, int x, int y, const UiState& a) {
+    if (a.space.active) {
+        switch (a.space.target) {
+        case Pane::None: return None;
+        case Pane::Chat: case Pane::Help: return DockBody;
+        case Pane::Handles: {
+            const double s=headsetScale(w,h);
+            int handle=a.edit.hit(x/s,y/s,a.mode);
+            return handle<0 ? None : Axis+handle;
+        }
+        default: break;
+        }
+    }
+    if (a.vrTyping) {
+        Layout m(w,h,false,Layout::enlarged(a));
+        for (int id=VrKey;id<=VrDone;++id)
+            if (m.keyboardKey(id).Contains(x/m.s,y/m.s)) return id;
+        return DockBody;
+    }
     if (a.help && a.scene()) {
         const float scale = float(uiScale(w, h));
         if (Layout::helpPanel(a).Contains(x / scale, y / scale)) return DockBody;
     }
     const bool dock = overDock(a,w,h,x,y);
-    Layout m(w, h, dock || a.environment());
+    Layout m(w, h, dock || a.environment(),Layout::enlarged(a));
     auto hit = [&](int id) { return m.rect(id, a).Contains(x / m.s, y / m.s); };
     if (a.environment()) {
         for (int id = WorldBack; id <= SetSpawn; ++id)
             if (hit(id)) return id;
         return DockBody;
     }
-    if (a.page == Page::Settings) {
+    if (a.mapTarget()) {
+        for (int id : {MapClose,Teleport,Radar,MapView}) if (hit(id)) return id;
+        return a.space.active ? DockBody : None;
+    }
+    if (a.space.active && a.space.target==Pane::Pause) {
+        if (hit(MenuClose)) return MenuClose;
+        for (int id=OpenSettings;id<=Quit;++id) if (hit(id)) return id;
+        return MenuBody;
+    }
+    if (a.settingsOpen() && (!a.space.active || a.space.target==Pane::Settings)) {
+        if (hit(AudioTab)) return AudioTab;
+        if (a.audioPage) {
+            if (a.dropdown>=0) {
+                for (int i=AudioUp;i<AudioRow+4;++i) if (hit(i)) return i;
+            }
+            if (hit(MicSelect)) return MicSelect;
+            if (hit(SpeakerSelect)) return SpeakerSelect;
+        }
+        if (hit(VrTab)) return VrTab;
+        if (a.vrPage)
+            for (int i=VrHand;i<=VrReset;++i) if (hit(i)) return i;
         if (hit(KeyPanel))
             return KeyPanel;
         if (a.keyPage) {
@@ -2108,6 +2475,9 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                 if (hit(KeyButton + i))
                     return KeyButton + i;
         }
+        for (int id : {Name,ToggleTags,AntiAlias,ToggleVR,ApplySettings,CancelSettings})
+            if (hit(id)) return id;
+        return a.space.active ? DockBody : None;
     }
     if (dock && hit(VariantBody)) {
         const auto body = m.rect(VariantBody,a);
@@ -2121,7 +2491,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
             m.previewPane(tile,body).Contains(x/m.s,y/m.s))
             return VariantBody;
     }
-    if (dock && a.gear()) {
+    if (dock && a.gear() && (!a.space.active || a.space.target==Pane::Gear)) {
         if (hit(PlayerClose)) return PlayerClose;
         for (int id : {int(Accessory), int(Hand), Hand + 1})
             if (hit(id))
@@ -2132,7 +2502,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         if (hit(PlayerBody))
             return PlayerBody;
     }
-    if (dock && a.catalog()) {
+    if (dock && a.catalog() && (!a.space.active || a.space.target==Pane::Bag)) {
         for (int i = InventoryTab; i <= ClothingTab; ++i)
             if (hit(i))
                 return i;
@@ -2147,11 +2517,12 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
             return PanelBody;
         return DockBody;
     }
-    if (a.scene()) {
+    if (a.workspace()) {
+        if (a.voiceAvailable && hit(MicToggle)) return MicToggle;
         if (!a.inVehicle)
             for (int id : {MenuButton,BackpackButton,UtilityBody})
                 if (hit(id)) return id;
-        if ((a.page == Page::Play || a.inVehicle) && hit(BarBody)) {
+        if ((!a.toolsOpen || a.inVehicle) && hit(BarBody)) {
             if (a.inVehicle && a.drag > 0) return BarBody;
             for (int i=0; i<a.barSlots(); ++i)
                 if (hit(ActionSlot+i)) return ActionSlot+i;
@@ -2159,11 +2530,12 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         }
     }
     if (a.page == Page::Paused && hit(MenuClose)) return MenuClose;
-    if (a.buildMode() && !a.inVehicle) {
+    if (a.workspace() && a.toolsOpen && !a.inVehicle) {
         if (hit(AttachedItem)) return AttachedItem;
         if (!a.canBuild())
             return None;
         if (hit(BarBody)) {
+            if (a.canSnap && hit(GridToggle)) return GridToggle;
             for (int i=0;i<a.buildSlots();++i)
                 if (hit(UiState::buildButton(i))) return UiState::buildButton(i);
             return BarBody;
@@ -2184,13 +2556,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                 return Axis + handle;
         }
     }
-    if (a.page == Page::Map) {
-        if (a.targetMap && a.canTeleport && hit(Teleport)) return Teleport;
-        for (int i = ClosePanel; i <= Radar; ++i)
-            if (hit(i))
-                return i;
-    }
-    if (a.page == Page::Welcome || a.page == Page::Paused || a.page == Page::Settings)
+    if (a.page == Page::Welcome || a.page == Page::Paused)
         for (int i = Address; i <= CancelSettings; ++i) {
             if (a.page == Page::Welcome && i > OpenSettings)
                 continue;
@@ -2236,6 +2602,7 @@ void Ui::loadIcon(int slot, const std::string& png) {
         icon=std::move(copy);
 }
 Ui::~Ui() {
+    glDeleteTextures(paneCount,panelTextures.data());
     for (auto& entry : bubbles) glDeleteTextures(1, &entry.second.texture);
     glDeleteTextures(1, &tagAtlas);
     glDeleteTextures(1, &texture);
@@ -2262,13 +2629,22 @@ HCURSOR Ui::actionCursor(CursorGlyph glyph) {
 void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     glBindTexture(GL_TEXTURE_2D, texture);
     std::ostringstream key;
+    key << a.space.active;
+    if (a.space.active) {
+        for (const auto& p:a.space.panels) key << p.open;
+        key << '|' << int(a.space.canGrab ? a.space.target : Pane::None) << '|' << int(a.space.drag) << '|';
+    }
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
         << a.toolsOpen << int(a.crosshairAction) << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
-    key << '|' << a.hasTerrainTools() << '|' << a.terrainTool;
+    key << '|' << a.hasTerrainTools() << '|' << a.terrainTool << '|' << a.canSnap << a.gridSnap;
     for (auto v : a.shortcuts) key << '|' << v;
-    key << '|' << a.draft << '|' << a.draftTags << a.inWorld;
+    key << '|' << a.draft << '|' << a.draftTags << a.inWorld << a.draftVR << '|' << a.vrIssue << '|';
+    key << '|' << a.audioPage << a.voiceAvailable << a.micLive << a.dropdown << '|' << a.deviceScroll
+        << '|' << a.selectedDevice[0] << '|' << a.selectedDevice[1] << a.audioIssue << '|';
+    key << a.floatingSettings << a.vrPage << a.vrActive << a.vrTyping << a.vrCaps << a.vrSlot << '|' << a.draftControls.leftHanded
+        << a.draftControls.turnDegrees << a.draftControls.smoothing << '|';
     for (auto& l : a.labels)
         key << '|' << l;
     if (a.page == Page::Edit) {
@@ -2316,7 +2692,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     if (a.dragging())
         key << '|' << a.drag << '|' << a.origin << '|' << a.mx << '|' << a.my;
     key << '|' << a.chatRevision << '|' << a.chatting << a.chatVisible << a.chatScroll;
-    key << '|' << a.canFly << a.canTeleport << a.hasBlocks;
+    key << '|' << a.flying << a.canFly << a.canTeleport << a.hasBlocks;
     if (a.environment()) {
         auto& d = a.world;
         key << '|' << d.input << '|' << d.status << '|' << d.minute << '|' << d.weather
@@ -2328,22 +2704,33 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     bool movingMap=false;
     std::string panelKey;
     Rect mapRegion{};
-    if (a.page == Page::Map) {
+    size_t mapKeyStart=0;
+    if (a.mapOpen()) {
         if (lastZoom && (a.mapZoom!=lastZoom || a.mapX!=lastMapX || a.mapY!=lastMapY))
             mapMotionUntil=now+110;
         lastZoom=a.mapZoom;
         lastMapX=a.mapX;
         lastMapY=a.mapY;
         movingMap=now<mapMotionUntil;
-        Layout layout(w,h);
+        Layout layout(w,h,false,Layout::enlarged(a));
         const auto view=layout.rect(MapView,a);
         marks=travelLayout(a,view);
-        if (!a.panning) hotPin=badgeAt(a,layout,marks,a.mx,a.my);
+        if (a.mapTarget() && !a.panning) hotPin=badgeAt(a,layout,marks,a.mx,a.my);
+        if (a.space.active) {
+            // Only the suffix affects the map texture. Editing, chat and hover
+            // in other panes should not rasterize the map again.
+            mapKeyStart=static_cast<size_t>(key.tellp());
+            const auto& p=a.space[Pane::Map];
+            const int hover=(a.hover==MapClose || a.hover==Radar || a.hover==Teleport) ? a.hover : None;
+            key << "|map:" << w << ':' << h << ':' << layout.s << ':' << p.x << ':' << p.y
+                << ':' << p.w << ':' << p.h << ':' << p.rail << ':' << a.canTeleport << ':' << hover
+                << ':' << (a.space.drag==Pane::Map) << (a.space.target==Pane::Map && a.space.canGrab);
+        }
         key << '|' << hotPin << '|' << a.travelCapable;
         key << '|' << a.radar << '|' << a.localWeather.color << '|' << a.climate;
         key << '|' << a.worldName << '|' << a.sharedSpawn << a.travelPins.empty();
         if (hotPin>=0) key << '|' << a.travelPins[hotPin].name;
-        if (!a.targetMap && !a.dragging() && !a.menu() && !atlas.pixels.empty()) {
+        if (!a.space.active && !a.targetMap && !a.dragging() && !a.menu() && !atlas.pixels.empty()) {
             panelKey=key.str();
             const int x=int(roundf(view.X*layout.s)),y=int(roundf(view.Y*layout.s));
             mapRegion={x,y,int(roundf(view.GetRight()*layout.s))-x,int(roundf(view.GetBottom()*layout.s))-y};
@@ -2388,14 +2775,20 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         lastZoom=0;
         mapMotionUntil=0;
     }
-    if (key.str() == cached)
+    auto nextKey=key.str();
+    if (nextKey == cached && (!mapKeyStart || !vrMapKey.empty()))
         return;
+    // Explicit invalidations (e.g. a new settlement survey) include the map.
+    if (cached.empty() || !mapKeyStart) vrMapKey.clear();
+    // A marker tick or map zoom can leave every other pane on the GPU.
+    const bool mapOnly=!vrMapKey.empty() && cached.size()==mapKeyStart+vrMapKey.size() &&
+        cached.compare(0,mapKeyStart,nextKey,0,mapKeyStart)==0;
     // During a drag or wheel burst keep the surrounding HUD on the GPU.
     // A changed panel, teleport prompt or window size forces a full draw.
-    const bool viewportOnly=movingMap && !cached.empty() && !panelKey.empty() && panelKey==mapPanelKey &&
+    const bool viewportOnly=!a.space.active && movingMap && !cached.empty() && !panelKey.empty() && panelKey==mapPanelKey &&
         mapRegion.X>=0 && mapRegion.Y>=0 && mapRegion.GetRight()<=w && mapRegion.GetBottom()<=h;
     mapPanelKey=std::move(panelKey);
-    cached = key.str();
+    cached = std::move(nextKey);
     if (viewportOnly) {
         Bitmap tile(mapRegion.Width,mapRegion.Height,PixelFormat32bppPARGB);
         {
@@ -2407,10 +2800,81 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         upload(tile,mapRegion.Width,mapRegion.Height,&mapRegion);
         return;
     }
+    if (a.space.active) {
+        for (int i=1;i<paneCount;++i) {
+            const auto pane=Pane(i);
+            const auto& p=a.space[pane];
+            if (!p.open || (mapOnly && pane!=Pane::Map)) continue;
+            if (pane==Pane::Map) {
+                if (!mapKeyStart || (panelTextures[i] && cached.compare(mapKeyStart,std::string::npos,vrMapKey)==0))
+                    continue;
+                vrMapKey.assign(cached,mapKeyStart,std::string::npos);
+            }
+            Bitmap layer(p.w,p.h,PixelFormat32bppPARGB);
+            {
+                Graphics g(&layer);
+                // Keep other desktop controls outside the transparent grip band.
+                if (p.rail) g.SetClip(Rect(0,p.rail,p.w,p.h-p.rail));
+                Paint paint(w,h,g,a.environment(),Layout::enlarged(a));
+                paint.art=brand.get();
+                g.TranslateTransform(float(-p.x),float(-p.y),MatrixOrderAppend);
+                switch (pane) {
+                case Pane::Bar:
+                    if (a.toolsOpen && !a.inVehicle) paint.bar(a);
+                    else paint.actionBar(a);
+                    if (a.utilityWidth()) paint.utilities(a);
+                    break;
+                case Pane::Gear: case Pane::Bag:
+                    if (pane==Pane::Bag) paint.inventory(a);
+                    else paint.wear(a);
+                    if (card) paint.variants(a,1.f);
+                    break;
+                case Pane::Settings: paint.settings(a); break;
+                case Pane::Pause: paint.pause(a); break;
+                case Pane::World: paint.worldPanel(a); break;
+                case Pane::Lobby: paint.menu(a,*brand); break;
+                case Pane::Map: paint.map(a,atlas,detail,mapPlanet,blocks,marks,hotPin,movingMap); break;
+                case Pane::Keyboard: paint.keyboard(a); break;
+                case Pane::Help: paint.help(a); break;
+                case Pane::Chat: paint.chat(a); chatTop=paint.chatTop; break;
+                case Pane::Handles: case Pane::Measurements: paint.editor(a); break;
+                case Pane::Palette: paint.buildBar(a); break;
+                default: break;
+                }
+                if (p.rail) {
+                    g.ResetTransform();
+                    g.ResetClip();
+                    const float scale=float(p.railScale());
+                    g.ScaleTransform(scale,scale);
+                    const float x=.5f*p.w/scale, y=WorldPanel::gripY;
+                    const float half=float(p.gripHalfWidth()), radius=WorldPanel::gripRadius;
+                    const bool held=a.space.drag==pane;
+                    const bool hot=held || (a.space.target==pane && a.space.canGrab);
+                    paint.box({x-half,y-radius,half*2,radius*2},radius,
+                              held ? 0xff237686 : hot ? 0xff315d69 : 0xf51c1e29,
+                              hot ? 0xffa6e7f0 : 0x997d8699,1.35f);
+                    const float span=std::min(31.f,half*.5f);
+                    for (int line=-1;line<=1;++line)
+                        paint.line(x-span,y+line*6,x+span,y+line*6,hot ? 0xffffffff : 0xffc0c8d5,2.5f);
+                    if (hot && half>46) for (float side : {-1.f,1.f}) for (float dy : {-6.f,6.f})
+                        paint.line(x+side*(half-17),y,x+side*(half-23),y+dy,0xffbbf2fa,2.5f);
+                }
+            }
+            auto& tex=panelTextures[i];
+            if (!tex) glGenTextures(1,&tex);
+            glBindTexture(GL_TEXTURE_2D,tex);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
+            upload(layer,p.w,p.h);
+        }
+        return;
+    }
     Bitmap bitmap(w, h, PixelFormat32bppPARGB);
     {
         Graphics g(&bitmap);
-        Paint paint(w, h, g);
+        Paint paint(w, h, g,false,Layout::enlarged(a));
         paint.art = brand.get();
         if (a.page == Page::Play) {
             paint.play(a);
@@ -2422,7 +2886,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
             else if (a.buildMode()) paint.buildBar(a);
             else if (a.toolsOpen) paint.bar(a);
             else paint.actionBar(a);
-            if (!a.inVehicle) paint.utilities(a);
+            if (a.utilityWidth()) paint.utilities(a);
         }
         if (a.page == Page::Map) paint.map(a,atlas,detail,mapPlanet,blocks,marks,hotPin,movingMap);
         else if (a.page == Page::Settings) paint.settings(a);
@@ -2431,7 +2895,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         if (a.menu() || a.environment()) {
             auto saved = g.Save();
             g.ResetTransform();
-            Paint dock(w,h,g,true);
+            Paint dock(w,h,g,true,Layout::enlarged(a));
             dock.art = brand.get();
             if (a.catalog()) dock.inventory(a);
             if (a.gear()) dock.wear(a);
@@ -2444,6 +2908,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         }
         paint.dragged(a);
         if (a.help && a.scene()) paint.help(a);
+        if (a.vrTyping) paint.keyboard(a);
     }
     upload(bitmap, w, h);
 }
@@ -2493,7 +2958,7 @@ void Ui::Bubble::render(const std::wstring& line) {
 }
 // Render each short name once. Moving the camera or walking only moves
 // quads, without rasterizing text or replacing the full-screen UI texture.
-void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
+void Ui::drawTags(int w, int h, const TrackedPose& camera, const StereoEye* eye, double lens,
                   const std::vector<Visitor>& people, const Visitor* self,
                   const UiState& state, gl::Program& shader) {
     for (auto it = bubbles.begin(); it != bubbles.end();) {
@@ -2502,23 +2967,25 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
             it = bubbles.erase(it);
         } else ++it;
     }
-    const int row = 68, width = 512, count = int(people.size());
-    if ((!count && !self) || w < 240 || h < 120)
+    constexpr int row = 68, width = 512, iconWidth = 48;
+    const int count = int(people.size()) + (self ? 1 : 0), rows = count + 1;
+    if (!count || w < 240 || h < 120)
         return;
+    auto personAt = [&](int i) -> const Visitor& { return i < int(people.size()) ? people[i] : *self; };
     glBindTexture(GL_TEXTURE_2D, tagAtlas);
-    bool changed = tagNames.size() != people.size();
+    bool changed = int(tagNames.size()) != count;
     for (int i = 0; !changed && i < count; ++i)
-        changed = tagNames[i] != people[i].name;
-    if (changed && count && state.showTags) {
+        changed = tagNames[i] != personAt(i).name;
+    if (changed && (state.showTags || !state.speaking.empty())) {
         tagNames.clear();
         tagWidths.clear();
-        Bitmap bitmap(width, row * count, PixelFormat32bppPARGB);
+        Bitmap bitmap(width, row * rows, PixelFormat32bppPARGB);
         {
             Graphics g(&bitmap);
             g.Clear(Color(0, 0, 0, 0));
             Paint paint(2720, 1710, g); // 2x supersampled lettering
             for (int i = 0; i < count; ++i) {
-                const auto& name = people[i].name;
+                const auto& name = personAt(i).name;
                 tagNames.push_back(name);
                 std::wstring text(name.begin(), name.end());
                 Font font(L"Segoe UI Semibold", 15.f, FontStyleRegular, UnitPixel);
@@ -2533,40 +3000,62 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
                 paint.label(name, length * .5f, y + 14.2f, 15, 0xcd131522, L"Segoe UI Semibold", true);
                 paint.label(name, length * .5f, y + 13.1f, 15, ivory, L"Segoe UI Semibold", true);
             }
+            // One shared speaker glyph in the final row. Voice activity never
+            // invalidates the atlas, even when several players speak at once.
+            const float y = count * row * .5f + 14.f;
+            constexpr DWORD mint = 0xff84edbb;
+            paint.circle(12, y, 11, 0xe119232b);
+            paint.poly({{4.5f,y-2.6f},{7.5f,y-2.6f},{12,y-6},{12,y+6},
+                        {7.5f,y+2.6f},{4.5f,y+2.6f}}, mint);
+            Pen wave(Color(mint), 1.8f);
+            wave.SetStartCap(LineCapRound);
+            wave.SetEndCap(LineCapRound);
+            for (float r : {5.6f, 9.2f})
+                g.DrawArc(&wave, 10.f-r, y-r, 2*r, 2*r, -42.f, 84.f);
         }
-        upload(bitmap, width, row * count);
+        upload(bitmap, width, row * rows);
     }
-    const Vec front = camera.axes.forward(yaw, pitch);
-    const Vec right = camera.axes.world({cos(yaw), 0, sin(yaw)}), up = cross(right, front);
-    const double focal = h / (2. * viewScale);
-    const double scale = Layout(w, h).s;
+    // Match the scene's asymmetric projection and optical origin for each eye.
+    const Vec principal = eye ? eye->projection() : Vec{};
+    const double cx = w * .5 * (1. - principal.x), cy = h * .5 * (1. - principal.y);
+    const double fy = h / (eye ? eye->top - eye->bottom : 2. * viewScale * lens);
+    const double fx = eye ? w / (eye->right - eye->left) : fy;
+    // In a headset a 15-unit name spans about 1.7 degrees at center,
+    // independent of the runtime's render resolution.
+    const double scale = eye ? fy / 500. : Layout(w, h).s;
     struct Caption {
         int i;
         double x, y, z, scale;
         Vec head;
         const Bubble* bubble;
         double opacity;
+        bool speaking;
     };
     std::vector<Caption> captions;
-    // A local avatar can speak in third person, but has no name tag.
-    for (int i = 0; i < count + (self ? 1 : 0); ++i) {
-        const auto& person = i == count ? *self : people[i];
-        const int label = i < count && state.showTags ? i : -1;
-        auto said = state.speech.find(person.name);
-        if (label < 0 && said == state.speech.end()) continue;
+    for (int i = 0; i < count; ++i) {
+        const auto& person = personAt(i);
+        const auto voice = state.speaking.find(person.name);
+        const bool speaking = voice != state.speaking.end() && voice->second > state.chatTime;
+        // In the headset and over the local avatar, only a live voice adds
+        // a name. Keep ordinary overhead chat bubbles on the desktop.
+        const bool named = speaking || (!eye && &person != self);
+        const int label = state.showTags && named ? i : -1;
+        auto said = eye ? state.speech.end() : state.speech.find(person.name);
+        if (label < 0 && !speaking && said == state.speech.end()) continue;
         const bool seated=person.bench && person.vehicleScale>0.;
         const double size=seated ? person.vehicleScale : 1.;
         Vec vertical=seated ? person.seatUp : unit(person.foot);
         // Occupants share one hull origin. Separate their anchors at the
         // cushions, keeping the visibility test above enclosed cabin roofs.
-        Vec head=person.foot-camera.eye();
+        Vec head=person.foot-camera.offset;
         if (seated) head=head+person.seat+vertical*((person.enclosed ? 1.20 : .965)*size);
         else head=head+vertical*1.65;
-        double z = dot(head, front);
+        const Vec local = camera.axes.local(head);
+        const double z = -local.z;
         if (z <= .38)
             continue;
-        double x = w * .5 + focal * dot(head, right) / z;
-        double y = h * .5 + focal * dot(head, up) / z;
+        double x = cx + fx * local.x / z;
+        double y = cy + fy * local.y / z;
         if (x < 0 || x >= w || y < 0 || y >= h)
             continue;
         const double s = scale * (1. - .22 * smooth(10., 85., z));
@@ -2574,8 +3063,10 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
         const double q = .055 / (z - .36), end = .055 / 6500.;
         double depth = (gl::reversedZ() ? q - end : 1. - q) / (1. - end);
         Vec anchor{x / w, y / h, depth};
-        Vec top = head + vertical * (.275*size);
-        double bottom = h * .5 + focal * dot(top, up) / std::max(.1, dot(top, front)) + 4. * s;
+        const Vec top = camera.axes.local(head + vertical * (.275*size));
+        const double topZ = std::max(.1, -top.z);
+        if (eye) x = cx + fx * top.x / topZ;
+        double bottom = cy + fy * top.y / topZ + 4. * s;
         Bubble* bubble = nullptr;
         double opacity = 0.;
         if (said != state.speech.end()) {
@@ -2583,9 +3074,11 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
             bubble->render(said->second.text);
             opacity = smooth(0., .35, said->second.until - state.chatTime);
         }
-        captions.push_back({label, x, bottom, z, s, anchor, bubble, opacity});
+        captions.push_back({label, x, bottom, z, s, anchor, bubble, opacity, speaking});
     }
-    std::sort(captions.begin(), captions.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
+    std::sort(captions.begin(), captions.end(), [eye](const auto& a, const auto& b) {
+        return eye ? a.z > b.z : a.z < b.z;
+    });
     shader.use();
     shader.set("atlas", 0);
     shader.set("depthTex", 1);
@@ -2594,38 +3087,46 @@ void Ui::drawTags(int w, int h, const Body& camera, double yaw, double pitch,
         const int i = tag.i;
         const Bubble* bubble = tag.bubble;
         double nw = i < 0 ? 0. : tagWidths[i] * tag.scale * .5;
-        double nh = i < 0 ? 0. : row * tag.scale * .5;
+        double nh = i < 0 && !tag.speaking ? 0. : row * tag.scale * .5;
+        // Keep the name centered and stationary as the speaker turns on/off.
+        const double iw = tag.speaking ? iconWidth * tag.scale * .5 : 0.;
+        const double iconOffset = tag.speaking && i >= 0 ? nw * .5 + 2. * tag.scale : 0.;
         double bw = bubble ? bubble->width * tag.scale : 0.;
         double bh = bubble ? bubble->height * tag.scale : 0.;
-        double tw = std::max(nw,bw), th = nh+bh;
-        if (tw > w-4 || th > h-4) continue;
-        double x = std::clamp(tag.x - tw * .5, 2., w - tw - 2.);
-        double y = std::min(tag.y, h - th - 2.);
-        // Reserve one area for both elements, so a second player's name
-        // can never appear between a speaker and their message.
-        bool fits = false;
-        RectF r;
-        for (int j = 0; j < 3 && y + th < h; ++j, y += th + 2.) {
-            r = RectF(float(x), float(y), float(tw), float(th));
-            if (std::none_of(placed.begin(), placed.end(),
-                             [&](const RectF& b) { return b.IntersectsWith(r); })) {
-                fits = true;
-                break;
+        double tw = std::max({nw,bw,2.*iconOffset+iw}), th = nh+bh;
+        double x = tag.x - tw * .5, y = tag.y;
+        // Screen-edge clamping and overlap avoidance would move a caption
+        // differently in each eye. Let VR captions clip at the view boundary.
+        if (!eye) {
+            if (tw > w-4 || th > h-4) continue;
+            x = std::clamp(x, 2., w - tw - 2.);
+            y = std::min(y, h - th - 2.);
+            bool fits = false;
+            RectF r;
+            for (int j = 0; j < 3 && y + th < h; ++j, y += th + 2.) {
+                r = RectF(float(x), float(y), float(tw), float(th));
+                if (std::none_of(placed.begin(), placed.end(),
+                                 [&](const RectF& b) { return b.IntersectsWith(r); })) {
+                    fits = true;
+                    break;
+                }
             }
+            if (!fits) continue;
+            placed.push_back(r);
         }
-        if (!fits) continue;
-        placed.push_back(r);
         double fade = 1. - smooth(127., 180., tag.z);
         shader.set("head", tag.head);
-        auto draw = [&](GLuint tex, double bottom, double dw, double dh, double alpha, Vec uv) {
+        auto draw = [&](GLuint tex, double bottom, double dw, double dh, double alpha, Vec uv, double dx = 0.) {
             glBindTexture(GL_TEXTURE_2D, tex);
-            shader.set("origin", Vec{(x + (tw-dw)*.5)/w, bottom/h, 0});
+            shader.set("origin", Vec{(x + (tw-dw)*.5+dx)/w, bottom/h, 0});
             shader.set("extent", Vec{dw/w, dh/h, fade*alpha});
             shader.set("region", uv);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         };
         if (i >= 0)
-            draw(tagAtlas, y, nw, nh, 1., {double(tagWidths[i])/width, 1./count, double(i)/count});
+            draw(tagAtlas, y, nw, nh, 1., {double(tagWidths[i])/width, 1./rows, double(i)/rows});
+        if (tag.speaking)
+            draw(tagAtlas, y, iw, nh, 1., {double(iconWidth)/width, 1./rows, double(count)/rows}, iconOffset);
         if (bubble)
             draw(bubble->texture, y+nh, bw, bh, tag.opacity, {1.,1.,0.});
     }

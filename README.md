@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.13.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.14.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.13.0-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.14.0-windows-x64.zip">Download for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.13.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.13.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.14.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.14.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. Leave the address at `127.0.0.1:25565` for the local server and press **Enter**.
@@ -97,6 +97,37 @@ Press **Esc** for the menu. Closing the client leaves the server running. Use **
 
 </details>
 
+## PC VR preview
+
+The Windows client supports PC VR through OpenXR. Connect a PC headset, or connect a Quest to the PC with Link or Steam Link, and start the corresponding OpenXR runtime. The runtime must offer OpenGL and stereo views. The PC still runs Skybox and connects to an ordinary server.
+
+Open **Skybox.exe** and choose **Settings → VR headset → Save**. Use the same switch to return to desktop. It works from the connection screen or the in-game menu. Skybox remembers your choice in your player profile. If the headset cannot start, the desktop stays open. Changing just the headset mode keeps the current multiplayer session.
+
+Use **Settings → VR** to switch pointer hands, change the snap angle, adjust pointer smoothing or reset your head position. Swapping hands mirrors the whole layout so the jump button stays opposite the movement stick.
+
+| Default controls | Action |
+|---|---|
+| Left stick | Walk relative to your gaze. In a vehicle, steer sideways, push forward for gas and pull back to brake or reverse. Press to toggle the map. |
+| Right stick | Tilt sideways for snap turns. Tilt up or down to cycle slots and tools, scroll the bag or zoom the map. Press to recenter. |
+| Right trigger | Select, interact, place or hold to drag. Point at Exit and pull to leave a vehicle. |
+| Left trigger | Descend in water or flight, or join structural pieces during placement. |
+| A / B | Jump or rise / go back, pause or exit a vehicle. |
+| X / Y | Toggle backpack / cycle the bar through Off, Play and Build. |
+| Right grip | Use the highlighted slot, including vehicle actions. In build mode, hold over the same object for 0.55 seconds to delete. Release or aim away to cancel. |
+| Left grip | Sprint on foot. While building, hold for snapping or uniform scaling. Hold and scroll to rotate a preview or resize the terrain brush. |
+| Left grip + right grip | Undo an edit or restore a deleted object in this session. |
+| Left grip + X / Y | Equipment / chat during play. |
+| Left grip + left stick click | Toggle flight if the server permits it. |
+| Left grip + B | Pause while seated in a vehicle. |
+
+Map, Settings, backpack and equipment can stay open together. Hold the trigger on the grab handle above a window or hotbar to move it. Windows stay where you place them. The vehicle bar travels with your seat. Use B for the pause menu. Recenter to bring open panels back in front of you. The pointer stays active when the bar is hidden. Empty Play slots offer Map, Fly or Land (when permitted), Gear, Build, Chat and Center without changing your desktop shortcuts.
+
+Point at a text field for the on-screen keyboard. To build, open the backpack, select a piece and point past the panels at a surface. Pull the right trigger once to place it. The backpack can stay open. X toggles it. Choose a tool, select the object and drag a handle to edit it. You can also select a size field to type a measurement. In the map, pull the trigger on a destination to travel, or hold and drag to pan.
+
+On Index, left A and B take the place of X and Y. Controllers with only select and menu buttons have limited bindings. The view follows local up as you cross the planet. In a car the horizon stays level as the chassis banks. Face forward and press the pointer stick again after changing posture.
+
+For a local build run `tools\openxr.ps1` before CMake install to stage `engine\openxr_loader.dll`. The optional `--vr` launch flag still works. This PC preview has no standalone headset app, tracked avatar hands or room-scale collision.
+
 ## Nearby players
 
 ![A third-person view of two other players in Meadow](https://www.zipfx.net/images/skybox/guide/third-person.jpg)
@@ -108,6 +139,10 @@ In Play, **tap the wheel button** to start running forward and tap again to stop
 Zoom all the way in for first-person mouse-look. This puts building tools away. **E** frees the pointer for inventory. Choosing a building item or pressing **Tab** returns you to third person.
 
 Walking into another player nudges them slightly. Keep moving to slide around them. A short grace period lets you jump as you step down uneven terrain. The game also remembers a tap just before landing. Tap **Space** once per jump.
+
+Choose **Settings → Audio** to select your microphone and speakers. You join muted. On a voice-enabled server, click the crossed-out microphone on the hotbar to start talking and click again to mute. A speaker appears beside the name of someone talking. Voices get quieter as you walk away and fade out completely at 42 metres (138 feet).
+
+Both players and the server need voice support. Voice uses 20 ms mono Opus frames on the existing game connection. The server relays them to nearby clients without recording them. The connection is unencrypted, so use a server and network you trust.
 
 Press **Enter** to open chat, type a message and press **Enter** again to send it to everyone. Use the wheel over the chat window to read up to 200 messages. **Esc** closes the draft. Joining and leaving produce short notices such as “Chris joined”. The server logs public messages, limited to 180 UTF-16 units.
 
@@ -190,7 +225,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.13.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.14.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -383,7 +418,11 @@ Update both the server and the client to 0.13 or later to share terrain changes.
 
 ## Building and equipment
 
-In edit mode you can select, move, rotate, resize or delete a visible placed object up to 500 feet (152.4 metres) away. The starting object and the finished edit must both be in reach. Placement, clearing wild plants and everyday interactions keep their normal range.
+You can place, select, move, rotate, resize or delete an object on a visible surface up to 500 feet (152.4 metres) away. The starting object and the finished edit must both be in reach. Clearing wild plants and everyday interactions keep their normal range.
+
+Toggle the **grid** at the right end of the Build tools in VR or on desktop, or press **0** on the keyboard. A white grid fades out around your preview. The object snaps to the centre of a cell on the ground or on the face you point at. The Blocks pack sets the spacing (one metre by default). Turn it off for free placement. An explicit structural join takes priority over the grid. Older servers keep their shorter placement range and omit this button.
+
+The bundled Blocks pack now allows building up to the world limit of 16,384 total objects. If you maintain your own pack, check `max_blocks` in `blocks.yaml` before adding to an existing town.
 
 **Windows and doors.** Stand outside, select a window or framed door, then hold **Ctrl** and left-click the side of a single upright block wall. The whole frame must fit and the wall can be up to 1.2 m thick. Doors align to the base of the wall. The cut leaves up to four matching editable blocks. Removing the insert leaves the opening. A regular click works for an opening you already built.
 
@@ -427,9 +466,9 @@ The selected item uses **1**. The controls to its right are **2 Select**, **3 Mo
 
 While placing an item, hold **Shift** and scroll to turn it in 15° steps without changing the camera distance. Static pieces can overlap. Surface snapping still works. Positions outside reach or obstructing a player can still be refused. Press **Ctrl+Z** in Build to step back through individual drags, dimension and finish changes. After switching tools you can also undo saved edits and deletions, including cleared plants. The server keeps the last 32 changes for this connection and world.
 
-Choose **6 Stretch** and click a placed plant, light, piece of furniture or vehicle. Drag the single diagonal handle or type a percentage from 25 to 400. The object scales evenly around its base. Canoes keep their waterline. Everyone must exit a vehicle before it can be edited.
+Choose **5 Stretch** and click a placed plant, light, piece of furniture or vehicle. Drag the single diagonal handle or type a percentage from 25 to 400. The object scales evenly around its base. Canoes keep their waterline. Everyone must exit a vehicle before it can be edited.
 
-For a building block, choose **6 Stretch** and click the block. The six handles follow the object's axes. **X+ / X-** are red, **Y+ / Y-** are green and **Z+ / Z-** are blue. Pull a handle to move just that face. The opposite face stays put, even after a tilt. Hold **Shift** to light up all three axes and scale proportionally from the base. For an exact size, click an **X**, **Y** or **Z** field, type centimetres with up to two decimal places and press **Enter**. Press **Esc** or switch tools to save. Each axis can range from 5% to 256 times its original dimension. To make a thin wall, reduce one horizontal axis and extend the other. The surface pattern repeats at its original scale. Collision, picking and placement use the new dimensions.
+For a building block, choose **5 Stretch** and click the block. The six handles follow the object's axes. **X+ / X-** are red, **Y+ / Y-** are green and **Z+ / Z-** are blue. Pull a handle to move just that face. The opposite face stays put, even after a tilt. Hold **Shift** to light up all three axes and scale proportionally from the base. For an exact size, click an **X**, **Y** or **Z** field, type centimetres with up to two decimal places and press **Enter**. Press **Esc** or switch tools to save. Each axis can range from 5% to 256 times its original dimension. To make a thin wall, reduce one horizontal axis and extend the other. The surface pattern repeats at its original scale. Collision, picking and placement use the new dimensions.
 
 | Building materials | Stretch |
 | --- | --- |
@@ -646,16 +685,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.13.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.14.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.13.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.13.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.13.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.13.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.13.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.14.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.14.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.14.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.13.0"
+$package = ".\dist\Skybox-0.14.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package

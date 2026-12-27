@@ -44,8 +44,7 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
         // The atlas already splays each blade. Changing the width of
         // the card also sheared UVs across its triangle diagonals, which
         // put a visible zigzag down every near blade.
-        if (grassCard)
-            w=.854;
+        if (grassCard) w=.854;
         if (kind==Blade && steps>=3)
             w=(.24+.76*smooth(0.,.36,t))*(1.-smooth(.46,1.,t));
         // Cool occlusion where blades bunch, warmer light at the tips.
@@ -67,7 +66,9 @@ void leaf(Mesh& m, Species kind, Vec pigment, Vec root, Vec tip, Vec side, Vec a
             double sign = 2 * u - 1;
             Vec v = spine + transverse * (w * sign) - n * (w * fold * fabs(sign));
             Vec norm = edgeSlope==0. ? n : unit(n + transverse * (sign * edgeSlope));
-            if (grassCard) norm=unit(n+up*.38+side*(sign*.73));
+            // Light the whole tuft as a gently rounded clump. The broad
+            // crossed faces otherwise alternate light and dark wedges.
+            if (grassCard) norm=unit(n*.41+up*(.73+.42*t)+side*(sign*.82));
             double facet=fold==0 ? 1.+.19*sign*twist : 1.066-.098*fabs(sign)+sign*(.048+.079*twist);
             m.vertices.push_back({v, norm, color(kind, shade*facet), {u, t, bend}});
         }
@@ -127,12 +128,12 @@ void conifer(Mesh& m, Vec base, double h, Dice rng, double dist) {
     Vec green = Vec{.168, .329, .202} + Vec{.154, .154, .028} * rng.roll();
     green = green * rng.between(.82, 1.17);
     double droop = rng.between(.05, .34);
-    int tiers = 14 + int(rng.roll() * 4);
+    int tiers = 16 + int(rng.roll() * 4);
     for (int i = 0; i < tiers; i++) {
         double t = 1. - pow(1. - (i + .23) / tiers, 1.16);
         double u = bare + (1. - bare) * t;
         double reach =
-            width * pow(1. - t, .663) * rng.between(.84, 1.19) * (.82 + .18 * smooth(0, .21, t));
+            width * pow(1. - t, .617) * rng.between(.88, 1.15) * (.82 + .18 * smooth(0, .21, t));
         auto center = base + (top - base) * u;
         int count = 7 + int(3. * rng.roll()) - int(2.6 * t);
         turn += 2.36 + rng.roll() * .68;
@@ -141,7 +142,9 @@ void conifer(Mesh& m, Vec base, double h, Dice rng, double dist) {
             Vec d = radial(a), lateral = cross(up, d);
             Vec root = center + up * (rng.between(-.033, .033) * h * (1. - .65 * t));
             double length = reach * rng.between(.75, 1.2);
-            double rise = t * .46 - droop + rng.between(-.22, .16);
+            // The old whorls carry heavy tips and the young ones turn
+            // skyward, with the newest shoots wrapped around the leader.
+            double rise = t * .44 - droop + rng.between(-.28, .19);
             Vec end = root + (d + up * rise) * length;
             Vec arc = up * (-length * (.04 + .13 * t));
             double roll = rng.between(-.46, .46);
@@ -151,13 +154,23 @@ void conifer(Mesh& m, Vec base, double h, Dice rng, double dist) {
             Species variety = (i + j) % 3 ? Spruce : Fir;
             if (!medium && j % 4 == 1)
                 continue;
-            double w = (.29 + (medium ? 0 : .116)) * length;
+            double w = (.34 + (medium ? 0 : .116)) * length;
             leaf(m, variety, greenTip, root, end, side * w, arc, flex, close ? 2 : 1,
                  dist<12. && i%2==0 ? .12*w : 0.);
             // Drooping sprays fill the space below each horizontal fan.
             Vec lower = unit(up + side * (j % 2 ? .44 : -.44));
-            leaf(m, Spruce, greenTip * .86, root, end - up * (length * .112), lower * (.27 * length), arc,
+            leaf(m, Spruce, greenTip * .84, root, end - up * (length * .181), lower * (.316 * length), arc,
                  flex, close ? 2 : 1);
+            // Short pendant shoots spring from the trunk between the main
+            // whorls. Their length follows the internode spacing, so the
+            // narrowing top doesn't expose a stack of bare horizontal gaps.
+            if ((j&1)==0 && i>0) {
+                double node=h*(1.-bare)/tiers;
+                Vec start=root-up*(.22*node);
+                Vec shoot=unit(d+lateral*.47)*(.49*length)+up*(node*(.64*t-.97));
+                Vec fringe=(lateral*(j%4?.7:-.7)+up)*(.099*length+.29*node);
+                leaf(m,Fir,greenTip*.82,start,start+shoot,fringe,{},.63*flex);
+            }
             if (close) {
                 stem(m, Bark, bark * .74, root, root + (end - root) * .78 + arc, .0039 * h, .001 * h, 3);
                 for (int k : {-1, 1}) {
@@ -258,18 +271,19 @@ void petalRibbon(Mesh& m,Vec base,Vec axis,Vec out,double radius,double width,
     Vec side=cross(axis,out);
     for(int j=0;j<=4;j++){
         double t=j*.25;
-        double fan=std::array{.09,.694,1.,.946,.32}[j];
+        double fan=std::array{.09,.603,.932,1.,.37}[j];
         double rise=cup*t*t+.105*4.*t*(1.-t);
-        Vec along=base+(out*t+axis*rise+side*(roll*t*t*.076))*radius;
+        Vec along=base+(out*t+axis*rise+side*(roll*t*t*.118))*radius;
         Vec normal=unit(axis-out*(2.*cup*t+.42*(1.-2.*t)));
         for(int k=-1;k<=1;k++){
-            double lift=(.068*k*k+.067*k*roll)*fan;
+            double lift=(.09*k*k+.121*k*roll)*fan+.046*roll*k*t*t;
             Vec p=along+(side*(k*width*fan)+axis*lift-out*(.061*t*k*k))*radius;
-            Vec n=unit(normal-side*(.39*k+.19*roll));
+            Vec n=unit(normal-side*(.48*k+.29*roll)-out*(.19*k*roll*t));
             // Gold at the throat fades into a pale, curled margin.
             Vec pigment=tint*(.458+.594*smooth(0.,.76,t)+.058*k*roll)
                        +Vec{.082,.057,.032}*(t*k*k)
                        +Vec{.22,.104,.019}*((1.-t)*(1.-t)*(1.-.64*k*k));
+            pigment=pigment*(1.+.148*sin(4.7*t)*(1.-k*k));
             m.vertices.push_back({p,n,color(Bloom,pigment),{.5+.5*k,t,bend}});
         }
         if(j) {
@@ -283,18 +297,35 @@ void petalRibbon(Mesh& m,Vec base,Vec axis,Vec out,double radius,double width,
 // Cupped petals use a common bend at the end of the stem so the entire
 // flower moves together. Poppies have broader lobes and a dark seed head.
 void flower(Mesh& m, Vec root, Vec top, double r, Vec petal, double turn, bool near) {
-    Vec normal = unit(top - root);
+    // Blooms turn back toward the sky, with a small individual nod.
+    Vec normal = unit(unit(top-root)*.47+up*.53+radial(turn)*.38);
     Vec side = unit(cross(normal, {0, 0, 1})), forward = cross(side, normal);
     double bend = (top - root).length() * .071;
-    stem(m, Blade, {.354, .457, .158}, root, top, r * .08, r * .059, 3, 0., 0., bend);
     if(near && (top-root).length()>r*4.) {
-        for(double sign:{-1.,1.}) {
-            Vec start=root+(top-root)*(.54+.148*sign);
-            Vec tip=start+(normal*1.18+side*(1.38*sign)+forward*.58)*r;
-            leaf(m,Blade,{.267,.477,.131},start,tip,forward*(.31*r),up*(.21*r),
-                 bend*.71,4,r*.071,bend*(.54+.148*sign));
+        // Curve the scape through two leaf nodes before it turns up into
+        // the bloom. Adjacent rings share the same wind displacement.
+        Vec bow=(root-top+up*(top.y-root.y))*(-.22)+side*(r*.54*cos(turn));
+        auto node=[&](double t){return root+(top-root)*t+bow*(4.*t*(1.-t));};
+        Vec across=unit(cross(top-root,forward)),other=unit(cross(across,top-root));
+        for (double t:{0.,.392,.688,1.}) {
+            auto first=uint32_t(m.vertices.size());
+            for(int i=0;i<3;++i) {
+                Vec n=across*cos(tau*i/3.)+other*sin(tau*i/3.);
+                Vec tint=Vec{.379,.493,.19}*(.63+.37*t);
+                m.vertices.push_back({node(t)+n*(r*(.079-.039*t)),n,color(Blade,tint),{.5,t,bend*t}});
+                if(t>0.) {
+                    auto a=first+i,b=first+(i+1)%3;
+                    m.indices.insert(m.indices.end(),{a-3,b-3,a,a,b-3,b});
+                }
+            }
         }
-    }
+        for(double sign:{-1.,1.}) {
+            Vec start=node(.54+.148*sign);
+            Vec tip=start+(normal*1.11+side*(1.68*sign)+forward*.92)*r;
+            leaf(m,Blade,{.294,.513,.145},start,tip,forward*(.35*r),up*(.38*r),
+                 bend*.71,3,r*.071,bend*(.54+.148*sign));
+        }
+    } else stem(m, Blade, {.354, .457, .158}, root, top, r * .08, r * .059, 3, 0., 0., bend);
     bool poppy = petal.y < .25;
     bool violet=petal.z>.8 && petal.x<.8;
     int count = poppy || violet ? 5 : petal.z > .8 ? 11 : 6;
@@ -306,7 +337,8 @@ void flower(Mesh& m, Vec root, Vec top, double r, Vec petal, double turn, bool n
         Vec d = side * cos(t) + forward * sin(t);
         Vec edge = cross(normal, d);
         double width = r * (poppy ? .61 : violet ? .491 : petal.z > .8 ? .205 : .407);
-        double cup = (poppy ? .57 : .26) + .13 * cos(i * 1.9 + turn);
+        double cup = (poppy ? .62 : violet ? .14 : petal.z>.8 ? -.11 : .39)
+                     + .18 * cos(i * 1.9 + turn);
         Vec mid = top + (d * .55 + normal * (cup * .29)) * r;
         Vec tip = top + (d + normal * cup) * r;
         Vec tint = petal * (.945 + .08 * sin(i * 3.7));
@@ -344,10 +376,10 @@ void flower(Mesh& m, Vec root, Vec top, double r, Vec petal, double turn, bool n
 void pricklyPear(Mesh& m, Vec base, double scale, Dice rng, double dist) {
     double turn = tau * rng.roll();
     bool close = dist < 24;
-    int sides = dist<9. ? 16 : close ? 12 : 7;
-    int stacks = dist<9. ? 11 : close ? 7 : 4;
+    int sides = dist<9. ? 14 : close ? 12 : 7;
+    int stacks = dist<9. ? 9 : close ? 7 : 4;
     int branches = 3 + int(rng.roll() * 4);
-    Vec green = Vec{.27, .48, .256} * rng.between(.84, 1.12);
+    Vec green = Vec{.395, .604, .341} * rng.between(.84, 1.12);
     for (int arm = 0; arm < branches; ++arm) {
         Vec d = radial(turn + 2.4 * arm);
         Vec root=base+(d*.007-up*.089)*scale;
@@ -365,17 +397,35 @@ void pricklyPear(Mesh& m, Vec base, double scale, Dice rng, double dist) {
                 double y = .5 + .5 * sin(phi);
                 for (int k = 0; k <= sides; k++) {
                     double angle = tau * k / sides;
+                    double edge=1.+.39*(y-.5)+.028*sin(5.*angle+12.*y+arm);
                     Vec p = root +
-                            (axis * y + (x * (r * cos(angle)) + z * (.091 * sin(angle))) * cos(phi)) * h;
+                            (axis * y + (x * (r * edge * cos(angle)) + z * (.091 * sin(angle))) * cos(phi)) * h;
                     Vec norm = unit(axis * (sin(phi) * 2.) +
                                     (x * (cos(angle) / r) + z * (sin(angle) / .091)) * cos(phi));
-                    auto mat = color(Pad, padColor * (.63 + .42 * t) + Vec{.058,.033,.021}*pow(fabs(cos(angle)),4.));
+                    Vec rim=(i ? Vec{.194,.114,.006}:Vec{.169,.073,.031})*pow(fabs(cos(angle)),4.);
+                    auto mat = color(Pad, padColor * (.62 + .48 * t) + rim);
                     m.vertices.push_back({p, norm, mat, {double(k) / sides, y, 0}});
                     if (j && k) {
                         auto v = uint32_t(m.vertices.size()) - 1;
                         uint32_t u = v - sides - 1;
                         m.indices.insert(m.indices.end(), {u - 1, u, v - 1, v - 1, u, v});
                     }
+                }
+            }
+            // Short bunches of glochids catch the sun along both margins.
+            // Reuse the exact edge vertices, including the pad's waviness.
+            if (dist<9.) {
+                auto first=uint32_t(m.vertices.size())-(sides+1)*(stacks+1);
+                for (int k:{0,sides/2}) for (int j=2;j<=7;++j) {
+                    auto& edge=m.vertices[first+j*(sides+1)+k];
+                    Vec p=edge.pos, n=edge.normal, side=cross(n,z);
+                    auto v=uint32_t(m.vertices.size());
+                    for(double sign:{-1.,1.}) {
+                        m.vertices.push_back({p+side*(sign*.013*h),n,color(Bloom,{.592,.34,.108}),{.5,.5,0}});
+                        m.vertices.push_back({p+(n*.045+axis*.023+z*(.03*sign))*h,n,
+                                              color(Bloom,{.979,.827,.53}),{.5,.5,0}});
+                    }
+                    m.indices.insert(m.indices.end(),{v,v+1,v+2,v+2,v+3,v});
                 }
             }
             root = root + axis * (.889 * h);
@@ -414,9 +464,22 @@ void rosette(Mesh& m, Vec base, double h, Dice rng, double distance, int variant
         Vec grey = t < .13 ? Vec{.64, .427, .206} : green + Vec{.12, .15, .045} * t;
         double width = (yucca ? .042 : .104) * h * (distance > 26 ? 1.34 : 1.);
         Vec side = cross(d, up) * width;
-        leaf(m, Blade, grey * rng.between(.74, 1.23), root, tip, side,
-             (up * (1. - t) * .24 - d * .104) * h1, .025 * h, distance<9. ? 8 : close ? 5 : 3,
+        auto start=m.vertices.size();
+        leaf(m, Blade, grey * rng.between(.79, 1.19), root, tip, side,
+             (up * (1. - t) * .24 - d * .104+side*(.56*sin(5.9*i))) * h1, .025 * h,
+             distance<9. ? 8 : close ? 5 : 3,
              close ? width * (yucca?.37:.52) : 0);
+        if (close && !yucca) {
+            // A waxy blue bloom, sunburned margins and a dry apical spine.
+            for (auto j=start;j<m.vertices.size();++j) {
+                auto& v=m.vertices[j];
+                Vec c=Vec(v.material)-Vec{Blade,0.,0.};
+                double edge=fabs(v.uv.x*2.-1.);
+                if (v.uv.y==1.f) c={.297,.169,.102};
+                else c=c+Vec{.11,.009,-.051}*edge+Vec{.079,.078,.084}*(1.-edge);
+                v.material=color(Blade,c);
+            }
+        }
     }
     if (h > .47 && distance < 43 && flowering) {
         Vec bottom = base + up * (.49 * h);
@@ -495,43 +558,63 @@ void shrub(Mesh& m, Vec base, double h, uint32_t seed, double dist, double moist
     Vec lean=radial(turn+.64)*habit.between(.05,.24);
     Vec green = damp ? Vec{.145,.369,.236} + Vec{.226,.151,-.067}*habit.roll()
                      : Vec{.453, .509, .241};
-    if (!damp && rng.roll() < .43)
-        green = {.476, .574, .398};
+    bool silver=!damp && rng.roll()<.43;
     bool bloom = variant >= 0 ? variant == 33 : !damp && rng.roll() < .38;
+    bool sage=!damp && !bloom;
+    if (sage) green=silver ? Vec{.494,.573,.437} : Vec{.457,.534,.369};
+    if (bloom) green=silver ? Vec{.367,.482,.237} : Vec{.339,.468,.192};
     Vec baseColor = green * rng.between(.74, 1.1);
     int count = dist < 45 ? 15 : 8;
     for (int i = 0; i < count; i++) {
         double a = turn + 2.4 * i + habit.between(-.26,.26);
         Vec d = radial(a), side = cross(up, d);
-        double t = (i + rng.roll() * .9) / count;
+        // Alternate old low fronds and new upright shoots. Keep the same
+        // first eight branches when the distant mesh drops the rest.
+        double t = ((i*4)%15 + rng.roll()*.9)/15.;
         Vec root = base - up * (.125 * h);
         Vec p = base + (d * ((1.07 - .88 * t)*reach) + (up + lean) * (.19 + .92 * t))
                          * (h * rng.between(.79, 1.12));
-        double sweep=(fern ? .31 : .095) * (1.12-t) * habit.between(.87,1.15);
+        double sweep=(fern ? .36 : .118) * (1.12-t) * habit.between(.82,1.19);
         Vec arc = (up*sweep - d*(.09+.057*t) + side*habit.between(-.055,.055)) * h;
         Vec tint = (baseColor + Vec{.102, .086, .001} * t) * rng.between(.81, 1.16);
+        tint=tint*(.84+.17*t)+Vec{.083,.041,.009}*((1.-t)*(1.-t));
         if (fern) {
             // Outer fronds reach and droop. Younger leaves rise nearly
             // straight from the middle, without curling back on themselves.
             double width=h*(.198-.054*t)*habit.between(.84,1.12);
-            leaf(m, Fern, tint, root, p, side * width, arc, h * .067, dist<9. ? 8 : near ? 5 : 2,
+            Vec bank=unit(side+up*(.23*sin(2.*a)))*width;
+            leaf(m, Fern, tint, root, p, bank, arc, h * .067, dist<9. ? 8 : near ? 5 : 2,
                  near ? .25 * width : 0);
         } else {
-            Vec elbow = root + (p - root) * .224 + arc * .39;
+            // Expose a woody stool with separate canes at the root. The
+            // older outer stems spread before rising into the crown.
+            root=root+(d*.046+side*(.027*sin(a*5.)))*h;
+            Vec out=p-base;
+            double radius=sage ? .83 : .734;
+            p=base+out*radius+up*(h*(.194+.099*sin(a*3.1)+.136*t))
+                  +side*(h*.083*sin(a*4.));
+            arc=arc*.31+(up*(.053-.087*t)+d*(.096+.058*t)+side*(.061*cos(6.7*a)))*h;
+            Vec elbow = root + (p - root) * (.217+.054*cos(4.*a)) + arc * .29;
             if (near)
-                stem(m, Bark, {.35, .232, .138}, root, elbow, .016 * h, .006 * h, 3);
-            leaf(m, Brush, tint, near ? elbow : root, p, (side+d*.24) * (h * .237), arc * .7, h * .059,
-                 near ? 2 : 1,dist<9. ? h*.042 : 0.);
+                stem(m, Bark, {.397, .292, .197}, root, elbow, .023 * h, .008 * h, 3);
+            double width=(sage?.169:.196)*(.92+.17*cos(a*3.));
+            Vec spread=unit(side+cross(unit(p-elbow),side)*(.81*sin(4.71*a)));
+            leaf(m, Brush, tint, near ? elbow : root, p, spread*(h*width), arc * .7, h * .059,
+                 near ? 2 : 1,dist<9. ? h*.035 : 0.);
             if (near) {
-                auto q = p + side * (.25 * h) + up * ((.16-.36*t) * h);
-                leaf(m, Brush, tint * .93, elbow, q, (d + side * .37) * (.249 * h), arc * .58, h * .062,
+                auto q = p + (side*(.177+.084*cos(a*6.))-d*.252+up*(.094-.32*t))*h;
+                Vec bank=unit(cross(unit(q-elbow),side)+side*.52);
+                leaf(m, Brush, tint * .93, elbow, q, bank*(width*h), arc * .58, h * .062,
                      2);
                 if (bloom && i % 3 == 0) {
                     Vec bud=p-(p-elbow)*.108+arc*.14;
-                    flower(m,bud,p+up*(.052*h),.056*h+.007,{.998,.742,.116},a,dist<10.);
+                    auto first=m.vertices.size();
+                    flower(m,bud,p+up*(.062*h),.074*h+.007,{.998,.742,.116},a,dist<10.);
                     if(dist<10.)
-                        flower(m,bud,bud+side*(.089*h)+up*(.028*h),.049*h,
+                        flower(m,bud,bud+side*(.089*h)+up*(.068*h),.054*h,
                                {.966,.592,.104},a+.31,true);
+                    // Carry the parent twig's bend through the blossoms.
+                    for(auto j=first;j<m.vertices.size();++j) m.vertices[j].uv.z+=float(.049*h);
                 }
             }
         }
@@ -609,7 +692,11 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
     double turn = rng.roll() * tau;
     bool lush = moisture > .64;
     Vec green = moisture < .28 ? Vec{.799,.626,.354} : lush ? Vec{.237, .433, .196} : Vec{.428, .574, .201};
-    green = green * rng.between(.84, 1.18) + Vec{.115, .044, .02} * patch;
+    green = green * rng.between(.84, 1.15) + Vec{.115, .044, .02} * patch;
+    // Dry seed stalks and last season's straw cluster in the same patch.
+    // A separate seed keeps the blade positions and flowers unchanged.
+    double straw=smooth(.48,.97,hash32(seed^0x548d3abdu)/4294967296.+patch*.43);
+    green=green+(Vec{.71,.574,.268}-green)*(straw*(lush?.18:.38));
     Vec root = base - up * (.14 * h);
     bool oats = variant >= 0 ? variant == 37 : rng.roll() > .906;
     // Keep the first spray as the clump thins out. Two crossing seed-fixed
@@ -619,13 +706,13 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
     for (int i = 0; i < count; i++) {
         double a = turn + i * 2.4;
         Vec d = radial(a), side = cross(d, up);
-        Vec p = root + d * (h * rng.between(.075, .49));
+        Vec p = root + d * (h * rng.between(.035, .304));
         double size = h * rng.between(.73, 1.16);
         bool heads = i == 0 && oats;
         Species kind = heads ? Oats : (i % 2 ? Meadow : Sedge);
         Vec c = heads ? Vec{.632, .547, .272} : green * rng.between(.85, 1.13);
         if (card>=0 && !i) kind=Species(Spruce+card);
-        double width=.915;
+        double width=.867;
         if (far>0.) {
             double keep=i==2 ? 1.-far : i==1 ? 1.-smooth(51.,74.,dist) : 1.;
             if (keep<.04) continue;
@@ -643,8 +730,10 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         // Smaller overlapping blades soften the edges of each hummock.
         for (int i = 0; i < 3; i++) {
             Vec d = radial(turn + 2.1 * i);
-            Vec p = root + d * (h * .575);
-            leaf(m, Sedge, green * .955, p, p + (up * .86 + d * .255) * h, cross(d, up) * (.95 * h),
+            Vec p = root + d * (h * .403);
+            double reach=.70+.172*sin(2.1*i+turn);
+            Vec tint=green*(.84+.1*i)+Vec{.117,.068,.01}*(straw*(1.-.5*i));
+            leaf(m, Sedge, tint, p, p + (up * reach + d * .279) * h, cross(d, up) * (.739 * h),
                  d * (-.019 * h), .042 * h, dist < 15 ? 3 : 1);
         }
     }
@@ -689,8 +778,8 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         int n = 3 + int(rng.roll() * 4);
         for (int j = 0; j < n; j++) {
             Vec tip =
-                base + (radial(j * 2.4 + turn) * rng.between(.19, .79) + up * rng.between(.89, 1.47)) * h;
-            flower(m, root, tip, rng.between(.045, .078), petal, turn + j, dist < 10);
+                base + (radial(j * 2.4 + turn) * rng.between(.19, .72) + up * rng.between(.83, 1.39)) * h;
+            flower(m, root, tip, rng.between(.059, .094), petal, turn + j, dist < 10);
         }
     }
 }

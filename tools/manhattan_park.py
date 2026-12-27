@@ -115,24 +115,33 @@ def crown(m, boughs, rng):
         for i in range(sides):
             tri(top, ring[i], ring[i-1])
 
-        # Bury a third of each twig in the parent mass. The tips sweep
-        # across its surface, following the rise or droop of the branch.
+        # Overlap broad, tilted sprays on the exposed surfaces. Alternate
+        # with finer hanging fronds to break up the contour from below.
+        # Keep separate random streams so detail doesn't move the skeleton.
         # U in [-2,-1] selects the native broadleaf atlas in city.glsl.
-        for _, root, normal in sorted(exposed, reverse=True)[:11 if primary else 5]:
-            length = rng.uniform(1.13, 1.69) * (1. if primary else .85)
-            side = unit(cross(normal, (cos(phase), rng.uniform(-1., 1.), sin(phase))))
+        brush = Random(seed)
+        samples = sorted(exposed, reverse=True)[:26 if primary else 13]
+        for j, (_, root, normal) in enumerate(samples*2):
+            fine = j>=len(samples)
+            length = brush.uniform(.76,1.17) if fine else brush.uniform(1.15,1.63)
+            side = unit(cross(normal, (cos(phase), brush.uniform(-1., 1.), sin(phase))))
             sweep = cross(normal, side)
-            direction = unit(add(mul(normal, rng.uniform(.51, .94)), sweep))
-            base = sub(sub(root, mul(direction, length*.34)), mul(normal, .128))
+            drop = -.46 if fine else .11
+            direction = unit(add(add(mul(normal, brush.uniform(.61,1.14)), sweep), (0,drop,0)))
+            base = sub(sub(root, mul(direction, length*.29)), mul(normal, .072))
             quad = []
             for s, t in ((-1, 0), (1, 0), (1, 1), (-1, 1)):
-                across = mul(side, s*(.35+.101*t))
-                bow = mul(normal, .047*s*t)
+                across = mul(side, s*(.31+.164*t))
+                bow = add(mul(normal, .105*s*t), (0,-.08*t,0))
                 p = add(base, mul(add(add(across, bow), mul(direction, t)), length))
                 m.normals[p] = unit(add(m.normals[root], add(mul(across, .58), mul(sweep, .32*t-.14))))
                 quad.append(p)
             m.quad(*quad, finish, uv=((-2., 0.), (-1., 0.), (-1., 1.), (-2., 1.)))
-            phase += 2.41
+            phase += 2.39996
+        # Keep the same populations and bounds for old saves. Regenerating
+        # a nearby tree must never move the stems or their collision hull.
+        for _ in range(11 if primary else 5):
+            rng.random(); rng.random(); rng.random()
 
 
 def tree(seed, trunk, leader, shoulders, spread, rise):
@@ -160,6 +169,25 @@ def tree(seed, trunk, leader, shoulders, spread, rise):
     x, y, z = leader[0]
     boughs.append(((-1.59*x, y-.38, -2.42*z), mul(leader[1], .88), shoulders[1][4], False))
     crown(m, boughs, rng)
+    # Split the lower trunk into tapering root buttresses that meet grade.
+    for k in range(6):
+        a=.91+tau*k/6
+        distance=rng.uniform(.69,1.10)*trunk[0][3]*1.82
+        root=(cos(a)*distance,.018,sin(a)*distance)
+        elbow=(cos(a+.12)*distance*.51,.204,sin(a+.12)*distance*.51)
+        stem(m, [path[1],elbow,root], [.166,.128,.012], 5, a)
+    # Preserve the original measured extents. Old worlds store the trunk
+    # centre independently of the model, so adding a twig above the crown
+    # must not lift the tree off the ground in a previous build.
+    span={125:(10.5761461,10.699276,9.100441),968:(10.9779,9.1156435,10.240471),
+          427:(9.855507,11.6245155,9.032267),734:(10.388941,9.833474,9.797603)}[seed]
+    axes=zip(*(p for face,_ in m.faces for p in face))
+    scale=tuple(size/(max(a)-min(a)) for size,a in zip(span,axes))
+    def fit(p):
+        return tuple(s*x for s,x in zip(scale,p))
+    m.faces=[(tuple(map(fit,face)),part) for face,part in m.faces]
+    m.uvs={tuple(map(fit,face)):uv for face,uv in m.uvs.items()}
+    m.normals={fit(p):unit(tuple(x/s for x,s in zip(n,scale))) for p,n in m.normals.items()}
     return m
 
 

@@ -21,6 +21,21 @@ vec2 foliageUV(float material,vec2 st){
     return (vec2(mod(tile,4.),floor(tile*.25))+clamp(st,0.,1.))*.25;
 }
 
+// A fan catches powder across its upper surface, but hanging twigs expose
+// the green fringe. Pigment remains continuous through the filtered mips.
+vec3 evergreenColor(vec3 tint,vec2 st,float pigment,float up,float snow){
+    float reach=smoothstep(.13,.83,st.y);
+    tint*=mix(vec3(.81,.90,.97),vec3(.94,.99,.98),reach);
+    if(snow<=0.) return tint;
+    tint*=mix(vec3(1.),vec3(.64,.79,.92),snow);
+    bool horizon=st.x>1.5;
+    float top=horizon ? .48 : smoothstep(.26,.89,up);
+    float deposit=(.23+.44*top+.21*reach)*snow;
+    float weight=smoothstep(.51,.91,pigment+.64*deposit);
+    vec3 ice=mix(vec3(.48,.56,.68),vec3(.92,.944,.973),.53*reach+.47*top);
+    return mix(tint,ice,weight*deposit*1.13);
+}
+
 // One folded half-leaf, shared by the colour and shadow passes.
 bool clippedLeaf(vec2 st){
     float y=st.y;

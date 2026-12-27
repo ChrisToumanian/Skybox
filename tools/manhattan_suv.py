@@ -278,8 +278,10 @@ def _grille(m):
 def _hatch(m):
     def strip(a,lo,hi,d,mat):
         _end_band(m,-1,a,lo,hi,d,mat)
-    strip((-.737,0,.737),.89,1.086,.012,ONYX)
-    strip((-.595,0,.595),1.027,1.054,.024,TAIL)
+    # One uninterrupted smoked insert with a hairline brushed lower edge.
+    # Keep this dark when re-spraying the body or swinging the rear doors.
+    strip((-.737,0,.737),.89,1.086,.012,TYRE)
+    strip((-.595,0,.595),1.04,1.055,.024,TAIL)
     strip((-.45,0,.45),.897,.915,.029,CHROME)
     for radius,d,mat in ((.049,.029,CHROME),(.039,.033,NAVY)):
         _disc(m,lambda u,v:_end_point(-1,u,.957+v,d),radius,mat,(0,0,-1),16)
@@ -288,17 +290,25 @@ def _hatch(m):
     for s in (-1,1):
         def cuts(*a):
             return [s*x for x in a]
-        strip(cuts(.595,.737,.837,.919,.964,.991),.862,1.093,.015,TYRE)
-        strip(cuts(.595,.737,.837,.919,.964,.991,1.),1.026,1.067,.024,TAIL)
-        strip(cuts(.815,.857),.938,1.026,.025,TAIL)
-        strip(cuts(.626,.737,.815,.857),.916,.94,.026,TAIL)
-        strip(cuts(.626,.721),.879,.901,.025,WHITE)
-        strip(cuts(.881,.919,.964,.991),.922,.945,.022,TAIL)
+        strip(cuts(.595,.737,.837,.919,.964,.991,1.),.862,1.093,.015,TYRE)
+        strip(cuts(.595,.737,.837,.919,.964,.991,1.),1.032,1.063,.024,TAIL)
+        strip(cuts(.827,.854),.917,1.032,.025,TAIL)
+        strip(cuts(.854,.881,.919,.964,.991),.917,.938,.022,TAIL)
+        strip(cuts(.627,.737,.827),.919,.937,.026,TAIL)
+        strip(cuts(.628,.768),.877,.893,.025,CHROME)
+        # Fine internal light guides sit behind the main outline.
+        for u in (.644,.701,.758):
+            strip(cuts(u,u+.029),.962,1.002,.019,TAIL)
+        for u,v in ((.809,.817),(.861,.869)):
+            strip(cuts(u,v),.648,.864,.011,TYRE)
         strip(cuts(.599,.611),.534,.86,.012,TYRE)
         strip(cuts(.625,.737,.812),.509,.539,.033,TAIL)
         strip(cuts(.406,.717),.322,.431,.027,CHROME)
-        strip(cuts(.434,.691),.341,.409,.036,TYRE)
-    strip((-.73,0,.73),.441,.467,.032,CHROME)
+        strip(cuts(.423,.70),.336,.417,.036,TYRE)
+        strip(cuts(.44,.683),.346,.355,.039,NAVY)
+    strip((-.73,0,.73),.441,.457,.032,CHROME)
+    for u in (-.25,-.09,.09,.25):
+        strip((u-.012,u+.012),.282,.366,.032,TYRE)
 
 
 def _side_window(s,t,z):
@@ -457,7 +467,14 @@ def _sides(m):
             panel(.95,.977,.677+i*.038,.687+i*.038,.017,NAVY)
         panel(.975,1.164,.934,.962,.008,CHROME)
         panel(2.021,END,.942,.974,.008,AMBER)
-        panel(-END,-1.907,1.026,1.068,.008,TAIL)
+        # The return meets the lens along the same two corner stations,
+        # tapering into the belt rather than projecting a red block.
+        for a,b,d,mat in ((.904,1.089,.005,TYRE),(1.032,1.063,.011,TAIL)):
+            _face(m,mat,(s,0,0),_side_point(s,a,-END,d),_side_point(s,b,-END,d),
+                  _side_point(s,b,-1.878,d),_side_point(s,b-.016,-1.878,d))
+            _face(m,mat,(s,0,-1),_side_point(s,a,-END,d),_side_point(s,b,-END,d),
+                  _end_point(-1,s,b,.024 if mat==TAIL else .015),
+                  _end_point(-1,s,a,.024 if mat==TAIL else .015))
         start=len(m.faces)
         _mirror(m,s)
         _hinged(m,start,s)

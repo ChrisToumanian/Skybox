@@ -78,6 +78,13 @@ static void checkFacePlacement(const Planet& p, const Body& site) {
             check((hit.preview.axes.x - base.axes.x).length() < 1e-8 &&
                       (hit.preview.axes.y - base.axes.y).length() < 1e-8,
                   "mounting face must retain its orientation");
+            Hit snapped=aim(viewer,atan2(q.x,-q.z),asin(q.y),p,{base},size,placementReach,0,false,{},size);
+            check(snapped.canPlace && !hit.gridStep && snapped.gridStep==size &&
+                  (snapped.point-hit.point).length()<1.e-8 &&
+                  (snapped.gridCenter-base.center-normal*(.5*size)).length()<1.e-8 &&
+                  (snapped.preview.center-base.center-normal*size).length()<1.e-8 &&
+                  (cross(snapped.gridX,normal)-snapped.gridZ).length()<1.e-8,
+                  "grid missed the centre of a cube face or moved the picking ray");
             if (fabs(dot(normal, frame.y)) < .5) {
                 auto prop = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, {base}, 1, 7, tv);
                 auto toEye = prop.preview.axes.local(eye - prop.preview.center);
@@ -87,6 +94,29 @@ static void checkFacePlacement(const Planet& p, const Body& site) {
                       "side-mounted TV must face player and sit flush");
             }
         }
+    }
+}
+static void checkGroundGrid(const Planet& p) {
+    // A different observer, heading and elevation must pick the same cell.
+    // Include a pole, the map seam and a diagonal across three cube faces.
+    for (Vec up : {Vec{0.,1.,0.}, Vec{-1.,0.,0.}, unit({1.,1.,1.})}) {
+        const Frame patch=northFrame(up);
+        const double step=.75;
+        auto place=[&](double east, double north, double height) {
+            Vec n=unit(up*p.radius+patch.x*east+patch.z*north);
+            Body viewer{northFrame(n),n*(walkRadius(p,n)+height)};
+            return aim(viewer,east,-acos(-1.)*.5,p,{},step,placementReach,0,false,{},step);
+        };
+        const Hit first=place(.29,.18,4.), again=place(-.23,-.32,10.), next=place(.87,-.1,6.);
+        const Vec expected=up*walkRadius(p,up);
+        check(first.canPlace && again.canPlace && next.canPlace && first.gridStep==step &&
+              (first.gridCenter-expected).length()<1.e-7 &&
+              (first.preview.center-again.preview.center).length()<1.e-7 &&
+              (first.preview.center-expected-up*(.46*step)).length()<1.e-7,
+              "terrain grid moved with the viewer or missed the ground");
+        check((next.normal-unit(up*p.radius+first.gridX*step)).length()<1.e-9 &&
+              fabs(next.gridCenter.length()-walkRadius(p,next.normal))<1.e-7,
+              "adjacent grid cell missed the next terrain sample");
     }
 }
 static void checkFaceStretch(const Planet& p) {
@@ -305,8 +335,9 @@ static void checkStructuralSnapping(const Planet& p) {
         Vec eye = point + normal * 4.8;
         Body viewer{site.axes, eye - site.axes.y * 1.68};
         Vec q = site.axes.local(normal * -1.);
-        auto h = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, others, 1., 7., slot, join);
+        auto h = aim(viewer, atan2(q.x, -q.z), asin(q.y), p, others, 1., 7., slot, join, {}, join ? 1. : 0.);
         check(h.valid && h.target == base.id, "missed structural target");
+        check(!h.gridStep, "grid overrode a structural joint");
         return h;
     };
     auto at = [](const Hit& h, const Block& base, Vec delta) {
@@ -1452,6 +1483,10 @@ static void checkCanoe(const Planet& p) {
     assets[slot].half={.47,.265,2.2};
     auto hit=aim(rider,0.,-.48,p,{},1.,7.,slot);
     check(hit.canPlace && fabs(hit.point.length()-p.radius)<1.e-6,"floating canoe placement");
+    const auto snapped=aim(rider,0.,-.48,p,{},1.,placementReach,slot,false,{},1.);
+    check(snapped.canPlace && snapped.gridStep==1. && fabs(snapped.gridCenter.length()-p.radius)<1.e-6 &&
+          fabs(snapped.preview.center.length()-p.radius-canoeFreeboard)<1.e-6,
+          "snapped canoe lost flotation");
     Blocks fleet{hit.preview};
     auto& boat=fleet[0];
     boat.id=24;
@@ -1485,6 +1520,7 @@ int wmain() {
     try {
         Planet p{};
         checkTerrainBrushes();
+        checkGroundGrid(p);
         checkCanoe(p);
         checkDoorways(p);
         checkDunes(p);

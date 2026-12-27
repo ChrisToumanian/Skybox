@@ -2002,7 +2002,8 @@ static double raySolid(const Block& block, Vec origin, Vec dir, Vec& normal, dou
         return 1e9;
     return nearT;
 }
-static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, double margin = 0, bool collision = false) {
+static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, double margin = 0, bool collision = false,
+                     Block* struckPiece = nullptr) {
     if (!hasDoor(block)) return raySolid(block,origin,dir,normal,margin,collision);
     // Most camera rays miss the building entirely. Reject them before
     // testing the separate walls, door frame, floor, roof and movable leaves.
@@ -2012,7 +2013,11 @@ static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, doubl
     double first=1.e9;
     eachSolid(block,[&](const Block& piece) {
         const double t=raySolid(piece,origin,dir,face,margin,collision);
-        if (t<first) {first=t; normal=face;}
+        if (t<first) {
+            first=t;
+            normal=face;
+            if (struckPiece) *struckPiece=piece;
+        }
         return first==0.;
     });
     return first;
@@ -2097,9 +2102,44 @@ bool terrainVisible(const Planet& p, const Blocks& blocks, Vec eye, Vec center) 
     // pickSurface includes small boulders rooted on this same patch.
     return !hit.target && (!hit.valid || (hit.point-center).length2() <= 2.2*2.2);
 }
+
+// Use fixed tangent patches on the reference sphere. Rounding the direction
+// on a cube selects the same patch from any camera, including at the poles.
+// Only the final height depends on the terrain, so sculpting won't slide a row.
+static void snapGround(Hit& hit, const Planet& p, bool water) {
+    const Vec up=unit(hit.point);
+    const double divisions=std::max(16.,round(p.radius/768.));
+    const Vec cube=up*(divisions/std::max({fabs(up.x),fabs(up.y),fabs(up.z)}));
+    const Frame patch=northFrame(unit({round(cube.x),round(cube.y),round(cube.z)}));
+    const Vec local=patch.local(up);
+    const double scale=p.radius/local.y;
+    auto snap=[&](double x) { return round(x*scale/hit.gridStep)*hit.gridStep; };
+    hit.normal=unit(patch.world({snap(local.x),p.radius,snap(local.z)}));
+    hit.gridCenter=hit.normal*(water ? p.radius : walkRadius(p,hit.normal));
+    const Frame axes=orient(hit.normal,patch.x);
+    hit.gridX=axes.x;
+    hit.gridZ=axes.z;
+}
+
+static void snapFace(Hit& hit, const Block& face) {
+    // Centre the cells on this face. A single cube gets one mating point,
+    // while an even number of cells straddles the middle of a longer wall.
+    const Frame axes=orient(hit.normal,fabs(dot(hit.normal,face.axes.x))>.5 ? face.axes.z : face.axes.x);
+    const Vec delta=hit.point-face.center;
+    auto snap=[&](Vec axis) {
+        const double half=std::max(0.,round(2.*face.support(axis)/hit.gridStep)-1.)*.5;
+        const double index=round(dot(delta,axis)/hit.gridStep+half);
+        return (std::clamp(index,0.,2.*half)-half)*hit.gridStep;
+    };
+    hit.gridX=axes.x;
+    hit.gridZ=axes.z;
+    hit.gridCenter=face.center+axes.world({snap(axes.x),dot(delta,hit.normal),snap(axes.z)});
+}
+
 Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
-        double reach, int material, bool join, std::optional<int> bearing) {
+        double reach, int material, bool join, std::optional<int> bearing, double gridStep) {
     Hit h;
+    if (!join && gridStep>0.) h.gridStep=gridStep;
     // Turn in the placement plane before computing contact, clearance or flotation.
     auto turned = [&](Frame axes) {
         if (!bearing) return axes;
@@ -2120,12 +2160,14 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
                 h.valid=true;
                 h.point=o+dir*t;
                 h.normal=unit(h.point);
+                if (h.gridStep) snapGround(h,p,true);
                 auto& boat=h.preview;
                 boat.finish=material*2;
                 boat.size=size;
                 boat.center=h.normal*(p.radius+canoeFreeboard*boat.size);
                 boat.axes=turned(orient(h.normal,cross(h.normal,b.axes.forward(yaw))));
-                h.canPlace=!boat.overlaps(b.foot) && afloat(p,boat,blocks);
+                h.canPlace=(!h.gridStep || (h.gridCenter-o).length2()<=reach*reach) &&
+                           !boat.overlaps(b.foot) && afloat(p,boat,blocks);
                 return h;
             }
         }
@@ -2137,6 +2179,17 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     auto& next = h.preview;
     next.size = size;
     next.finish = material * 2;
+    if (h.gridStep) {
+        if (terrain) snapGround(h,p,false);
+        else if (h.normal.length2()<.5) return h; // Inside the target, no struck face.
+        else if (hasDoor(*found)) {
+            // A swung leaf, jamb or tower wall has its own finite surface.
+            Block piece;
+            rayBox(*found,o,dir,h.normal,0.,false,&piece);
+            snapFace(h,piece);
+        } else snapFace(h,*found);
+    }
+    const Vec point=h.gridStep ? h.gridCenter : h.point;
     // +Z is the front of all prop models, including the television glass.
     // At a vertical aim use the player's heading to resolve the singularity.
     auto facePlayer = [&](Vec up, Vec at) {
@@ -2156,14 +2209,14 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     if (next.prop() || door(material) || tower(material) || glazing(material)) {
         // Props have an independent base at the actual ray intersection.
         // Flush on a deck, slightly buried on soil so the rim doesn't float.
-        Vec up = unit(h.point);
+        Vec up = unit(point);
         if (terrain)
             h.normal = up;
         else {
             h.target = found->id;
             if (dot(h.normal, up) > .65) up = h.normal;
         }
-        next.axes = facePlayer(up, h.point);
+        next.axes = facePlayer(up, point);
         double depth = next.support(h.normal);
         if (terrain)
             depth -= size * (foliage(material) ? .012 : next.furniture() ? .022 : material == 3 ? .07 : .05);
@@ -2177,7 +2230,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
             // the player from that center and solve for a flush contact.
             double low = 0, high = next.halfExtents().length();
             for (int i = 0; i < 20; ++i) {
-                next.axes = facePlayer(up, h.point + h.normal * depth);
+                next.axes = facePlayer(up, point + h.normal * depth);
                 double required = next.support(h.normal);
                 if (fabs(required - depth) < .000001 || i == 19) break;
                 if (required > depth) low = depth;
@@ -2185,26 +2238,26 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
                 depth = (low + high) * .5;
             }
         }
-        next.center = h.point + h.normal * depth;
+        next.center = point + h.normal * depth;
     } else if (terrain) {
         // Place the base at the actual intersection. A small inset keeps a
         // thin board grounded without burying it as the slope changes.
-        h.normal = unit(h.point);
-        next.axes = turned(northFrame(h.normal));
+        h.normal = unit(point);
+        next.axes = turned(h.gridStep ? Frame{h.gridX,h.normal,h.gridZ} : northFrame(h.normal));
         double half = next.halfExtents().y;
-        next.center = h.point + h.normal * (half - std::min(.04 * size, .16 * half));
+        next.center = point + h.normal * (half - std::min(.04 * size, .16 * half));
     } else {
-        // A face sets the local axes, never the cursor's position on it.
-        // Only an explicit kit join can move a piece to a mating edge.
+        // A kit join takes precedence over a free or gridded contact.
         h.target = found->id;
         next.axes = found->axes;
         if (!join || !joinStructure(h, *found, blocks)) {
             next.axes = turned(next.axes);
-            next.center = h.point + h.normal * next.support(h.normal);
+            next.center = point + h.normal * next.support(h.normal);
         } else if (!next.withinReach(o, reach))
             return h;
     }
-    h.canPlace = (!automobile(material) || parked(p,next,blocks)) &&
+    h.canPlace = (!h.gridStep || (point-o).length2()<=reach*reach) &&
+                 (!automobile(material) || parked(p,next,blocks)) &&
                  !next.overlaps(b.foot) && (join ? canFit(next, blocks, p) : canBuildAt(next, blocks, p));
     return h;
 }

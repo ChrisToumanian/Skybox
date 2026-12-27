@@ -3,11 +3,13 @@
 #include "car_entry.hpp"
 #include "wheels.hpp"
 #include "gamepad.hpp"
+#include "xr.hpp"
 #include "wildlife_view.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
 #include "visuals.hpp"
 #include "sound.hpp"
+#include "voice.hpp"
 #include "mammal_mesh.hpp"
 #include "fish_mesh.hpp"
 #include "fauna_mesh.hpp"
@@ -173,7 +175,18 @@ public:
 class Game {
     Window win;
     Sound sound;
+    std::array<std::string,2> audioDevices{"Default","Default"};
     std::unique_ptr<Renderer> renderer;
+    std::unique_ptr<Headset> headset;
+    StereoFrame stereo;
+    VrInput vr;
+    VrOptions vrOptions;
+    bool preferVR=false, pendingVR=false;
+    int desktopZoom=followSteps;
+    double desktopPitch=0.;
+    bool presenting=false,turnHeld=false;
+    double snapYaw=0.;
+    uint32_t lastMount=0;
     Planet planet;
     Blocks blocks;
     // The simulation needs a contiguous vector. Index it by stable server ID
@@ -349,7 +362,8 @@ class Game {
         }
     } middleWalk;
     bool sprintInput() const {
-        return keys[ui.physical(VK_SHIFT)] || (middleWalk.latched && !middleWalk.held);
+        return keys[ui.physical(VK_SHIFT)] || (middleWalk.latched && !middleWalk.held) ||
+               (presenting && vr.modifier && ui.page==Page::Play && !ui.menu());
     }
     bool strafing() const {
         return ui.firstPerson || cameraButton == WM_RBUTTONDOWN || (!cameraButton && middleWalk.dragged);
@@ -492,6 +506,12 @@ class Game {
         ui.hover = 0;
     }
     void clearInput() {
+        if (ui.floatingSettings) {
+            ui.floatingSettings=ui.audioPage=ui.keyPage=ui.vrPage=false;
+            ui.naming=ui.editing=ui.selectAll=false;
+            ui.picking=ui.dropdown=-1;
+        }
+        ui.vrTyping=false;
         finishSubmittedEdit();
         releaseControls();
         ui.chatting = false;
@@ -499,12 +519,12 @@ class Game {
         ui.chatInput.clear();
         ++ui.chatRevision;
         continueId = 0;
-        ui.targetMap = false;
+        if (!ui.floatingMap) ui.targetMap = false;
     }
     void syncCursor() {
         ui.firstPerson = zoomSteps == 0;
         if (testing) return;
-        bool lock = ui.firstPerson && ui.page == Page::Play && !ui.menu() && !ui.chatting &&
+        bool lock = !headset && ui.firstPerson && ui.page == Page::Play && !ui.menu() && !ui.chatting &&
                     GetForegroundWindow() == win.hwnd;
         if (win.captured == lock) return;
         win.capture(lock);
@@ -581,6 +601,16 @@ class Game {
             uint32_t choice;
             if (file >> format >> choice && format=="wardrobe" && choice<=wardrobeMask)
                 ui.wardrobe=choice;
+            VrOptions stored;
+            bool enabled=false;
+            if (file >> format >> enabled >> stored.leftHanded >> stored.turnDegrees >> stored.smoothing &&
+                format=="openxr" && stored.valid()) {
+                preferVR=enabled;
+                vrOptions=stored;
+                std::string mic,out;
+                if (file >> format >> std::quoted(mic) >> std::quoted(out) && format=="audio")
+                    audioDevices={mic,out};
+            }
         }
     }
     bool saveProfile() {
@@ -596,14 +626,19 @@ class Game {
         file << "\nactions5";
         for (auto item : ui.shortcuts) file << ' ' << item;
         file << "\nwardrobe " << ui.wardrobe;
+        file << "\nopenxr " << preferVR << ' ' << vrOptions.leftHanded << ' '
+             << vrOptions.turnDegrees << ' ' << vrOptions.smoothing;
+        file << "\naudio " << std::quoted(audioDevices[0]) << ' ' << std::quoted(audioDevices[1]);
         file << '\n';
         file.close();
         return bool(file);
     }
     void menu(const std::string& problem = "") {
         clearInput();
+        sound.microphone({},false);
+        sound.silenceVoices();
         net.reset();
-        zoomSteps = followSteps;
+        zoomSteps = headset ? 0 : followSteps;
         ui.toolsOpen = false;
         pendingEnvironment = false;
         nextAdmin = 0;
@@ -645,6 +680,7 @@ class Game {
         auto player = ui.player;
         auto address = ui.address;
         ui = {};
+        ui.vrActive=bool(headset);
         ui.hands = hands;
         ui.shortcuts = shortcuts;
         ui.hasFlashlight = flashlight;
@@ -854,7 +890,7 @@ class Game {
             ui.page = Page::Connecting;
             ui.world = {};
             spawnCommand = false;
-            ui.inWorld = ui.flying = ui.targetMap = ui.attached = ui.tool = false;
+            ui.inWorld = ui.flying = ui.floatingMap = ui.targetMap = ui.attached = ui.tool = false;
             ui.playerOpen = ui.backpackOpen = false;
             ui.toolsOpen = pendingEnvironment = false;
             // Material slots are local to each server's asset registry.
@@ -924,6 +960,9 @@ class Game {
             analogCapable = bool(data >> capability) && capability == "ANALOG";
             adminCapable = bool(data >> capability) && capability == "ADMIN";
             terrainCapable = bool(data >> capability) && capability == "TERRAIN";
+            ui.voiceAvailable=terrainCapable && bool(data >> capability) && capability=="VOICE";
+            ui.canSnap=ui.voiceAvailable && bool(data >> capability) && capability=="SNAP";
+            if (!ui.canSnap) ui.gridSnap=false;
             planet.foliageRules.clear();
             bearing.reset();
             ui.travelPins.clear();
@@ -990,6 +1029,20 @@ class Game {
             if (action == "left") ui.speech.erase(name);
             std::string noticeText=name+" "+action;
             chatLine(L"",std::wstring(noticeText.begin(),noticeText.end()));
+        } else if (key=="VOICE" && ui.voiceAvailable) {
+            Vec pos;
+            std::string sender,encoded;
+            if (!(data>>sender>>pos>>encoded) || !validName(sender) || !ui.inWorld ||
+                ui.page==Page::Connecting || sender==sessionName) return true;
+            const Vec delta=pos-view.body.foot;
+            const double meters=delta.length();
+            const float level=voice::gain(meters);
+            if (level>0.) {
+                Vec right=presenting ? vrAxes().x : view.body.axes.world({cos(view.yaw),0,sin(view.yaw)});
+                float pan=float(dot(right,delta)/std::max(1.,meters));
+                if (sound.hear(sender,voice::decode(encoded),level,pan))
+                    ui.speaking[sender]=now()+.24;
+            }
         } else if (key == "CHAT") {
             std::string sender, text;
             if (!(data >> sender) || !validName(sender)) return false;
@@ -1147,6 +1200,14 @@ class Game {
             view.brushCenter.reset();
             renderer->reset(planet, view.body, blocks);
             checkFloor = true;
+            if (ui.vrActive) {
+                // A teleport changes local up as well as position. Spawn the
+                // open workspace at the destination on the next tracked frame.
+                drop();
+                releaseVR();
+                for (auto& p:ui.space.panels) p.open=false;
+                if (ui.floatingMap) centerMap();
+            }
             message(name, 3);
         } else if (key == "STREAMED" && ui.inWorld && !arrivingRegion) {
             regionReady = true;
@@ -1297,6 +1358,7 @@ class Game {
             ui.setHome(view.body.foot,false);
             wildlife={};
             view.wildlife=&wildlife;
+            if (ui.voiceAvailable) net->sendLine("VOICE ON");
             if (wildCapable) net->sendLine("WATCHWILD FISH");
             if (canUndo) net->sendLine("WATCHPLANTS");
             if (ui.spawnCapable) net->sendLine("WATCHSPAWN");
@@ -1342,7 +1404,7 @@ class Game {
                 carEntry={};
                 // An exit from a moving car finishes beside the door immediately.
                 // Playing the stationary exit arc would drag the player after it.
-                if (auto* car=hull(blocks,riding ? riding : boatId); car && !ui.flying && !rollingExit)
+                if (auto* car=hull(blocks,riding ? riding : boatId); car && !headset && !ui.flying && !rollingExit)
                     carEntry.begin(*car,riding ? previousPosition : foot,riding!=0,view.seconds,
                                    riding ? seat : view.self.vehicleSeat);
                 boatId=riding;
@@ -1362,7 +1424,7 @@ class Game {
                 if (riding) {
                     ui.playerOpen=ui.backpackOpen=ui.toolsOpen=false;
                     if (ui.scene()) play();
-                    zoomSteps=std::max(1,zoomSteps);
+                    zoomSteps=headset ? 0 : std::max(1,zoomSteps);
                 }
                 ui.hover=hitButton(win.w,win.h,ui.mx,ui.my,ui);
                 if (view.self.driving) {
@@ -1522,9 +1584,26 @@ class Game {
         for (auto& copy : copies) contacts.push_back(&copy);
         moveAmong(view.body,m,planet,blocks,contacts);
     }
+#include "vr_controls.inl"
     void simulate(double dt) {
         syncCursor();
         ui.chatTime = now();
+        for (auto it=ui.speaking.begin();it!=ui.speaking.end();) {
+            if (it->second<=ui.chatTime) it=ui.speaking.erase(it);
+            else ++it;
+        }
+        if (ui.micLive) {
+            for (const auto& packet:sound.capture()) {
+                if (net && ui.inWorld && ui.voiceAvailable && ui.page!=Page::Connecting && net->out.size()<4096) {
+                    net->sendLine("VOICE",voice::encode(packet));
+                    ui.speaking[sessionName]=ui.chatTime+.24;
+                }
+            }
+            if (!sound.capturing()) {
+                ui.micLive=false;
+                ui.audioIssue="Microphone disconnected. Choose a device.";
+            }
+        }
         ui.chatVisible = ui.chatTime < chatUntil;
         for (auto it = ui.speech.begin(); it != ui.speech.end();) {
             if (it->second.until <= ui.chatTime) it = ui.speech.erase(it);
@@ -1534,6 +1613,20 @@ class Game {
         view.self.clock = view.seconds;
         pad=gamepad.poll(!testing && boatId && ui.page==Page::Play && !ui.chatting && !ui.menu() &&
                           !carEntry.active(view.seconds) && GetForegroundWindow()==win.hwnd);
+        if (presenting && boatId) {
+            pad.lookX=pad.lookY=0.;
+            pad.firstPerson=false;
+            if (!carEntry.active(view.seconds)) {
+                if (vr.moveX) pad.steer=vr.moveX;
+                // Drive with the travel stick. Both triggers stay available
+                // for pointing at the cockpit and floating panels.
+                if (vr.moveY) {
+                    pad.throttle=std::max(0.,vr.moveY);
+                    pad.brake=std::max(0.,-vr.moveY);
+                }
+                pad.exit|=vr.exit;
+            }
+        }
         if (boatId) {
             if (pad.firstPerson) vehicleZoom(zoomSteps ? 0 : followSteps);
             if (pad.exit) button(ActionSlot+ui.vehicleActions()-1);
@@ -1611,7 +1704,8 @@ class Game {
         }
         if (notice < now() && ui.buildMode())
             ui.message.clear();
-        if (ui.page != Page::Play && ui.page != Page::Build) {
+        if (ui.page != Page::Play && ui.page != Page::Build &&
+            !(presenting && ui.inWorld && !boatId && ui.page!=Page::Connecting && ui.page!=Page::Welcome)) {
             if (ui.page == Page::Edit && ui.edit.handle < 0) updateCamera(dt);
             view.fade = 0;
             return;
@@ -1631,8 +1725,12 @@ class Game {
         }
         carEntry={};
         bool swimming = view.body.swimming(planet);
-        const int walkInput = ui.passenger ? 0 : forwardInput();
-        const int sideInput = ui.passenger ? 0 : keys[ui.physical('D')] - keys[ui.physical('A')];
+        // The host accepts analog vehicles but validates integer walking
+        // commands. Quantize the stick in the same frame as keyboard movement.
+        const bool stick=!boatId && std::hypot(vr.moveX,vr.moveY)>.28;
+        const int walkInput = ui.passenger ? 0 : stick ? int(std::round(vr.moveY/std::hypot(vr.moveX,vr.moveY))) : forwardInput();
+        const int sideInput = ui.passenger ? 0 : stick ? int(std::round(vr.moveX/std::hypot(vr.moveX,vr.moveY))) :
+                                                    keys[ui.physical('D')] - keys[ui.physical('A')];
         if (walkInput || sideInput || jumpPressed || swimming || ui.flying || boatId || restGoal ||
             view.body.velocity.length2()>.001 || ui.flash) {
             if (view.self.dance) dance(0);
@@ -1699,6 +1797,8 @@ class Game {
                          : view.body.swimming(planet)
                              ? keys[ui.physical(VK_SPACE)] - (keys[ui.physical(VK_CONTROL)] && !joining())
                              : int(jumpPressed);
+            if (presenting && !boatId && (m.flying || swimming))
+                m.vertical=int(vr.up)-int(vr.brake>.5 && !joining());
             m.waterJump = jumpPressed && !m.flying && !boatId && view.body.swimming(planet);
             jumpPressed = false;
             m.pitch = view.pitch;
@@ -1751,14 +1851,12 @@ class Game {
             return;
         }
         double yaw, pitch;
-        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,canoe(ui.material))) {
+        Hit current;
+        if (!pointerAim(yaw,pitch,true,current)) {
             view.fade = std::max(0., view.fade - dt * 4.7);
             if (!view.fade) view.hit = {};
             return;
         }
-        const double size = !structural(ui.material) && (ui.material < tv || building(ui.material)) ? cell : 1.;
-        Hit current = aim(view.body, yaw, pitch, planet, blocks, size,
-                          (ui.material < tv || building(ui.material)) ? reach : 7., ui.material, joining(), joining() ? std::nullopt : bearing);
         bool active = current.valid && current.preview.center.length2()>1.;
         if (active) {
             current.preview.paint = ui.material==2 && ui.canWood ? woodPaint(ui.wood) : ui.finishes[ui.material];
@@ -1767,7 +1865,11 @@ class Game {
         view.fade = std::clamp(view.fade + dt * (active ? 6. : -4.7), 0., 1.);
     }
     void draw() {
-        if (ui.page == Page::Map) {
+        if (ui.mapOpen()) {
+            if (ui.floatingMap && now()>=mapMarkerAt) {
+                mapMarkerAt=now()+.20;
+                updateMapMarker();
+            }
             ui.solarMinute = int(hourAt(planet,view.seconds)*60) % 1440;
             ui.climate=planet.weather;
             ui.localWeather=cartography::radar::at(planet,view.fronts,view.body.foot,view.seconds).band;
@@ -1785,7 +1887,7 @@ class Game {
             auto& e = ui.edit;
             if (e.handle < 0) e.shiftDown = keys[VK_SHIFT];
             if (e.handle < 0)
-                e.project(win.w, win.h, camera(), view.yaw, view.pitch);
+                projectHandles(e);
             if (renderer->editing.id != e.preview.id || renderer->editing.paint != e.preview.paint ||
                 renderer->editing.finish != e.preview.finish || renderer->editing.size != e.preview.size ||
                 (renderer->editing.stretch - e.preview.stretch).length2() > 1.e-14 ||
@@ -1867,24 +1969,30 @@ class Game {
                 // The cab follows the actual sprung chassis. Do not bank
                 // the simulation frame used to predict the next input.
                 shown.cockpit=true;
-                shown.body.axes={car->axes.x*-1.,car->axes.y,car->axes.z*-1.};
+                // Keep the headset's horizon independent of suspension,
+                // road camber and rollovers. Keep the eye in the seat.
+                if (!shown.stereo && !presenting)
+                    shown.body.axes={car->axes.x*-1.,car->axes.y,car->axes.z*-1.};
                 shown.cameraOffset=driverEye(*car,shown.self.vehicleSeat)-shown.pivot();
             }
         }
         show::danceClock(shown.self,blocks);
         for(auto& other:shown.visitors) show::danceClock(other,blocks);
-        director.play(shown,blocks);
+        preparePanels(&shown);
+        if (presenting) shown.stereo=&stereo;
+        else director.play(shown,blocks);
         renderer->draw(shown, blocks, win.w, win.h, ui);
         for (auto& pose:poses) *pose.first=pose.second;
     }
     // Build-only picking, previews and edits.
     bool buildPointerFree() const {
-        return ui.buildMode() && !view.self.restAmount && zoomSteps && ui.drag < 0 && net &&
+        return ui.buildMode() && !view.self.restAmount && (presenting ? ui.vrPointer : zoomSteps!=0) && ui.drag < 0 && net &&
                !ui.help && !ui.chatting && ui.edit.handle < 0 && ui.edit.dimension < 0 &&
-               (testing || GetForegroundWindow() == win.hwnd) &&
+               (testing || presenting || GetForegroundWindow() == win.hwnd) &&
                !ui.worldInput() && !scrolling && !ui.world.sliding &&
-               ui.mx >= 0 && ui.my >= 0 && ui.mx < win.w && ui.my < win.h &&
-               hitButton(win.w, win.h, ui.mx, ui.my, ui) == None;
+               (presenting ? ui.space.target==Pane::None :
+                (ui.mx >= 0 && ui.my >= 0 && ui.mx < win.w && ui.my < win.h &&
+                 hitButton(win.w, win.h, ui.mx, ui.my, ui) == None));
     }
     bool canPoint() const {
         return ui.page==Page::Build && !cameraButton && ui.canBuild() && buildPointerFree();
@@ -1892,11 +2000,25 @@ class Game {
     Body camera() const {
         Body result = view.body;
         result.foot = result.foot + (view.eye()-result.eye());
+        if (presenting && ui.firstPerson && view.self.driving && !carEntry.active(view.seconds)) {
+            for (const auto& car:blocks) if (car.id==boatId) {
+                result.foot=result.foot+(driverEye(car,view.self.vehicleSeat)-result.eye());
+                break;
+            }
+        }
+        if (presenting && ui.firstPerson)
+            result.foot=result.foot+rigAxes(view.body.axes,snapYaw).world(stereo.head.offset);
         return result;
     }
     // Cast through the screen pixel from the follow camera. Recheck the
     // contact from the player's eye, exactly as the server validates it.
+    Body aimCamera() const {
+        Body c=camera();
+        if (presenting && ui.space.active) c.foot=c.foot+(ui.space.source-c.eye());
+        return c;
+    }
     Vec cursorRay() const {
+        if (presenting) return ui.space.direction;
         const auto& axes = view.body.axes;
         Vec f = axes.forward(view.yaw, view.pitch);
         Vec r = axes.world({cos(view.yaw), 0, sin(view.yaw)});
@@ -1911,7 +2033,7 @@ class Game {
         // into the camera ray or drops away. Turning or walking retargets it.
         const Vec ray=cursorRay(), foot=unit(view.body.foot)*planet.radius;
         if (!brushing || (brushRay-ray).length2()>1.e-10 || (brushFoot-foot).length2()>.0004) {
-            const Hit hit=pickSurface(planet,blocks,view.eye(),ray,zoom+editReach);
+            const Hit hit=pickSurface(planet,blocks,aimCamera().eye(),ray,zoom+editReach);
             if (!hit.valid || hit.target) return;
             brushDirection=unit(hit.point);
             brushRay=ray;
@@ -1923,7 +2045,7 @@ class Game {
         if (press) {
             ++strokeId;
             brushing=true;
-            if (!testing) SetCapture(win.hwnd);
+            if (!testing && !vrDispatch) SetCapture(win.hwnd);
         }
         const double t=now();
         if (brushing && (press || t>=nextDab)) {
@@ -1937,19 +2059,37 @@ class Game {
             lastBrushRadius=ui.brushRadius;
         }
     }
-    bool pointerAim(double& yaw, double& pitch, double limit, bool water=false) const {
-        const auto& axes = view.body.axes;
-        Vec ray = axes.local(cursorRay());
-        Hit contact = aim(camera(), atan2(ray.x, -ray.z), asin(std::clamp(ray.y, -1., 1.)),
-                          planet, blocks, cell, zoom + limit,water ? ui.material : 0);
+    double pointerRange(bool placing) const {
+        if (placing && ui.canSnap) return placementReach;
+        return (ui.material<tv || building(ui.material)) ? reach : 7.;
+    }
+    bool snapping() const { return ui.canSnap && ui.gridSnap && !joining(); }
+    // Pick from the hand (or follow camera) first. The server casts from the
+    // avatar eye, so use that second hit for both preview and commit.
+    Hit pointerContact(bool placing) const {
+        const Body camera=aimCamera();
+        const double range=pointerRange(placing)+(camera.eye()-view.body.eye()).length();
+        const Vec dir=cursorRay();
+        if (!placing || !canoe(ui.material)) return pickSurface(planet,blocks,camera.eye(),dir,range);
+        const Vec ray=camera.axes.local(dir);
+        return aim(camera,atan2(ray.x,-ray.z),asin(std::clamp(ray.y,-1.,1.)),
+                   planet,blocks,cell,range,ui.material);
+    }
+    bool pointerAim(double& yaw,double& pitch,bool placing,Hit& hit) const {
+        const Hit contact=placing && presenting && vrContact ? *vrContact : pointerContact(placing);
         if (!contact.valid) return false;
-        Vec delta = contact.point - view.body.eye();
-        if (delta.length2() > limit*limit || delta.length2() < 1.e-8) return false;
-        ray = axes.local(unit(delta));
-        yaw = atan2(ray.x, -ray.z);
-        pitch = asin(std::clamp(ray.y, -1., 1.));
-        auto hit = aim(view.body, yaw, pitch, planet, blocks, cell, limit,water ? ui.material : 0);
-        return hit.valid && hit.target == contact.target && (hit.point-contact.point).length2() < .0025;
+        const double limit=pointerRange(placing);
+        Vec delta=contact.point-view.body.eye();
+        if (delta.length2()>limit*limit || delta.length2()<1.e-8) return false;
+        const Vec ray=view.body.axes.local(unit(delta));
+        yaw=atan2(ray.x,-ray.z);
+        pitch=asin(std::clamp(ray.y,-1.,1.));
+        const int item=placing ? ui.material : 0;
+        const double size=!structural(item) && (item<tv || building(item)) ? cell : 1.;
+        const bool join=placing && joining();
+        hit=aim(view.body,yaw,pitch,planet,blocks,size,limit,item,join,
+                placing && !join ? bearing : std::nullopt,placing && snapping() ? cell : 0.);
+        return hit.valid && hit.target==contact.target && (hit.point-contact.point).length2()<.0025;
     }
     // Use the hit on the door, or project through the open top onto
     // the cushion plane. The vehicle's frame works at any yaw and size.
@@ -1974,10 +2114,10 @@ class Game {
         return chosen;
     }
     uint32_t objectAtPointer(uint32_t pressed=0,int* seatOut=nullptr,CursorGlyph* cursor=nullptr) {
-        if (ui.page!=Page::Play || boatId || (ui.firstPerson && ui.menu()) || ui.chatting || ui.help ||
+        if (ui.page!=Page::Play || boatId || (!presenting && ui.firstPerson && ui.menu()) || ui.chatting || ui.help ||
             cameraButton || middleWalk.held || ui.drag>=0 || restGoal || view.self.posture ||
             carEntry.active(view.seconds) ||
-            (!testing && GetForegroundWindow()!=win.hwnd)) return 0;
+            (!testing && !presenting && GetForegroundWindow()!=win.hwnd)) return 0;
         if (!ui.firstPerson && (ui.mx<0 || ui.my<0 || ui.mx>=win.w || ui.my>=win.h ||
             hitButton(win.w,win.h,ui.mx,ui.my,ui)!=None)) return 0;
         auto interactive = [&](const Block& b) {
@@ -1989,9 +2129,10 @@ class Game {
         };
         if (std::none_of(blocks.begin(),blocks.end(),interactive)) return 0;
         const auto& axes=view.body.axes;
-        const Vec ray=ui.firstPerson ? axes.forward(view.yaw,view.pitch) : cursorRay();
+        if (presenting && (!ui.vrPointer || ui.hover!=None)) return 0;
+        const Vec ray=ui.firstPerson && !presenting ? axes.forward(view.yaw,view.pitch) : cursorRay();
         Vec local=axes.local(ray);
-        const Hit contact=aim(camera(),atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),
+        const Hit contact=aim(aimCamera(),atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),
                               planet,blocks,cell,zoom+vehicleReach+12.);
         uint32_t id=contact.target;
         if (!id) return 0;
@@ -2048,7 +2189,7 @@ class Game {
     }
     BuildPick pickBuild(bool removing) const {
         if (ui.sculpting() || !buildPointerFree() || (!removing && (!ui.canBuild() || !ui.canEdit))) return {};
-        const Vec eye=view.body.eye(), origin=camera().eye(), ray=cursorRay();
+        const Vec eye=view.body.eye(), origin=aimCamera().eye(), ray=cursorRay();
         const double limit=editReach;
         const Block* preview=ui.page==Page::Edit ? &ui.edit.preview : nullptr;
         auto contact=pickSurface(planet,blocks,origin,ray,zoom+limit,preview,true);
@@ -2120,7 +2261,8 @@ class Game {
             SetCursor(hand ? hand : LoadCursor(nullptr,IDC_ARROW));
     }
     bool joining() const {
-        return ui.page == Page::Build && ui.tool && structural(ui.material) && keys[VK_CONTROL];
+        return ui.page == Page::Build && ui.tool && structural(ui.material) &&
+               (keys[VK_CONTROL] || (presenting && vr.brake>.5));
     }
     void action(int key) {
         if (ui.sculpting()) return;
@@ -2130,13 +2272,15 @@ class Game {
         }
         if (!canPoint() || (!ui.tool && key == 0)) return;
         double yaw, pitch;
-        if (!pointerAim(yaw, pitch, (ui.material < tv || building(ui.material)) ? reach : 7.,
-                        key==0 && canoe(ui.material))) return;
+        Hit hit;
+        if (!pointerAim(yaw,pitch,key==0,hit)) return;
         auto send = [&](auto... options) {
-            if (key==0 && bearing && !joining())
-                net->sendLine("ACT",key,yaw,pitch,ui.material,options...,"TURN",*bearing);
-            else
-                net->sendLine("ACT",key,yaw,pitch,ui.material,options...);
+            auto commit=[&](auto... args) {
+                if (key==0 && snapping()) net->sendLine("ACT",key,yaw,pitch,ui.material,args...,"SNAP");
+                else net->sendLine("ACT",key,yaw,pitch,ui.material,args...);
+            };
+            if (key==0 && bearing && !joining()) commit(options...,"TURN",*bearing);
+            else commit(options...);
         };
         if (key == 0 && ui.material == 2 && ui.canWood)
             send(ui.wood);
@@ -2147,13 +2291,67 @@ class Game {
         else
             send();
     }
+    void chooseAudio() {
+        ui.audioPage=true;
+        ui.dropdown=-1;
+        ui.naming=ui.editing=ui.selectAll=false;
+        for (int i=0;i<2;++i) {
+            auto& list=ui.devices[i];
+            list=Sound::devices(i==0);
+            if (list.empty()) list.emplace_back("Default");
+            auto choice=std::find(list.begin(),list.end(),audioDevices[i]);
+            ui.selectedDevice[i]=choice==list.end() ? 0 : int(choice-list.begin());
+        }
+    }
+    void toggleMic() {
+        if (!ui.voiceAvailable || !ui.inWorld || !net) return;
+        ui.audioIssue.clear();
+        if (!sound.microphone(audioDevices[0],!ui.micLive)) {
+            ui.audioIssue="Check your microphone and Windows permissions.";
+            reportFailure(ui.audioIssue);
+        }
+        ui.micLive=sound.capturing();
+        if (!ui.micLive) ui.speaking.erase(sessionName);
+    }
     void settings(bool apply) {
+        if (apply && !ui.devices[0].empty()) {
+            auto out=ui.devices[1][ui.selectedDevice[1]];
+            auto mic=ui.devices[0][ui.selectedDevice[0]];
+            ui.audioIssue.clear();
+            if (out!=audioDevices[1] && !sound.selectOutput(out)) {
+                ui.audioPage=true;
+                ui.keyPage=false;
+                ui.audioIssue="Speaker unavailable. Choose a different output.";
+                return;
+            }
+            audioDevices={mic,out};
+            if (ui.micLive && !sound.microphone(mic,true)) {
+                ui.micLive=false;
+                ui.audioPage=true;
+                ui.keyPage=false;
+                ui.audioIssue="Microphone unavailable. Voice muted.";
+                return;
+            }
+        }
+        ui.audioPage=false;
+        ui.dropdown=-1;
+        // VR may be submitting a frame when a controller clicks Save.
+        // Switch only between frames, with no acquired eye images.
+        pendingVR=apply && ui.draftVR!=bool(headset);
+        if (pendingVR) return;
         bool rejoin = apply && ui.inWorld && ui.player != ui.draft;
+        const bool floating=ui.floatingSettings;
+        if (floating && ui.page==Page::Edit) saveEdit();
         clearInput();
         ui.naming = ui.editing = ui.selectAll = false;
-        ui.page = ui.inWorld ? Page::Paused : Page::Welcome;
+        if (!floating) ui.page = ui.inWorld ? Page::Paused : Page::Welcome;
+        syncCursor();
         if (!apply)
             return;
+        preferVR=ui.draftVR;
+        if (vrOptions.leftHanded!=ui.draftControls.leftHanded) releaseVR();
+        vrOptions=ui.draftControls;
+        ui.vrIssue.clear();
         ui.player = ui.draft;
         ui.showTags = ui.draftTags;
         ui.aa = ui.draftAA;
@@ -2188,6 +2386,7 @@ class Game {
         ui.page = Page::Edit;
         previewHistory.clear();
         ui.edit = {};
+        ui.space[Pane::Handles].open=false;
         ui.edit.preview = ui.edit.source = b;
         ui.edit.pickedPoint = point;
         ui.edit.savedStretch=b.stretch;
@@ -2196,7 +2395,7 @@ class Game {
     }
     void projectEdit() {
         auto& e = ui.edit;
-        e.project(win.w, win.h, camera(), view.yaw, view.pitch);
+        projectHandles(e);
         e.valid = canBuildAt(e.preview, blocks, planet) && !e.preview.overlaps(view.body.foot) &&
                   e.preview.withinReach(view.body.eye(), editReach);
         if (e.valid) {
@@ -2308,6 +2507,7 @@ class Game {
         view.pitch = std::clamp(view.pitch - y * .00195, -1.553, 1.553);
     }
     void setBuilding(bool enabled) {
+        if (enabled) ui.space.hidden=false;
         middleWalk = {};
         saveEdit();
         drop();
@@ -2315,12 +2515,12 @@ class Game {
         ui.help = false;
         ui.mode = 0;
         ui.terrainTool = -1;
-        ui.tool = false;
+        ui.tool = enabled && presenting && ui.attached && ui.available(ui.material);
         ui.toolsOpen = enabled;
         bearing.reset();
         turnWheel=0;
         ui.page = enabled ? Page::Build : Page::Play;
-        if (enabled && !zoomSteps) {
+        if (enabled && !zoomSteps && !presenting) {
             zoomSteps = followSteps;
             updateCamera(1.);
         }
@@ -2356,25 +2556,60 @@ class Game {
         syncCursor();
         pointer(ui.mx,ui.my);
     }
+    double mapMarkerAt=0.;
+    void updateMapMarker() {
+        const Vec n=view.body.axes.y;
+        ui.playerX=.5+atan2(n.z,n.x)/6.283185307179586;
+        ui.playerY=acos(std::clamp(n.y,-1.,1.))/3.141592653589793;
+    }
     void centerMap() {
-        auto n = view.body.axes.y;
-        ui.playerX = ui.mapX = .5 + atan2(n.z, n.x) / 6.283185307179586;
-        ui.playerY = ui.mapY = acos(std::clamp(n.y, -1., 1.)) / 3.141592653589793;
-        panMap(ui, win.w, win.h, 0, 0);
+        updateMapMarker();
+        ui.mapX=ui.playerX;
+        ui.mapY=ui.playerY;
+        panMap(ui,win.w,win.h,0,0);
+    }
+    void closeMap() {
+        ui.targetMap=ui.panning=ui.mapDragged=false;
+        if (ui.page==Page::Map) play();
+        ui.floatingMap=false;
+        ui.space[Pane::Map].open=false;
     }
     void panel(Page page) {
-        clearInput();
-        ui.help = false;
-        ui.page = page;
-        ui.hover = hitButton(win.w, win.h, ui.mx, ui.my, ui);
-        if (page == Page::Map) {
+        if (page==Page::Map && presenting && ui.inWorld) {
+            if (ui.floatingMap) return closeMap();
+            ui.floatingMap=true;
+            ui.targetMap=false;
+        } else {
+            clearInput();
+            ui.help=false;
+            ui.page=page;
+            ui.hover=hitButton(win.w,win.h,ui.mx,ui.my,ui);
+        }
+        if (page==Page::Map) {
             renderer->ui.prepareMap(planet);
             if (net) net->sendLine("SURVEY");
             // Show the whole planet when there are shared destinations.
-            ui.mapZoom = (!ui.travelPins.empty() || (ui.sharedSpawn && ui.travelCapable))
+            ui.mapZoom=(!ui.travelPins.empty() || (ui.sharedSpawn && ui.travelCapable))
                 ? 1. : std::clamp(planet.radius / 3400., 2., 128.);
             centerMap();
         }
+    }
+    void mapButton(int id) {
+        if (id==MapClose) return closeMap();
+        if (id==Teleport && ui.targetMap && ui.canTeleport && net) {
+            if (ui.page==Page::Edit) saveEdit();
+            net->sendLine("TELEPORT",ui.targetX,ui.targetY);
+            return closeMap();
+        }
+        if (id==MapView) {
+            ui.targetMap=false;
+            ui.mapDownX=ui.mx;
+            ui.mapDownY=ui.my;
+            ui.mapDragged=false;
+            ui.panning=true;
+            if (!testing && !vrDispatch) SetCapture(win.hwnd);
+        }
+        if (id==Radar) ui.radar=!ui.radar;
     }
     void mouseMotion(int dx, int dy) {
         // Track the gesture even while another button or first person owns
@@ -2415,7 +2650,7 @@ class Game {
         if (ui.panning) {
             if (ui.mapDragged)
                 panMap(ui, win.w, win.h, x - ui.mx, y - ui.my);
-            else if (abs(x - ui.mapDownX) > 4 || abs(y - ui.mapDownY) > 4) {
+            else if (abs(x - ui.mapDownX) > (presenting ? 14 : 4) || abs(y - ui.mapDownY) > (presenting ? 14 : 4)) {
                 ui.mapDragged = true;
                 panMap(ui, win.w, win.h, x - ui.mapDownX, y - ui.mapDownY);
             }
@@ -2467,7 +2702,10 @@ class Game {
     }
     void releaseItem() {
         const int id = ui.hover, item = ui.drag;
-        if (ui.dragging()) {
+        // A trigger squeeze can move the laser many pixels without ever
+        // leaving a tile. Preserve drops onto a different slot or panel.
+        const bool sameTile=vrDispatch && (ui.origin<0 ? id==Item+item : isAction(id) && id==ui.origin);
+        if (ui.dragging() && !sameTile) {
             if (isAction(id)) {
                 auto& target = ui.shortcuts[id-ActionSlot];
                 if (isAction(ui.origin)) std::swap(target,ui.shortcuts[ui.origin-ActionSlot]);
@@ -2558,7 +2796,7 @@ class Game {
             d.waiting = true;
         } else if (id == TimeBar) {
             d.sliding = true;
-            if (!testing) SetCapture(win.hwnd);
+            if (!testing && !vrDispatch) SetCapture(win.hwnd);
             changeTime(ui, win.w, win.h, ui.mx);
         } else if (id >= TimePreset && id < TimePreset + 4) {
             d.minute = presetMinutes[id - TimePreset];
@@ -2634,7 +2872,111 @@ class Game {
             CloseClipboard();
         }
     }
+    void openSettings() {
+        const bool floating=presenting && ui.inWorld;
+        if (floating && ui.page==Page::Paused) play();
+        if (!floating) clearInput();
+        ui.floatingSettings=floating;
+        if (!floating) ui.page=Page::Settings;
+        ui.draft = ui.player;
+        ui.draftTags = ui.showTags;
+        ui.draftAA = ui.aa;
+        ui.draftVR=bool(headset);
+        ui.draftControls=vrOptions;
+        ui.draftKeys = ui.bindings;
+        ui.picking = -1;
+        ui.audioPage=false;
+        ui.dropdown=-1;
+        ui.devices={};
+        ui.keyPage = ui.controllerPage = ui.vrPage = false;
+        ui.naming = ui.selectAll = true;
+        ui.editing = false;
+    }
+    void settingsButton(int id) {
+        if (id==AudioTab) {
+            if (ui.audioPage) { ui.audioPage=false; ui.dropdown=-1; }
+            else chooseAudio();
+            return;
+        }
+        if (ui.audioPage) {
+            if (id==MicSelect || id==SpeakerSelect) {
+                int i=id-MicSelect;
+                ui.dropdown=ui.dropdown==i ? -1 : i;
+                ui.deviceScroll=0;
+                ui.scrollAudio(ui.selectedDevice[i]);
+                return;
+            }
+            if (id==AudioUp || id==AudioDown) return ui.scrollAudio(id==AudioUp ? -1 : 1);
+            if (id>=AudioRow && id<AudioRow+4 && ui.dropdown>=0) {
+                int index=ui.deviceScroll+id-AudioRow;
+                if (index<int(ui.devices[ui.dropdown].size())) ui.selectedDevice[ui.dropdown]=index;
+                ui.dropdown=-1;
+                return;
+            }
+            ui.dropdown=-1;
+            if (id==KeyPanel || id==VrTab) ui.audioPage=false;
+        }
+        if (id==KeyboardTab || id==ControllerTab || id==VrTab) {
+            ui.picking=-1;
+            ui.keyPage=true;
+            ui.naming=false;
+            ui.controllerPage=id==ControllerTab;
+            ui.vrPage=id==VrTab;
+            return;
+        }
+        if (id==VrHand) { ui.draftControls.leftHanded=!ui.draftControls.leftHanded; return; }
+        if (id==VrTurn) {
+            auto& step=ui.draftControls.turnDegrees;
+            step=step==60 ? 15 : step+15;
+            return;
+        }
+        if (id==VrSteady) {
+            ui.draftControls.smoothing=(ui.draftControls.smoothing+1)%3;
+            return;
+        }
+        if (id==VrReset) { resetHead(); return; }
+        if (id == KeyPanel) {
+            ui.picking = -1;
+            ui.keyPage = !ui.keyPage;
+            ui.vrPage=ui.controllerPage=false;
+            ui.naming = !ui.keyPage;
+            return;
+        }
+        if (id == Defaults) {
+            if (ui.vrPage) { ui.draftControls={}; return; }
+            ui.draftKeys = defaultKeys;
+            ui.picking = -1;
+            return;
+        }
+        if (id >= KeyButton && id < KeyButton + int(defaultKeys.size())) {
+            ui.picking = id - KeyButton;
+            return;
+        }
+        if (id == CancelSettings || id == ApplySettings)
+            settings(id == ApplySettings);
+        else if (id == AntiAlias)
+            ui.draftAA = (ui.draftAA + 1) % 3;
+        else if (id == ToggleTags)
+            ui.draftTags = !ui.draftTags;
+        else if (id == ToggleVR) {
+            ui.draftVR=!ui.draftVR;
+            ui.vrIssue.clear();
+        }
+        else if (id == Name)
+            ui.naming = ui.selectAll = true;
+    }
     void button(int id) {
+        if (id==OpenSettings) return openSettings();
+        if (ui.mapTarget() && (id==MapClose || id==Teleport || id==MapView || id==Radar))
+            return mapButton(id);
+        if (ui.page==Page::Settings || (ui.floatingSettings && ui.space.target==Pane::Settings && !isAction(id)))
+            return settingsButton(id);
+        if (id==GridToggle && ui.canSnap && ui.buildMode() && !ui.inVehicle) {
+            ui.gridSnap=!ui.gridSnap;
+            clearPreview();
+            return;
+        }
+        if (id==MicToggle && ui.scene()) return toggleMic();
         if (ui.menu()) {
             if (id == VariantBody) return;
             if (id>=VariantSwatch && id<VariantSwatch+ui.variantCount()) {
@@ -2654,6 +2996,10 @@ class Game {
         }
         if (id == OpenWorld) return openWorld();
         if (ui.scene() && id == MenuButton) {
+            if (presenting) {
+                if (ui.floatingSettings) return settings(false);
+                return openSettings();
+            }
             saveEdit();
             return panel(Page::Paused);
         }
@@ -2666,6 +3012,20 @@ class Game {
                 else if (slot==1 && ui.drivingCar) net->sendLine("HORN");
                 else if (slot==2 && ui.drivingCar) net->sendLine("RIGHT_CAR");
                 return;
+            }
+            using Quick=UiState::Quick;
+            switch (ui.quickAction(id-ActionSlot)) {
+            case Quick::Map: return panel(Page::Map);
+            case Quick::Gear: return togglePanel(true);
+            case Quick::Build: return setBuilding(true);
+            case Quick::Fly: net->sendLine("FLY"); return;
+            case Quick::Chat:
+                keyDown(VK_RETURN);
+                ui.vrTyping=ui.chatting;
+                ui.vrCaps=false;
+                return;
+            case Quick::Center: return resetHead();
+            default: break;
             }
             int item = ui.shortcuts[id-ActionSlot];
             if (!item) {
@@ -2701,7 +3061,7 @@ class Game {
                 return;
             }
         }
-        if (ui.buildMode() || ui.menu() || isItem(id)) {
+        if (ui.buildMode() || (ui.scene() && ui.menu()) || isItem(id)) {
             if (id == AttachedItem && ui.attached)
                 id = Item + ui.material + 1;
             if (id == ClosePanel) {
@@ -2709,7 +3069,7 @@ class Game {
             } else if (id == ScrollTrack) {
                 scrolling = true;
                 scrollList(ui, win.w, win.h, ui.my);
-                if (!testing)
+                if (!testing && !vrDispatch)
                     SetCapture(win.hwnd);
             } else if (ui.showPalette() && id >= Swatch && id < Swatch + ui.colors()) {
                 unsigned choice = id - Swatch;
@@ -2764,7 +3124,7 @@ class Game {
                 if (id >= Axis && id < Axis + EditTool::handleCount) {
                     rememberPreview();
                     ui.edit.start(id - Axis, ui.mx, ui.my, keys[VK_SHIFT]);
-                    if (!testing)
+                    if (!testing && !vrDispatch)
                         SetCapture(win.hwnd);
                 } else if (id == None) {
                     saveEdit();
@@ -2780,73 +3140,8 @@ class Game {
             }
             return;
         }
-        if (ui.page == Page::Map) {
-            if (id == ClosePanel)
-                play();
-            if (id == Teleport && ui.targetMap && ui.canTeleport && net) {
-                net->sendLine("TELEPORT", ui.targetX, ui.targetY);
-                play();
-                return;
-            }
-            ui.targetMap = false;
-            if (id == MapView) {
-                ui.mapDownX = ui.mx;
-                ui.mapDownY = ui.my;
-                ui.mapDragged = false;
-                ui.panning = true;
-                if (!testing)
-                    SetCapture(win.hwnd);
-            }
-            if (id == Radar) ui.radar = !ui.radar;
-
-            return;
-        }
         if (ui.page == Page::Play)
             return;
-        if (id == OpenSettings) {
-            clearInput();
-            ui.page = Page::Settings;
-            ui.draft = ui.player;
-            ui.draftTags = ui.showTags;
-            ui.draftAA = ui.aa;
-            ui.draftKeys = ui.bindings;
-            ui.picking = -1;
-            ui.keyPage = ui.controllerPage = false;
-            ui.naming = ui.selectAll = true;
-            ui.editing = false;
-            return;
-        }
-        if (ui.page == Page::Settings) {
-            if (id==KeyboardTab || id==ControllerTab) {
-                ui.picking=-1;
-                ui.controllerPage=id==ControllerTab;
-                return;
-            }
-            if (id == KeyPanel) {
-                ui.picking = -1;
-                ui.keyPage = !ui.keyPage;
-                ui.naming = !ui.keyPage;
-                return;
-            }
-            if (id == Defaults) {
-                ui.draftKeys = defaultKeys;
-                ui.picking = -1;
-                return;
-            }
-            if (id >= KeyButton && id < KeyButton + int(defaultKeys.size())) {
-                ui.picking = id - KeyButton;
-                return;
-            }
-            if (id == CancelSettings || id == ApplySettings)
-                settings(id == ApplySettings);
-            else if (id == AntiAlias)
-                ui.draftAA = (ui.draftAA + 1) % 3;
-            else if (id == ToggleTags)
-                ui.draftTags = !ui.draftTags;
-            else if (id == Name)
-                ui.naming = ui.selectAll = true;
-            return;
-        }
         ui.editing = id == Address;
         ui.naming = id == Name;
         ui.selectAll = ui.editing || ui.naming;
@@ -2997,6 +3292,15 @@ class Game {
         }
     }
     void keyDown(int key) {
+        if (ui.floatingSettings && !ui.chatting && ui.edit.dimension<0) {
+            if (key==VK_ESCAPE) return settings(false);
+            if (ui.vrTyping && (key==VK_BACK || key==VK_DELETE)) {
+                if (key==VK_DELETE || ui.selectAll) ui.draft.clear();
+                else if (!ui.draft.empty()) ui.draft.pop_back();
+                ui.selectAll=false;
+                return;
+            }
+        }
         if (ui.scene() && !ui.chatting && (key == VK_F1 || (ui.help && key == VK_ESCAPE))) {
             finishMiddleWalk();
             if (brushing) drop();
@@ -3081,7 +3385,7 @@ class Game {
             return;
         }
         if (ui.scene() && key == 'M') {
-            saveEdit();
+            if (!presenting) saveEdit();
             panel(Page::Map);
             return;
         }
@@ -3089,7 +3393,7 @@ class Game {
             setFlashlight(!ui.flash);
             return;
         }
-        if (ui.menu() && key == VK_ESCAPE) {
+        if (ui.scene() && ui.menu() && key == VK_ESCAPE) {
             togglePanel(ui.gear());
             return;
         }
@@ -3104,7 +3408,9 @@ class Game {
             return;
         }
         if (ui.buildMode()) {
-            if (key == '1' && ui.attached)
+            if (key == '0' && ui.canSnap)
+                button(GridToggle);
+            else if (key == '1' && ui.attached)
                 button(AttachedItem);
             else if (key >= '2' && key < '2'+ui.buildSlots())
                 button(UiState::buildButton(key-'2'));
@@ -3243,10 +3549,10 @@ class Game {
             ui.world.status.clear();
             return;
         }
-        if (ui.naming && (ui.page == Page::Welcome || ui.page == Page::Settings)) {
+        if (ui.naming && (ui.page == Page::Welcome || ui.page == Page::Settings || (ui.floatingSettings && ui.vrTyping))) {
             if (c >= 128 || !(isalnum(int(c)) || c == '-' || c == '_'))
                 return;
-            auto& input = ui.page == Page::Settings ? ui.draft : ui.player;
+            auto& input = ui.settingsOpen() ? ui.draft : ui.player;
             if (ui.selectAll) {
                 input.clear();
                 ui.selectAll = false;
@@ -3362,7 +3668,7 @@ class Game {
             }
             break;
         case WM_MOUSEMOVE:
-            if (!win.captured)
+            if (!win.captured && !presenting)
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             break;
         case WM_CAPTURECHANGED:
@@ -3378,8 +3684,12 @@ class Game {
             ui.drag = ui.origin = -1;
             return 0;
         case WM_MOUSEWHEEL:
-            ui.variantItem=0;
-            if (!testing && GetForegroundWindow() != win.hwnd) return 0;
+            if (ui.settingsOpen() && ui.audioPage && (!presenting || ui.space.target==Pane::Settings)) {
+                ui.scrollAudio(-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA);
+                return 0;
+            }
+            if (!vrDispatch || !ui.mapTarget()) ui.variantItem=0;
+            if (!testing && !vrDispatch && GetForegroundWindow() != win.hwnd) return 0;
             if (ui.chatting) {
                 POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
                 ScreenToClient(win.hwnd,&p);
@@ -3392,7 +3702,7 @@ class Game {
                 }
                 return 0;
             }
-            if (ui.page == Page::Map) {
+            if (ui.mapTarget()) {
                 ui.targetMap = false;
                 // Zooming out clamps the latitude at the poles. Recover the
                 // player's latitude on the way back in unless they panned away.
@@ -3422,7 +3732,7 @@ class Game {
                 int n = wheel / WHEEL_DELTA;
                 wheel %= WHEEL_DELTA;
                 if (!n) return 0;
-                if (overDock(ui, win.w, win.h, ui.mx, ui.my)) {
+                if (overDock(ui, win.w, win.h, ui.mx, ui.my) || (vrDispatch && ui.catalog())) {
                     if (ui.catalog() && !isHand(ui.hover) && !isGarment(ui.hover) && ui.hover != Accessory &&
                         ui.hover != PlayerBody && ui.hover != PlayerClose) {
                         ui.scroll = std::clamp(ui.scroll - n, 0, ui.overflow());
@@ -3430,12 +3740,13 @@ class Game {
                     }
                 } else if (ui.sculpting()) {
                     ui.brushRadius=std::clamp(ui.brushRadius+n,minBrushRadius,maxBrushRadius);
-                } else if (ui.buildMode() && (ui.hover == BarBody || ui.hover == AttachedItem ||
+                } else if (ui.buildMode() && (ui.hover == BarBody || ui.hover == AttachedItem || ui.hover == GridToggle ||
                                                (ui.hover >= Control && ui.hover < Control+UiState::toolCount) ||
                                                (ui.hover >= TerrainButton && ui.hover < TerrainButton+UiState::terrainCount))) {
                     constexpr int count=UiState::toolCount;
                     button(Control + (ui.tool ? (n < 0 ? 0 : count-1) : ((ui.mode - n) % count + count) % count));
                 } else {
+                    if (headset || vrDispatch) return 0;
                     if (boatId) {
                         if (!carEntry.active(view.seconds)) vehicleZoom(std::clamp(zoomSteps-n,0,12));
                         return 0;
@@ -3455,7 +3766,8 @@ class Game {
             if (!win.captured && !ui.chatting && ui.page != Page::Connecting && !cameraButton) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
                 int id = ui.hover;
-                if (id!=VariantBody && !(id>=VariantSwatch && id<VariantSwatch+ui.variantCount()) &&
+                if ((!vrDispatch || ui.space.target==Pane::Bag) &&
+                    id!=VariantBody && !(id>=VariantSwatch && id<VariantSwatch+ui.variantCount()) &&
                     !(isItem(id) && id-Item==ui.variantItem))
                     ui.variantItem=0;
                 int item = -1;
@@ -3474,7 +3786,7 @@ class Game {
                     ui.drag = item;
                     ui.dragX = ui.mx;
                     ui.dragY = ui.my;
-                    if (!testing)
+                    if (!testing && !vrDispatch)
                         SetCapture(win.hwnd);
                 } else if (ui.page == Page::Play && !ui.firstPerson && id == None && !ui.worldInput()) {
                     pressedObject=objectAtPointer(0,&pressedSeat);
@@ -3482,7 +3794,7 @@ class Game {
                     beginTurn(WM_LBUTTONDOWN);
                 } else
                     button(ui.hover);
-                if (ui.page == Page::Build && !ui.tool && !ui.sculpting() && id == None && !ui.worldInput() && !cameraButton)
+                if (!vrDispatch && ui.page == Page::Build && !ui.tool && !ui.sculpting() && id == None && !ui.worldInput() && !cameraButton)
                     beginTurn(WM_LBUTTONDOWN);
             }
             return 0;
@@ -3507,14 +3819,15 @@ class Game {
             }
             if (ui.world.sliding || ui.edit.handle >= 0)
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-            if (ui.page == Page::Map && ui.panning && !ui.mapDragged) {
+            if (ui.mapTarget() && ui.panning && !ui.mapDragged) {
                 pointer(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
                 if (!ui.mapDragged && ui.hover==MapView) {
                     const int pin=ui.travelCapable ? travelPinAt(ui,win.w,win.h,ui.mx,ui.my) : -2;
                     if (pin!=-2 && net &&
                         pin==travelPinAt(ui,win.w,win.h,ui.mapDownX,ui.mapDownY)) {
+                        if (ui.page==Page::Edit) saveEdit();
                         net->sendLine("TP",pin<0 ? "Spawn" : ui.travelPins.at(pin).name);
-                        play();
+                        closeMap();
                     } else if (pin==-2 && ui.canTeleport)
                         chooseMapSpot(ui,win.w,win.h);
                 }
@@ -3544,7 +3857,7 @@ class Game {
             [[fallthrough]]; // Keep middle drag as an alternate camera control while building.
         case WM_RBUTTONDOWN:
             ui.variantItem=0;
-            if (ui.page == Page::Map) ui.targetMap = false;
+            if (ui.mapTarget()) ui.targetMap = false;
             if (ui.scene() && !win.captured && !ui.chatting && !cameraButton && ui.drag < 0 &&
                 ui.edit.handle < 0 && !ui.world.sliding && !scrolling) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
@@ -3601,13 +3914,22 @@ class Game {
         for (char c : std::string("Mesa-7"))
             character(c);
         button(ToggleTags);
+        button(VrTab);
+        button(VrHand);
+        button(VrTurn);
+        button(VrSteady);
         button(ApplySettings);
         ui.player.clear();
         ui.showTags = true;
+        vrOptions={};
         loadProfile();
-        if (ui.player != "Mesa-7" || ui.showTags)
+        if (ui.player != "Mesa-7" || ui.showTags || !vrOptions.leftHanded ||
+            vrOptions.turnDegrees!=45 || vrOptions.smoothing!=2 || preferVR)
             throw std::runtime_error("Profile did not persist");
         button(OpenSettings);
+        button(VrTab);
+        button(Defaults);
+        button(KeyPanel);
         button(ToggleTags);
         button(ApplySettings);
         ui.address = "127.0.0.1:" + std::to_string(port);
@@ -3769,6 +4091,77 @@ class Game {
             settle(6);
             if (!ui.firstPerson || zoomSteps!=0) throw std::runtime_error("Driver zoom");
             capture("cockpit");
+            // Use the controller ray and the actual cockpit panel layout,
+            // including the trigger press and release paths.
+            auto vehicleTrigger=[&](int slot,double trigger) {
+                preparePanels();
+                ui.space.target=Pane::Bar;
+                const auto pos=locate(ActionSlot+slot);
+                const Vec target=ui.space[Pane::Bar].point(GET_X_LPARAM(pos),GET_Y_LPARAM(pos));
+                const Vec hand{.16,-.18,-.24};
+                vr={};
+                vr.focused=true;
+                vr.aim={hand,unit(vrAxes().local(target-camera().eye())-hand),true};
+                vr.throttle=trigger;
+                ui.vrPointer=false;
+                trackHead(.016);
+                if (ui.space.target!=Pane::Bar || ui.hover!=ActionSlot+slot)
+                    throw std::runtime_error("VR vehicle bar pointer missed slot "+std::to_string(slot));
+                simulate(0.);
+                if (driveInput()!=0.) throw std::runtime_error("VR vehicle click affected speed");
+            };
+            {
+                // Drive and cycle the bar with the sticks. Keep a held
+                // stick from re-engaging after the runtime loses focus.
+                presenting=ui.vrActive=true;
+                vrArmed=false;
+                lastMount=boatId;
+                stereo={};
+                snapYaw=0;
+                auto stick=[&](double speed,double steer,bool focused=true) {
+                    vr={};
+                    vr.focused=focused;
+                    vr.moveY=speed; vr.moveX=steer;
+                    vr.turnY=speed>0 ? -.95 : 0;
+                    trackHead(.016);
+                    simulate(0.);
+                };
+                stick(0.,0.);
+                stick(.88,-.7);
+                if (driveInput()<.8 || steering()>-.6 || ui.vrSlot!=1)
+                    throw std::runtime_error("VR stick or vehicle hotbar");
+                stick(.88,0.,false);
+                stick(.88,0.);
+                stick(.88,0.);
+                if (driveInput()!=0.) throw std::runtime_error("VR held stick after focus loss");
+                stick(0.,0.);
+                stick(-.93,.75);
+                if (driveInput()>-.8 || steering()<.6) throw std::runtime_error("VR reverse control");
+                stick(0.,0.);
+                for (bool right:{true,false}) {
+                    vr={}; vr.focused=true;
+                    vr.aim={{},{0.,1.,0.},true};
+                    (right ? vr.throttle : vr.brake)=.9;
+                    trackHead(.016);
+                    simulate(0.);
+                    if (driveInput()!=0.) throw std::runtime_error("VR trigger became a pedal");
+                    stick(0.,0.);
+                }
+                const Vec bar=ui.space[Pane::Bar].center;
+                stereo.head.offset={.05,.01,.07};
+                stick(0.,0.);
+                if ((bar-ui.space[Pane::Bar].center).length()>.001)
+                    throw std::runtime_error("Vehicle bar moved with the headset");
+                stereo.head.offset={};
+                vehicleTrigger(1,.31);
+                vehicleTrigger(1,.95);
+                if (!vrClickSent) throw std::runtime_error("VR vehicle button not dispatched");
+                vehicleTrigger(1,0.);
+#include "stereo-gallery.inl"
+                presenting=ui.vrActive=false;
+                releaseVR();
+                report<<"PASS: VR stick driving, vehicle hotbar, trigger isolation and focus loss"<<std::endl;
+            }
             for (int key : {'A','D'}) {
                 keys[ui.physical(key)]=true;
                 settle(20);
@@ -3806,8 +4199,25 @@ class Game {
             keyDown('3');
             settle(4);
             if (!boatId) throw std::runtime_error("Righting an upright car must not exit");
-            keyDown('4');
-            waitFor([&](){return !boatId;});
+            {
+                const int oldZoom=zoomSteps;
+                const double oldPitch=view.pitch;
+                presenting=ui.vrActive=vrArmed=true;
+                stereo={};
+                ui.space={};
+                vr={}; vr.focused=true;
+                trackHead(.016);
+                vehicleTrigger(3,.95);
+                vehicleTrigger(3,0.);
+                waitFor([&](){return !boatId;});
+                presenting=ui.vrActive=false;
+                releaseVR();
+                ui.space={};
+                zoomSteps=oldZoom;
+                view.pitch=oldPitch;
+                syncCursor();
+                report<<"PASS: tracked VR vehicle Exit click and server dismount"<<std::endl;
+            }
             while (carEntry.active(view.seconds)) settle(1);
             settle(32);
             capture("parked");
@@ -3919,6 +4329,7 @@ class Game {
             report<<"PASS: moving exit, independent coast and walk on sand"<<std::endl;
             return;
         }
+#include "vr-probe.inl"
         keyDown(VK_ESCAPE);
         button(OpenSettings);
         for (char c : std::string("Ranger_8"))
@@ -4162,12 +4573,26 @@ class Game {
         if (fs::exists(home() / "test-live")) {
             const auto lines = ui.chat.size();
             const double previousUntil = chatUntil;
-            std::ofstream(home() / "ready-for-chat") << "ready";
+            auto encodedVoice=voice::encode(Sound::voiceProbe());
+            std::ofstream(home() / "ready-for-chat") << encodedVoice;
             waitFor([&] { return ui.chat.size() >= lines + 2; });
             if (ui.chat[lines].sender != L"Scout" || ui.chat[lines].body != L"Heading up to the lookout?" ||
                 ui.chat[lines+1].sender != L"Juniper" ||
                 ui.chat[lines+1].body != L"Sure, let\u2019s take the forest trail.")
                 throw std::runtime_error("Missing conversation in chat");
+            if (!ui.voiceAvailable || ui.micLive || sound.capturing()) throw std::runtime_error("Voice startup state");
+            if (!ui.speaking.count("Scout")) throw std::runtime_error("No voice from nearby live player");
+            ui.speaking.clear();
+            const std::string speech=Sound::voiceProbe();
+            auto talk=[&](double metres) {
+                std::ostringstream frame;
+                frame<<std::setprecision(17)<<"VOICE Scout "<<view.body.foot+view.body.axes.x*metres<<" "<<voice::encode(speech);
+                return receive(frame.str()) && ui.speaking.count("Scout");
+            };
+            if (speech.empty() || talk(43.) || !talk(30.48) || !talk(2.) ||
+                voice::gain(30.48)>.1f || voice::gain(30.48)<.03f)
+                throw std::runtime_error("Proximity audio");
+            report<<"PASS: synthetic voice, quiet gate, Opus playback, attenuation and cutoff"<<std::endl;
             capture("talking");
             const auto& bubbles = renderer->ui.bubbles;
             for (size_t i = 0; i < view.visitors.size(); ++i) {
@@ -4189,6 +4614,7 @@ class Game {
                 ui.speech.count("Scout") || !ui.speech.count("Juniper"))
                 throw std::runtime_error("100-character message should appear only in chat");
             if (!receive("CHAT " + sessionName + " I'll meet you there.")) throw std::runtime_error("Local speech");
+            ui.speaking[sessionName]=now()+.25;
             capture("talking-local");
             if (!bubbles.count(sessionName) || bubbles.count("Scout"))
                 throw std::runtime_error("Local speech or retired texture");
@@ -4663,6 +5089,15 @@ class Game {
         if (cross(view.hit.preview.center - view.hit.point, view.hit.normal).length() > .0001)
             throw std::runtime_error("Building preview shifted away from cursor");
         capture("placing");
+        keyDown('0');
+        simulate(.19);
+        if (!ui.gridSnap || !ui.tool || view.hit.gridStep!=cell || !view.hit.canPlace)
+            throw std::runtime_error("Missing snapped preview");
+        capture("placing-grid");
+        mouseClick(GridToggle);
+        aimAhead();
+        simulate(.19);
+        if (ui.gridSnap || view.hit.gridStep!=0. || !ui.tool) throw std::runtime_error("Grid did not disengage");
         const int beforeZoom=zoomSteps;
         const auto beforePlacementTurn=view.hit.preview.axes.x;
         dispatch(WM_KEYDOWN,VK_SHIFT,0);
@@ -4673,11 +5108,70 @@ class Game {
             view.hit.preview.paint!=3 || !view.hit.canPlace)
             throw std::runtime_error("Shift + wheel placement turn");
         report<<"PASS: two half-detents set one compass turn without zooming"<<std::endl;
-        dispatch(WM_LBUTTONDOWN, 0, MAKELPARAM(ui.mx,ui.my));
-        dispatch(WM_LBUTTONUP, 0, MAKELPARAM(ui.mx,ui.my));
+        // Place the preview with a tracked controller in first person.
+        // The earlier wheel input and yaw must survive the mode switch.
+        {
+            const double z=zoom, oldOrbit=orbit, oldYaw=view.yaw, oldPitch=view.pitch;
+            const auto offset=view.cameraOffset;
+            const bool bag=ui.backpackOpen;
+            ui.backpackOpen=false;
+            const Vec direction=view.body.axes.local(unit(view.hit.point-view.body.eye()));
+            const Vec f=Frame{}.forward(0.,asin(direction.y));
+            const Vec hand{.21,-.32,-.36};
+            const Vec target=f*(view.hit.point-view.body.eye()).length();
+            snapYaw=atan2(direction.x,-direction.z);
+            stereo={};
+            ui.space={};
+            presenting=ui.vrActive=vrArmed=true;
+            // Select directly from the VR bag. Keep it open while placing.
+            const auto expected=view.hit;
+            ui.tool=false;
+            ui.backpackOpen=true;
+            ui.variantItem=0;
+            // Settle the first-person view before spawning the world-space bag.
+            vr={}; vr.focused=true;
+            trackHead(.016);
+            ui.space.target=Pane::Bag;
+            const auto tile=locate(Item+1);
+            for (double value : {0.,.4,.8,.92,.05}) {
+                ui.vrPointer=false;
+                const Vec tilePoint=ui.space[Pane::Bag].point(GET_X_LPARAM(tile)+10,GET_Y_LPARAM(tile)+18);
+                vr={};
+                vr.focused=true;
+                vr.throttle=value;
+                vr.aim={hand,unit(vrAxes().local(tilePoint-camera().eye())-hand),true};
+                trackHead(.016);
+                if (value==.8 && ui.drag!=1)
+                    throw std::runtime_error("VR selection press: "+std::to_string(ui.hover)+" on pane "+std::to_string(int(ui.space.target)));
+            }
+            if (!ui.tool || !ui.catalog()) throw std::runtime_error("Controller block selection");
+            ui.vrPointer=false;
+            for (double trigger : {0.,.2,.5,.8,.95,.3,0.}) {
+                vr={};
+                vr.focused=true;
+                vr.throttle=trigger;
+                vr.aim={hand,unit(target-hand),true};
+                trackHead(.016);
+                if (!canPoint() || ui.space.target!=Pane::None) throw std::runtime_error("VR placement ray");
+                if (trigger==.5) {
+                    simulate(.18);
+                    if (!view.hit.canPlace || (view.hit.preview.center-expected.preview.center).length()>.001)
+                        throw std::runtime_error("VR hand ray changed preview");
+                }
+            }
+            releaseVR();
+            presenting=ui.vrActive=false;
+            ui.space={};
+            ui.backpackOpen=bag;
+            zoomSteps=beforeZoom; zoom=z; orbit=oldOrbit;
+            view.cameraOffset=offset;
+            view.yaw=oldYaw; view.pitch=oldPitch;
+            syncCursor();
+        }
         waitFor([&]() { return blocks.size() == existing + 1; });
         if ((blocks.back().center - view.hit.preview.center).length() > .001)
-            throw std::runtime_error("Server disagreed with preview");
+            throw std::runtime_error("Server disagreed with VR controller placement");
+        report<<"PASS: controller-only block selection and gradual trigger placed one replicated block"<<std::endl;
         if (blocks.back().paint!=3) throw std::runtime_error("Server lost placement paint");
         Vec aimLine = view.body.axes.local(unit(blocks.back().center - view.body.eye()));
         view.yaw = atan2(aimLine.x, -aimLine.z);
@@ -4685,6 +5179,7 @@ class Game {
         pointAt(blocks.back().center);
         simulate(.03);
         capture("placed");
+#include "vr-build-probe.inl"
         LPARAM click = pointAt(blocks.back().center);
         keyDown('E');
         keyDown(VK_TAB);
@@ -5529,7 +6024,18 @@ class Game {
                 }
                 view.seconds=saved;
                 std::sort(costs.begin(),costs.end());
-                frameCosts<<name<<'\t'<<win.w<<'\t'<<win.h<<'\t'<<total/costs.size()<<'\t'<<costs[56]<<std::endl;
+                frameCosts<<name<<'\t'<<(view.stereo?view.stereo->width:win.w)<<'\t'
+                          <<(view.stereo?view.stereo->height:win.h)<<'\t'<<total/costs.size()<<'\t'<<costs[56]<<std::endl;
+            }
+            if ((name=="lodge" || name=="villa-3") && fs::exists(folder/"motion.plan")) {
+                auto saved=view;
+                for (int sample=1;sample<=6;++sample) {
+                    view.seconds+=tick;
+                    if(sample>=4) view.body.foot=view.body.foot+view.body.axes.x*(2.8*tick);
+                    draw();
+                    renderer->ui.screenshot(win.w, win.h,folder/(name+"-frame"+std::to_string(sample)+".png"));
+                }
+                view=saved;
             }
         };
         menu();
@@ -5616,6 +6122,7 @@ class Game {
 #include "dunes.inl"
 #include "canal.inl"
 #include "catalog.inl"
+#include "collection.inl"
 #include "gear-gallery.inl"
 #include "wild-gallery.inl"
 #include "climb-gallery.inl"
@@ -6088,6 +6595,11 @@ public:
             win.h=900;
         }
         win.open(instance, callback, this, hidden);
+        const bool forceVR=!hidden && argc>1 && std::wstring(argv[1])==L"--vr";
+        if (forceVR) {
+            ++argv;
+            --argc;
+        }
         renderer = std::make_unique<Renderer>();
         if (!hidden || argc == 4)
             sound.start(hidden);
@@ -6100,10 +6612,14 @@ public:
         }
         profile = profileSlot.acquire();
         loadProfile();
+        if (audioDevices[1]!="Default" && !sound.selectOutput(audioDevices[1])) audioDevices[1]="Default";
         menu();
-        if (argc > 1) {
-            if (std::wstring(argv[1]) == L"--local" && argc > 2) {
-                std::ifstream file{fs::path(argv[2])};
+        if (forceVR || preferVR) startVR();
+        const bool local=argc>2 && std::wstring(argv[1])==L"--local";
+        if (local || argc==1) {
+                // Populate the normal connection screen from the co-installed
+                // server port. Only an explicit --local requests auto-join.
+                std::ifstream file{local ? fs::path(argv[2]) : home().parent_path()/"world.yaml"};
                 std::string line, host = "127.0.0.1", port = "25565";
                 while (std::getline(file, line)) {
                     line = line.substr(0, line.find('#'));
@@ -6116,12 +6632,16 @@ public:
                     if (line.rfind("bind:", 0) == 0 && line.substr(5) != "0.0.0.0")
                         host = line.substr(5);
                 }
-                ui.address = host + ":" + port;
-                connect(true);
-            } else {
-                ui.address = fs::path(argv[1]).u8string();
-                connect();
-            }
+                if (local) {
+                    ui.address = host + ":" + port;
+                    connect(true);
+                } else if (!port.empty() && port.size()<=5 && port.find_first_not_of("0123456789")==std::string::npos &&
+                           std::stoi(port)>0 && std::stoi(port)<=65535) {
+                    ui.address = "127.0.0.1:" + port;
+                }
+        } else {
+            ui.address = fs::path(argv[1]).u8string();
+            connect();
         }
         double previous = now();
         while (!quit) {
@@ -6134,13 +6654,20 @@ public:
             }
             if (quit)
                 break;
+            handleVR();
             double t = now(), dt = std::clamp(t - previous, 0., .12);
             previous = t;
             network();
+            trackHead(dt);
+            if (quit) break;
             simulate(dt);
             updateHandCursor();
-            if (!IsIconic(win.hwnd)) {
+            if (presenting || !IsIconic(win.hwnd)) {
                 draw();
+                if (presenting) {
+                    try { headset->end(); }
+                    catch (const std::exception& e) { vrFailure(e.what()); }
+                }
                 if (snap) {
                     snap = false;
                     fs::create_directories(home() / "photos");
@@ -6150,9 +6677,10 @@ public:
                     renderer->ui.screenshot(win.w, win.h, home() / "photos" / name);
                     message("Photo saved to photos", 3);
                 }
-                SwapBuffers(win.dc);
+                if (!IsIconic(win.hwnd)) SwapBuffers(win.dc);
             }
-            if ((ui.page != Page::Play && !ui.buildMode()) || IsIconic(win.hwnd))
+            if (headset && !presenting) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            else if (!headset && ((ui.page != Page::Play && !ui.buildMode()) || IsIconic(win.hwnd)))
                 std::this_thread::sleep_for(std::chrono::milliseconds(24));
         }
         return 0;

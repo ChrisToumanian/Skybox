@@ -31,7 +31,8 @@ def boat(launch):
         a,b=j/16-1,(j+1)/16-1
         for i in range(-7,7):
             u,v=i/7,(i+1)/7
-            finish=7
+            # The canoe has a varnished cedar interior and a darker keel.
+            finish=9 if abs(i+.5)>4 else 7
             if launch: finish=9 if abs(i+.5)>5 else 1 if abs(i+.5)>3 else 20
             girth=1.38 if launch else .625
             m.quad(pt(a,u),pt(b,u),pt(b,v),pt(a,v),finish,
@@ -104,15 +105,22 @@ def boat(launch):
                 u=i*.2
                 m.quad(plank(j,u-.006),plank(j+1,u-.006),
                        plank(j+1,u+.006),plank(j,u+.006),27)
-        # Two-tone smoked glass with a narrow band of reflected sky.
+        # Recess the cabin behind actual glazing. In profile, the seat
+        # backs and the opposite set of mullions give the panes depth.
         def pane(lo,hi,post):
             def p(x,y):
                 return tuple((a+(b-a)*x)*(1-y)+(c+(d-c)*x)*y
                              for a,b,c,d in zip(lo,hi,post(lo),post(hi)))
-            for y,h,finish in ((0,.27,7),(.27,.79,8),(.79,.86,5),(.86,1,7)):
+            for y,h,finish in ((0,.078,7),(.078,.947,0),(.947,1,7)):
                 m.quad(p(0,y),p(1,y),p(1,h),p(0,h),finish)
             m.beam(lo,post(lo),.053,.047,10)
             m.beam(p(0,.028),p(1,.028),.021,.022,11)
+        m.box((0,.732,-.104),(1.708,.017,3.782),9)
+        m.box((0,1.014,-.14),(1.598,.027,3.842),9)
+        for z in (-1.651,-.693,.285,1.134):
+            for s in (-1,1):
+                m.box((s*.462,.783,z),(.544,.169,.105),9,tilt=-.15,bevel=.031)
+                m.box((s*.462,.889,z-.016),(.269,.092,.109),21,bevel=.029)
         for s in (-1,1):
             def high(v): return s*.814,1.039,v[2]-.156
             for j in range(5):
@@ -128,6 +136,16 @@ def boat(launch):
                 sweep(m,[(s*x,pt(z/half,1)[1]-.015,z),rail],.016,11)
                 rails.append(rail)
             sweep(m,rails,.019,24,8)
+            # Short mooring line over the stern rail, with a cast eye
+            # and a two-tone fender hanging just outside the tumblehome.
+            x,z=s*1.005,-2.683
+            sweep(m,[(s*.828,.742,-2.6),(s*.834,.792,-2.6),
+                     (s*.961,.736,-2.659),(x,.659,z),(x,.524,z)],.013,23,6)
+            m.profile(x,z,[(.176,.025),(.188,.053),(.213,.077),(.242,.085),
+                           (.467,.085),(.502,.076),(.523,.048),(.525,.024)],24,10,True)
+            for y in (.244,.434):
+                m.profile(x,z,[(y,.084),(y+.007,.087),(y+.027,.087),(y+.034,.084)],8,10,True)
+            m.profile(x,z,[(.519,.031),(.552,.031),(.559,0)],11,8)
             for z in (-3.1,2.52):
                 x=s*(.671 if z<0 else .495)
                 y=pt(z/half,1)[1]
@@ -194,6 +212,20 @@ def boat(launch):
                 m.profile(side*.441,z,[(.169,.022),(.208,.032),(.222,.02),(.222,0)],11,10)
         for j in range(-3,4):
             m.box((j*.062,-.093,0),(.057,.021,2.44),9,bevel=.006)
+        # A stowed ash paddle, clear of both the centre seat and the
+        # painter. The spoon blade is cambered above the floor boards.
+        sweep(m,[(-.225,-.038,-.376),(-.197,-.054,.661),(-.196,-.047,.746)],
+              [.022,.015,.019],10,8,True)
+        sweep(m,[(-.254,-.048,.744),(-.22,-.046,.751),(-.172,-.046,.751),
+                 (-.139,-.048,.744)],[.012,.02,.02,.012],10,8,True)
+        previous=None
+        for z,w,cy in ((-.305,.018,-.039),(-.412,.035,-.042),(-.562,.076,-.05),
+                       (-.769,.082,-.045),(-.848,.069,-.036),(-.88,.038,-.024)):
+            row=[(-.215+w*i,cy+i*i*.012,z) for i in (-1.,-.18,.18,1.)]
+            if previous:
+                for j,mat in enumerate((10,23,10)):
+                    m.quad(previous[j],previous[j+1],row[j+1],row[j],mat)
+            previous=row
         # A continuous coil of braided painter in the bow footwell, with
         # a loop up to the brass fairlead. Keep the middle seat clear.
         line=[]

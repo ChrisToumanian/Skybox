@@ -11,6 +11,7 @@ layout(location=4) in vec4 paint;
 flat out vec4 coating;
 uniform vec3 eye,rightDir,upDir,front;
 uniform float aspect,scale;
+uniform vec3 principal;
 out vec3 pos,norm,mat,uv;
 out vec3 erosion;
 void main(){
@@ -21,4 +22,5 @@ void main(){
     float depth=dot(delta,front);
     gl_Position=vec4(dot(delta,rightDir)/(aspect*scale),dot(delta,upDir)/scale,
         cameraClipZ(depth),depth);
+    gl_Position.xy-=principal.xy*gl_Position.w;
 }

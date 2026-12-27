@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "spruce",
   "spawn": {
-    "biomes": ["forest", "alpine"],
+    "biomes": ["forest", "alpine", "snow"],
     "spawnrate": 2.4,
     "size": 1,
     "card": 0,

@@ -205,12 +205,12 @@ inline void drawRabbit(Mesh& mesh,Vec foot,Vec forward,Vec up,Vec coat,double ho
         {-.17,.175,-.164,.044,.057}, {-.144,.201,-.14,.029,.072},
         {-.113,.215,-.11,.023,.081}, {-.081,.219,-.079,.022,.084},
         {-.051,.217,-.048,.025,.079}, {-.022,.212,-.021,.03,.074},
-        {.002,.207,.009,.034,.068}, {.025,.205,.043,.039,.063},
-        {.045,.209,.073,.048,.061}, {.059,.222,.099,.064,.059},
-        {.076,.246,.119,.094,.056}, {.094,.26,.126,.121,.055},
-        {.112,.269,.135,.139,.056}, {.137,.273,.151,.148,.059},
-        {.157,.27,.171,.149,.058}, {.176,.263,.19,.152,.054},
-        {.193,.25,.204,.156,.048}, {.205,.235,.216,.161,.042},
+        {.002,.207,.009,.034,.066}, {.025,.209,.043,.039,.064},
+        {.045,.215,.073,.048,.068}, {.059,.225,.099,.064,.066},
+        {.076,.247,.119,.094,.062}, {.094,.265,.126,.121,.058},
+        {.112,.278,.135,.139,.061}, {.137,.284,.151,.148,.065},
+        {.157,.282,.171,.149,.064}, {.176,.275,.19,.152,.061},
+        {.193,.261,.204,.156,.053}, {.205,.24,.216,.161,.044},
         {.214,.224,.225,.169,.036}, {.222,.216,.23,.18,.029},
         {.228,.211,.232,.19,.02}, {.232,.206,.233,.197,.012},
         {.234,.202,.234,.202,0.}};
@@ -218,7 +218,13 @@ inline void drawRabbit(Mesh& mesh,Vec foot,Vec forward,Vec up,Vec coat,double ho
         Vec p=shape[k].at(x,y);
         double haunch=smooth(1.,3.,k)*(1.-smooth(6.,9.,k));
         double cheek=smooth(15.,19.,k);
-        p.x*=1.-(.197*haunch+.226*cheek)*y;
+        double ruff=smooth(7.,10.,k)*(1.-smooth(11.,14.,k));
+        p.x*=1.-(.22*haunch+.298*cheek)*y+ruff*breath*14.;
+        p.y+=.009*haunch*smooth(0.,1.,y)-.009*ruff*smooth(.28,1.,-y);
+        // Separate the two whisker pads beneath the nose and let the
+        // jaw close under them during each chew.
+        p.z+=smooth(19.,22.,k)*(1.-smooth(22.,24.,k))*smooth(.03,.28,-y)*
+             (.008*fabs(x)+.002*chew);
         p.y+=.004*x*x*haunch-.006*cheek*x*x;
         p.z+=cheek*(.005*fabs(x)-.0015)*(1.-smooth(21.,24.,k));
         constexpr Vec pivot{0.,.202,.135};
@@ -232,7 +238,7 @@ inline void drawRabbit(Mesh& mesh,Vec foot,Vec forward,Vec up,Vec coat,double ho
     auto skinStart=mesh.indices.size();
     rabbit.loft(distant?8:24,distant?11:23,[&](int j,double x,double y) {
         int k=distant?j*2:j;
-        double bib=.38*smooth(8.,11.,k)+.12*smooth(18.,21.,k);
+        double bib=.46*smooth(8.,11.,k)+.18*smooth(18.,21.,k);
         Vec fur=dye(honey,saddle,smooth(.17,.94,y));
         fur=dye(fur,cream,smooth(.36-bib,.75-bib,-y));
         // A pale circle around the eye, the dark line behind it and a
@@ -242,6 +248,9 @@ inline void drawRabbit(Mesh& mesh,Vec foot,Vec forward,Vec up,Vec coat,double ho
         fur=dye(fur,umber,.93*(1.-smooth(.42,.79,orbit)));
         double blaze=smooth(17.,22.,k)*smooth(.61,.93,y);
         fur=dye(fur,cream,.59*blaze);
+        double mask=smooth(14.,17.,k)*(1.-smooth(18.,21.,k));
+        fur=dye(fur,umber,.36*mask*(1.-smooth(.0,.265,fabs(y-.216))));
+        fur=dye(fur,cream,.65*mask*(1.-smooth(.0,.21,fabs(y-.51))));
         fur=fur*(1.-.15*smooth(11.,14.,k)*(1.-smooth(14.,17.,k))*smooth(-.2,.3,-y));
         return Sample{contour(k,x,y),fur,-1.};
     },1.58,3.41);
@@ -318,13 +327,16 @@ inline void drawRabbit(Mesh& mesh,Vec foot,Vec forward,Vec up,Vec coat,double ho
         constexpr double widths[]={0.,.014,.017,.018,.021,.023,.024,.023,.021,.017,.012,.007,0.};
         rabbit.loft(distant?6:16,distant?5:11,[&](int j,double x,double y) {
             int k=distant?j*2:j;
-            double t=k/12.,w=widths[k];
+            double t=k/12.,w=widths[k]*1.08;
+            double fold=.036*t*t*push-.029*t*t*reach-.01*pulse*t*t;
             Vec p=base+axis*(.151*t*earLength)+across*(x*w+side*.014*t*t)
-                 +hollow*(w*(.297*y-.53*x*x)+.025*t*t-.008*t);
+                 +hollow*(w*(.297*y-.63*x*x)+.025*t*t-.008*t+fold);
             Vec rim=dye(honey,umber,.89*smooth(.72,.98,t));
             Vec inside=dye(coat*.35+Vec{.397,.175,.156},Vec{.914,.623,.539},.74*t);
             double rose=smooth(.24,.77,-y)*smooth(.13,.33,t)*(1.-smooth(.80,.98,t));
-            return Sample{p,dye(rim,inside,rose),-1.};
+            Vec fur=dye(rim,inside,rose);
+            double lip=smooth(.69,.91,fabs(x))*(1.-smooth(.74,.93,t));
+            return Sample{p,dye(fur,cream,.47*lip),-1.};
         },.23,.65);
 
         // The haunch is part of the trunk. Fold the hock underneath it
@@ -368,9 +380,9 @@ inline void drawRabbit(Mesh& mesh,Vec foot,Vec forward,Vec up,Vec coat,double ho
             }
         }
         Vec watch=turn(unit({side,.207,.324}));
-        Vec pupil=contour(17,side*.981,.194)+watch*.0005;
+        Vec pupil=contour(17,side*.981,.194)+watch*.00045;
         double blink=1.-.92*smooth(.993,.9998,cos(idle*1.528));
-        critter::eye(rabbit,pupil,watch,.0106,umber,{.455,.251,.114},.96,blink,distant);
+        critter::eye(rabbit,pupil,watch,.0118,umber,{.48,.278,.147},.96,blink,distant);
         if (!distant) {
             for (int i=0;i<3;++i) {
                 Vec cheek=contour(20,side*.98,-.198)+turn({0.,.005*i,-.006*i});

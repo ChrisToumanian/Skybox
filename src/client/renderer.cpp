@@ -41,13 +41,17 @@ void detailTexture(GLuint& id, int slot, GLenum format, const std::vector<uint8_
 } // namespace
 Renderer::Renderer() {
     GenFramebuffers(1, &target);
+    GenFramebuffers(1, &eyeTarget);
+    GenFramebuffers(1, &glowTarget);
+    glGenTextures(1,&glow);
+    irradiance.init("screen.vert","irradiance.frag");
     glGenTextures(2, screen);
     bolt.init("bolt.vert","bolt.frag");
     finish.init("screen.vert", "finish.frag");
     sky.init("screen.vert", "sky.frag");
     scene.init("scene.vert", "scene.frag");
     depth.init("depth.vert", "depth.frag");
-    overlay.init("screen.vert", "ui.frag");
+    overlay.init("ui.vert", "ui.frag");
     tags.init("tags.vert", "tags.frag");
     particles.init("particles.vert", "particles.frag");
     shelter.init(512);
@@ -83,6 +87,9 @@ Renderer::Renderer() {
 }
 Renderer::~Renderer() {
     DeleteFramebuffers(1, &target);
+    DeleteFramebuffers(1, &eyeTarget);
+    DeleteFramebuffers(1, &glowTarget);
+    glDeleteTextures(1,&glow);
     glDeleteTextures(2, screen);
     DeleteVertexArrays(1, &emptyVAO);
     glDeleteTextures(1, &noiseMap);
@@ -111,6 +118,16 @@ void Renderer::resize(int w, int h) {
     }
     if (CheckFramebufferStatus(framebuffer) != 0x8CD5)
         throw std::runtime_error("Unable to create view target");
+    BindFramebuffer(framebuffer,glowTarget);
+    texture(0,glow);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,std::max(1,w/4),std::max(1,h/4),0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,clampEdge);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
+    glTexParameteri(GL_TEXTURE_2D,0x813D,5);
+    FramebufferTexture2D(framebuffer,0x8CE0,GL_TEXTURE_2D,glow,0);
+    BindFramebuffer(framebuffer,target);
 }
 void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     if (job.valid())
@@ -239,6 +256,14 @@ double Renderer::Bounds::distance2(Vec p) const {
 }
 
 Renderer::Clip Renderer::Clip::camera(const View& v, const Chart& basis, double aspect) {
+    if (v.stereo) {
+        const Frame rig=rigAxes(v.body.axes,v.stereo->turn);
+        const auto head=onPlanet(v.stereo->head,v.eye(),rig);
+        // A conservative common frustum also covers IPD, canted displays
+        // and cockpit suspension while streaming the next set of pages.
+        return {basis.toLocal(head.offset+head.axes.z*.50),basis.axes.local(head.axes.z*-1.),
+                basis.axes.local(head.axes.x),basis.axes.local(head.axes.y),1.,0.,3./viewScale};
+    }
     Vec front = basis.axes.local(v.body.axes.forward(v.yaw,v.pitch));
     Vec right = basis.axes.local(v.body.axes.world({cos(v.yaw),0,sin(v.yaw)}));
     return {basis.toLocal(v.eye()),front,right,cross(right,front),aspect,0.,v.lens};
@@ -279,6 +304,42 @@ static void splitGlass(Mesh& m, Mesh& glass) {
     m.indices.resize(solid);
 }
 
+// A pitched panel supports a drift with a rounded lip along the verge.
+// Emit it into the same static batch so it casts a matching shadow.
+static void snowCap(Mesh& m,const Planet& p,const Chart& chart,const Block& b) {
+    Vec r=b.halfExtents();
+    if (r.y>.32 || std::min(r.x,r.z)<.72 || !p.ocean) return;
+    Vec normal=b.axes.y;
+    double slope=dot(normal,unit(b.center));
+    if (fabs(slope)<.55 || fabs(slope)>.97) return;
+    const double load=snowAt(p,b.center)*smooth(.55,.72,fabs(slope));
+    if (load<.15) return;
+    if (slope<0) normal=normal*-1.;
+    Vec a=chart.axes.local(b.axes.x),n=chart.axes.local(normal),c=cross(n,a);
+    Vec top=chart.toLocal(b.center)+n*r.y;
+    int nx=std::clamp(int(r.x*1.4),3,14),nz=std::clamp(int(r.z*1.4),3,14);
+    double seed=double(hash32(b.id)%4096);
+    auto span=[&](int i,int count,double half) {
+        double sign=i<0 ? -1. : 1.;
+        if (i==-1 || i==count+1) return sign*(half+.012*load);
+        if (i==-2 || i==count+2) return sign*(half-.021);
+        return (half-.083)*(2.*i/count-1.);
+    };
+    for (int j=-2;j<=nz+2;++j) for (int i=-2;i<=nx+2;++i) {
+        double x=span(i,nx,r.x),z=span(j,nz,r.z);
+        double wave=.016*sin(x*2.1+seed)+.019*cos(z*2.4+.86*x+seed);
+        int edge=std::max({0,-i,i-nx,-j,j-nz});
+        double h=edge==2 ? -.008 : (.104+wave)*load*(edge==1?.43:1.);
+        Vec out=a*double((i>nx)-(i<0))+c*double((j>nz)-(j<0));
+        Vec dir=unit(n*(edge==2?-.5:edge==1?.60:1.)+out-a*(.034*cos(x*2.1+seed))+c*(.046*sin(z*2.4+.86*x+seed)));
+        auto k=uint32_t(m.vertices.size());
+        m.vertices.push_back({top+a*x+c*z+n*h,dir,{1.46,0,0},{x,z,h}});
+        if (i>-2 && j>-2) {
+            uint32_t prev=k-nx-5;
+            m.indices.insert(m.indices.end(),{prev-1,prev,k,k,k-1,prev-1});
+        }
+    }
+}
 void Renderer::buildBatch(Batch& batch, const Chart& basis) {
     Mesh m;
     // Chamfered building materials use 96 vertices and 324 indices per box.
@@ -301,28 +362,32 @@ void Renderer::buildBatch(Batch& batch, const Chart& basis) {
             addImported(m, basis, b, model, modelNormals);
         else
             addBlock(m, basis, b);
+        if (foliage(type) && !b.paint)
+            plants::settleSnow(m,first,snowAt(planet,b.center));
         if (architecture(type) || door(type) || (b.paint && !automobile(type))) {
             for (size_t i=first;i<m.vertices.size();++i) {
                 auto& vertex=m.vertices[i];
                 if (b.paint) vertex.paint=paints[b.paint];
                 auto& mat=vertex.material;
-                if (mat.x>4.5 && mat.x<4.7 && mat.y==0) mat.y=-1;
+                if ((architecture(type) || door(type)) && mat.x>4.5 && mat.x<4.7 && mat.y==0) mat.y=-1;
             }
         }
+        if (building(type) && !structural(type)) snowCap(m,planet,basis,b);
     }
     // Actual vertex bounds include stretched beams, imported models and
     // overhanging foliage. Allow for the vertex shader's wind displacement.
     batch.bounds = {};
-    for (const auto& v : m.vertices)
+    bool hasGlass=false;
+    for (const auto& v : m.vertices) {
         batch.bounds.include(v.pos, v.material.x >= 10 ? .02+fabs(v.uv.z)*1.4 : .02);
+        // Detect the actual material while visiting the batch. A glazed
+        // prop may be the only source of transparent faces in its cell.
+        hasGlass |= v.material.x>4.5 && v.material.x<4.7 && v.material.y<.5;
+    }
     // The clear side is blended after opaque geometry. An exterior
     // reflection needs depth so other panes and water stay behind it.
     Mesh glass;
-    if (std::any_of(batch.next.begin(),batch.next.end(),[](const Instance& item) {
-            return item.entrance || architecture(item.block.finish/2) || automobile(item.block.finish/2);
-        })) {
-        splitGlass(m,glass);
-    }
+    if (hasGlass) splitGlass(m,glass);
     batch.glass.upload(glass);
     batch.geometry.upload(m);
     batch.visible.swap(batch.next);
@@ -397,9 +462,7 @@ void Renderer::group(Batches& pages, const Chart& basis, Vec center, const Block
         if (entry) batch.next.back().block.finish&=~1;
         if (type == refreshedSlot) batch.visible.clear();
         if (lights && d < 26.*26.) {
-            const auto& name=assets[type].name;
-            const bool fixture=name=="Copper Pendant" || name=="Rattan Pendant" ||
-                               name=="Path Lantern" || name=="Hurricane Lantern" || name=="Pierced Lantern";
+            const bool fixture=furniture.emitter(type)!=nullptr;
             if (type==3 || fixture || (b.furniture() && assets[type].ready && b.finish%2==0))
                 lights->push_back(&b);
         }
@@ -495,12 +558,13 @@ void Renderer::changed(const Blocks& blocks, int refreshedSlot) {
     std::vector<const Block*> lights;
     group(batches, chart, lastCenter, blocks, refreshedSlot, &lights);
     activePending = true;
-    std::sort(lights.begin(), lights.end(), [&](auto a, auto b) {
-        return (chart.toLocal(a->center) - lastCenter).length2() <
-               (chart.toLocal(b->center) - lastCenter).length2();
+    int count = std::min(8, int(lights.size()));
+    std::partial_sort(lights.begin(),lights.begin()+count,lights.end(),[&](auto a,auto b) {
+        const double x=(chart.toLocal(a->center)-lastCenter).length2();
+        const double y=(chart.toLocal(b->center)-lastCenter).length2();
+        return x==y ? a->id<b->id : x<y;
     });
     scene.use();
-    int count = std::min(8, int(lights.size()));
     screenLights.fill(0);
     scene.set("lampCount", count);
     for (int i = 0; i < count; ++i) {
@@ -512,6 +576,7 @@ void Renderer::changed(const Blocks& blocks, int refreshedSlot) {
         Vec offset = screenLight                ? Vec{-.083, .045, .37}
                      : diffuser(b.finish / 2) ? Vec{0, .17, 0}
                                                 : b.finish/2==3 ? Vec{0, .265, 0} : Vec{};
+        if (auto* source=furniture.emitter(b.finish/2)) offset=*source;
         scene.set(("lampPos" + slot).c_str(), chart.toLocal(b.center + b.axes.world(offset) * b.size));
         scene.set(("lampDir" + slot).c_str(), screenLight ? chart.axes.local(b.axes.z) : Vec{});
         Vec tint = diffuser(b.finish / 2) ? Vec{1.12, .448, .162}
@@ -531,11 +596,26 @@ void Renderer::lighting(const Program& p) {
     p.set("cityCover",cityCover);
     p.set("weather", weather);
     p.set("radius", planet.ocean ? planet.radius : 0.);
+    if (p.id==finish.id || p.id==particles.id) {
+        // Anchor waves to world space. Split the phase on the CPU so a
+        // floating-origin change cannot rotate or restart the sea.
+        auto wave=[&](const char* uniform,Vec axis) {
+            Vec dir=chart.axes.local(axis);
+            const Vec waterOrigin=unit(chart.origin)*planet.radius;
+            p.set(uniform,Vec{dir.x,dir.z,remainder(dot(waterOrigin,axis),6.283185307179586)});
+        };
+        wave("windA",{.74,.31,-.19});
+        wave("windB",{-.39,1.06,.62});
+        wave("windC",{.91,.43,1.79});
+    }
 }
 void Renderer::project(const Program& p, const View& v, double aspect) {
     Vec eye=v.eye();
     Frame frame=v.body.axes;
-    if (v.cockpit) {
+    // In stereo the tracked hands and both eyes share the predicted,
+    // unbanked rig and seat offset. A second suspension transform here
+    // would move the visible controls away from their hit tests.
+    if (v.cockpit && !lensEye) {
         auto it=drivers.find(v.self.seatId);
         if (it!=drivers.end() && it->second.suspension.chassis.id) {
             const auto& car=it->second.suspension.chassis;
@@ -543,13 +623,24 @@ void Renderer::project(const Program& p, const View& v, double aspect) {
             eye=driverEye(car,v.self.vehicleSeat);
         }
     }
-    Vec front = chart.axes.local(frame.forward(v.yaw, v.pitch));
-    Vec right = chart.axes.local(frame.world({cos(v.yaw), 0, sin(v.yaw)}));
+    double slope=viewScale*v.lens;
+    if (lensEye) {
+        projected=onPlanet(*lensEye,eye,rigAxes(frame,v.stereo->turn));
+        slope=(lensEye->top-lensEye->bottom)*.5;
+        aspect=(lensEye->right-lensEye->left)*.5/slope;
+    } else {
+        const Vec front=frame.forward(v.yaw,v.pitch);
+        const Vec right=frame.world({cos(v.yaw),0,sin(v.yaw)});
+        projected={eye,{right,cross(right,front),front*-1.}};
+    }
+    const Vec front=chart.axes.local(projected.axes.z*-1.);
+    const Vec right=chart.axes.local(projected.axes.x);
+    p.set("principal",lensEye ? lensEye->projection() : Vec{});
     p.set("front", front);
     p.set("rightDir", right);
     p.set("upDir", cross(right, front));
-    p.set("eye", chart.toLocal(eye));
-    p.set("scale", viewScale*v.lens);
+    p.set("eye", chart.toLocal(projected.offset));
+    p.set("scale", slope);
     p.set("aspect", aspect);
     lighting(p);
 }
@@ -1023,8 +1114,15 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             }
         }
     }
+    // Advance animation, mesh streaming, vehicle suspension and shadows just
+    // once per display time. Reuse intermediate color/depth between the eyes.
+    const int mirrorW=w,mirrorH=h;
+    if (v.stereo) { w=v.stereo->width; h=v.stereo->height; }
+    for (int side=0;side<(v.stereo ? 2 : 1);++side) {
+    lensEye=v.stereo ? &v.stereo->eyes[side] : nullptr;
     BindFramebuffer(framebuffer, target);
-    int rw = state.aa == 2 ? w * 3 / 2 : w, rh = state.aa == 2 ? h * 3 / 2 : h;
+    bool supersample=state.aa==2 && !lensEye;
+    int rw = supersample ? w * 3 / 2 : w, rh = supersample ? h * 3 / 2 : h;
     if (rw != width || rh != height)
         resize(rw, rh);
     glViewport(0, 0, rw, rh);
@@ -1175,16 +1273,20 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         const double lensHeight=trail ? .846 : suv ? .992 : .763;
         const Vec origin=car.center+car.axes.z*(r.z+.03*car.size)+car.axes.y*(lensHeight*car.size-r.y);
         scene.set(("headOrigin"+slot).c_str(),chart.toLocal(origin));
+        const Vec rear=car.center-car.axes.z*(r.z+.015*car.size)+car.axes.y*(lensHeight*car.size-r.y);
+        scene.set(("tailOrigin"+slot).c_str(),chart.toLocal(rear));
         scene.set(("headAxis"+slot).c_str(),chart.axes.local(car.axes.z)*car.size);
         scene.set(("headSide"+slot).c_str(),chart.axes.local(car.axes.x)*(trail ? .596 : .64));
     }
-    for (const auto& item:boatCache)
-        if (automobile(item.block.finish/2) && editing.id!=item.block.id)
-            tracks.follow(item.block,planet,blocks,v.body.foot,clock);
-    if (!v.studio && !state.flying && v.body.velocity.length2()<.001)
-        tracks.walk(v.self,planet,blocks,v.body.foot,clock);
-    for (const auto& peer : v.visitors)
-        tracks.walk(peer,planet,blocks,v.body.foot,clock);
+    if (!side) {
+        for (const auto& item:boatCache)
+            if (automobile(item.block.finish/2) && editing.id!=item.block.id)
+                tracks.follow(item.block,planet,blocks,v.body.foot,clock);
+        if (!v.studio && !state.flying && v.body.velocity.length2()<.001)
+            tracks.walk(v.self,planet,blocks,v.body.foot,clock);
+        for (const auto& peer : v.visitors)
+            tracks.walk(peer,planet,blocks,v.body.foot,clock);
+    }
     tracks.bind(scene,chart,v.body.foot,clock);
     texture(6,travelerShadow.depth);
     scene.set("travelerMap",6);
@@ -1271,18 +1373,40 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         preview.draw();
         glDepthFunc(reversedZ() ? GL_GREATER : GL_LESS);
     }
-    BindFramebuffer(framebuffer, 0);
+    if (planet.ocean && !v.studio) {
+        BindFramebuffer(framebuffer,glowTarget);
+        glViewport(0,0,std::max(1,rw/4),std::max(1,rh/4));
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        irradiance.use();
+        texture(0,screen[0]);
+        irradiance.set("sceneTex",0);
+        irradiance.set("daylight",air.x);
+        BindVertexArray(emptyVAO);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        texture(0,glow);
+        GenerateMipmap(GL_TEXTURE_2D);
+    }
+    BindFramebuffer(framebuffer, lensEye ? eyeTarget : 0);
+    if (lensEye) {
+        FramebufferTexture2D(framebuffer,0x8CE0,GL_TEXTURE_2D,lensEye->texture,0);
+        if (CheckFramebufferStatus(framebuffer)!=0x8CD5)
+            throw std::runtime_error("Incomplete OpenXR eye framebuffer");
+    }
     glViewport(0, 0, w, h);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     finish.use();
-    finish.set("aa", state.aa);
+    texture(3,glow);
+    finish.set("glow",3);
+    finish.set("aa", lensEye ? 1 : state.aa);
     project(finish, v, aspect);
     if (v.studio) finish.set("radius",0.);
     texture(2, noiseMap);
     finish.set("grain", 2);
-    finish.set("altitude", v.eye().length() - planet.radius);
-    finish.set("radial", chart.axes.local(unit(v.eye())));
+    const Vec optical= lensEye ? projected.offset : v.eye();
+    finish.set("altitude", optical.length() - planet.radius);
+    finish.set("radial", chart.axes.local(unit(optical)));
     texture(0, screen[0]);
     texture(1, screen[1]);
     finish.set("sceneTex", 0);
@@ -1298,21 +1422,35 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         finish.set("brushScale",planet.radius/point.length());
         finish.set("brushTint",Vec{double(tint>>16&255),double(tint>>8&255),double(tint&255)}/255.);
     }
+    const bool grid=state.page==Page::Build && state.tool && state.gridSnap &&
+                    v.hit.valid && v.hit.gridStep>0. && v.fade>.002;
+    finish.set("gridStep",grid ? v.hit.gridStep : 0.);
+    if (grid) {
+        const auto& hit=v.hit;
+        const bool water=planet.ocean && canoe(state.material) && fabs(hit.gridCenter.length()-planet.radius)<.001;
+        finish.set("gridSurface",hit.target ? 1 : water ? 2 : 0);
+        finish.set("gridFade",v.fade);
+        finish.set("gridCenter",chart.toLocal(hit.gridCenter));
+        finish.set("gridNormal",chart.axes.local(hit.normal));
+        finish.set("gridX",chart.axes.local(hit.gridX));
+        finish.set("gridZ",chart.axes.local(hit.gridZ));
+    }
     BindVertexArray(emptyVAO);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    texture(3,foliageMap);
     glEnable(GL_BLEND);
     // A flake a metre from the eye is in front of distant fog, even
     // when the pixel behind it is sky. Compare against resolved scene
     // depth after aerial perspective, then blend at output resolution.
-    double level = v.eye().length() - planet.radius;
+    double level = optical.length() - planet.radius;
     if (!v.studio && (rain > .01 || sprayCount || puffCount || (planet.ocean && level < .25))) {
         particles.use();
         project(particles, v, aspect);
         texture(6, shelter.depth);
         particles.set("shelter", 6);
-        particles.set("pixelScale", 2. * viewScale / h);
+        particles.set("pixelScale", (lensEye ? lensEye->top-lensEye->bottom : 2.*viewScale)/h);
         particles.set("altitude", level);
-        particles.set("radial", chart.axes.local(unit(v.eye())));
+        particles.set("radial", chart.axes.local(unit(optical)));
         BindVertexArray(emptyVAO);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         particles.set("viewport",Vec{double(w),double(h),0.});
@@ -1361,20 +1499,73 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     cameraDepth(false);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     ActiveTexture(texture0);
-    if (state.page == Page::Play && planet.avatars &&
-        ((state.showTags && !v.visitors.empty()) || !state.speech.empty() || !ui.bubbles.empty()))
+    const bool desktopTags = !lensEye && ((state.showTags && !v.visitors.empty()) ||
+                                         !state.speech.empty() || !ui.bubbles.empty());
+    if (state.page == Page::Play && planet.avatars && (desktopTags || !state.speaking.empty()))
     {
-        Body camera = v.body;
-        // The view pivot drops when seated and follows the scaled hull.
-        camera.foot = camera.foot + (v.eye()-camera.eye());
-        ui.drawTags(w, h, camera, v.yaw, v.pitch, v.visitors, thirdPerson ? &v.self : nullptr,
+        ui.drawTags(w, h, projected, lensEye, v.lens, v.visitors, thirdPerson ? &v.self : nullptr,
                     state, tags);
     }
-    ui.draw(w, h, state, blocks);
+    ui.draw(mirrorW, mirrorH, state, blocks);
     overlay.use();
     overlay.set("atlas", 0);
     BindVertexArray(emptyVAO);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    overlay.set("pointerState",Vec{-2,0,0});
+    if (!lensEye) {
+        overlay.set("stereo",0);
+        glDrawArrays(GL_TRIANGLES,0,3);
+    } else {
+        const auto& e=*lensEye;
+        const auto& axes=projected.axes;
+        overlay.set("stereo",1);
+        overlay.set("principal",e.projection());
+        overlay.set("focal",Vec{2./(e.right-e.left),2./(e.top-e.bottom),0.});
+        auto quad=[&](Vec center,Vec x,Vec y) {
+            overlay.set("center",axes.local(center-projected.offset));
+            overlay.set("basisX",axes.local(x));
+            overlay.set("basisY",axes.local(y));
+            glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+        };
+        const auto& desk=state.space;
+        std::array<int,paneCount> order{};
+        int count=0;
+        auto panelDistance=[&](int i){return (desk.panels[i].center-projected.offset).length2();};
+        for (int i=1;i<paneCount;++i) {
+            const auto& p=desk.panels[i];
+            if (p.open && dot(projected.offset-p.center,p.axes.z)>.015 && panelDistance(i)<40000.)
+                order[count++]=i;
+        }
+        std::sort(order.begin(),order.begin()+count,[&](int a,int b) {return panelDistance(a)>panelDistance(b);});
+        for (int j=0;j<count;++j) {
+            int i=order[j];
+            const auto& p=desk.panels[i];
+            glBindTexture(GL_TEXTURE_2D,ui.panelTextures[i]);
+            quad(p.center,p.axes.x*(p.w*p.pixel),p.axes.y*(p.h*p.pixel));
+        }
+        if (state.vrPointer) {
+            const double size=(desk.cursor-projected.offset).length()*.052;
+            overlay.set("stereo",2);
+            overlay.set("panelAspect",1.);
+            overlay.set("pointerState",Vec{.5,.5,state.vrDelete>0 ? 2.+state.vrDelete :
+                         state.vrPressed || desk.canGrab ? 1. :
+                         desk.target!=Pane::None || state.crosshairAction!=CursorGlyph::Count ? .5 : 0.});
+            quad(desk.cursor,axes.x*size,axes.y*size);
+        }
+        if (side==0) {
+            BindFramebuffer(0x8CA9,0);
+            const int span=std::min(h,int(w/aspect));
+            const int wide=std::min(w,int(h*aspect));
+            BlitFramebuffer((w-wide)/2,(h-span)/2,(w+wide)/2,(h+span)/2,
+                            0,0,mirrorW,mirrorH,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+            BindFramebuffer(framebuffer,eyeTarget);
+        }
+    }
     glDisable(GL_BLEND);
+    if (lensEye) {
+        FramebufferTexture2D(framebuffer,0x8CE0,GL_TEXTURE_2D,0,0);
+        BindFramebuffer(framebuffer,0);
+    }
+    }
+    lensEye=nullptr;
 }
 } // namespace skybox

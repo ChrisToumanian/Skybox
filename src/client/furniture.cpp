@@ -2,6 +2,7 @@
 #include "mammal_mesh.hpp"
 #include "fish.hpp"
 #include "model_shade.hpp"
+#include "model_edges.hpp"
 #include "wheels.hpp"
 #include "doors.hpp"
 #include "plants.hpp"
@@ -61,10 +62,10 @@ bool readModel(Mesh& mesh, const Asset& asset, std::istream& file, uint32_t leng
             v.material = {5. + ((rgb >> 16) & 255) / 256., ((rgb >> 8) & 255) / 255., (rgb & 255) / 255.};
         } else {
             if (asset.kind == 2)
-                part = 4;
+                part = part==3 ? 5 : part==2 ? 6 : 4;
             if (part == 0 && v.pos.x > .225f && v.pos.y < 0 && v.pos.z > .30f)
                 v.uv.z = 1;
-            if (part == 4)
+            if (part >= 4)
                 v.uv = v.pos;
             v.material = {9.3, double(part), 0};
         }
@@ -171,6 +172,25 @@ bool Furniture::load(int slot, const std::string& bytes) {
         model->mesh.vertices.begin(),model->mesh.vertices.end(),[](const Vertex& v) {
             return v.material.y >= 46 && v.material.y <= 70;
         });
+    model->authoredIndices=model->mesh.indices.size();
+    // Lamps are a property of the mesh, independent of its name or pack.
+    // Use the luminous volume's centre, so a hanging shade spills light
+    // from its bowl and an offset street fixture from the end of its arm.
+    if (assets[slot].kind==21) {
+        Vec low{6.,6.,6.},high{-6.,-6.,-6.};
+        for (const auto& v:model->mesh.vertices) {
+            if (v.material.y!=35 && !(v.material.y==58 && v.pos.y>2.f)) continue;
+            Vec p=v.pos;
+            low={min(low.x,p.x),min(low.y,p.y),min(low.z,p.z)};
+            high={max(high.x,p.x),max(high.y,p.y),max(high.z,p.z)};
+            model->fixture=true;
+        }
+        model->emitter=(low+high)*.5;
+    }
+    if (assets[slot].kind>=19 && !assets[slot].city && assets[slot].kind!=22)
+        easeJoinery(model->mesh);
+    if (assets[slot].kind>=13 && assets[slot].kind!=22)
+        blendModelSeams(model->mesh);
     if (!assets[slot].city && assets[slot].kind>=13 && assets[slot].kind!=22)
         shadeModel(model->mesh);
     // Bake once per streamed model. The renderer switches cached meshes
@@ -303,6 +323,7 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
     const auto frame=movingDoor ? doorway(b) : Doorway{};
     if (movingDoor && opening<0.) opening=doorOpen(b) ? doorArc : 0.;
     const int enamel=factory==0x79AA74 ? 70 : factory==0x20232B ? 69 : factory==0xFFB01C ? 63 : 65;
+    const bool window=(architecture(slot) || door(slot)) && !assets[slot].city;
     for (auto v : model.vertices) {
         if (wheelCount && !cockpit && steering && v.uv.x==45.f) {
             v.pos=wheelCenter+turnWheel(Vec(v.pos)-wheelCenter);
@@ -351,6 +372,13 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
             point=hinge+swing.world(point-hinge);
             n=swing.world(n);
         }
+        if (window && v.material.y==0.f) {
+            // An aperture is one room irrespective of how far it stretches.
+            // Use model coordinates so the shade follows a moving door.
+            const Vec h=assets[slot].half;
+            v.uv={v.pos.x/std::max(.001,h.x),v.pos.y/std::max(.001,h.y),v.uv.z};
+            v.material.z=float(.01+.98*((b.id*2654435761u)>>16)/65536.);
+        }
         v.pos=chart.toLocal(b.center+b.axes.world(point));
         v.normal = chart.axes.local(b.axes.world(unit(n)));
         if (canoe(slot)) v.material.z+=1.f;
@@ -367,8 +395,11 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
     // Measure the stretch along the plank grain and across it separately.
     // The UV basis can be oblique, e.g. on the X braces of the rail.
     if (structural(slot) && b.stretched()) {
-        for (size_t j=0;j<model.indices.size();j+=3) {
+        // The added bevels bridge different texture bases. Only the
+        // original faces may set the grain scale for shared vertices.
+        for (size_t j=0;j<std::min(model.indices.size(),models[slot]->authoredIndices);j+=3) {
             const Vertex& a=model.vertices[model.indices[j]];
+            if (window && a.material.y==0.f) continue;
             const Vertex& c=model.vertices[model.indices[j+1]];
             const Vertex& d=model.vertices[model.indices[j+2]];
             Vec e1=Vec(c.pos)-a.pos,e2=Vec(d.pos)-a.pos;

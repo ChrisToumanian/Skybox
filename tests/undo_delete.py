@@ -91,6 +91,20 @@ def run(stage):
             "blocks.yaml": lambda text: text.replace("cooldown_ms: 160", "cooldown_ms: 0")})
         with (folder/"world.yaml").open("a") as config:
             config.write("allow_teleport: true\n")
+        # A thin plaza surface directly over a solid base. Both users fall
+        # onto the underlay before Scout undoes the accidental deletion.
+        save.write_text("OWB1 2 3\n1 0 45399.5 0 1 0 0 0 1 0 1 0\n"
+                        "2 0 45400.081 0 1 0 0 0 1 0 1 0\n"
+                        "COLORS 0 3\nSTRETCH 126 1 106 126 .162 106\n")
+        save.with_suffix(".places").write_text("P Scout 0 45400.162 0 1 0 0\nP Watcher 1 45400.162 0 1 0 0\n")
+        with host(folder, port, "Watcher") as (builder, watcher):
+            base, surface = builder.blocks
+            remove(builder, watcher, surface)
+            time.sleep(.6)
+            assert act(builder, watcher, "UNDO_DELETE") == [surface]
+        with host(folder, port, "Watcher") as (builder, watcher):
+            assert builder.blocks == watcher.blocks == [base, surface]
+            print("PASS: occupied plaza tile restored with paint and dimensions after restart")
         # Narrow rotated posts around Scout, all visible and within reach.
         with save.open("w") as file:
             file.write("OWB1 34 35\n1 0 45399.5 0 1 0 0 0 1 0 1 0\n")

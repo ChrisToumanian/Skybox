@@ -10,13 +10,47 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driving import position, sync
-from integration import Client, host
+from integration import Client, edit_pack, host
 from seats import setup
+
+
+def check_distance_and_grid(builder, observer):
+    assert builder.snap_capable and observer.snap_capable
+
+    def action(command):
+        time.sleep(.18)
+        builder.send(command)
+        rows = [r for r in sync(builder) if r[0] in ("BLOCK", "DELETE")]
+        assert rows == [r for r in sync(observer) if r[0] in ("BLOCK", "DELETE")]
+        return rows
+
+    def place(x, distance, options):
+        yaw = math.atan2(x, distance)
+        pitch = -math.atan2(1.68, math.hypot(x, distance))
+        return action(f"ACT 0 {yaw} {pitch} {options}")
+
+    # Reject a ray beyond 500 ft and an in-range ray which would snap beyond it.
+    assert not place(.23, 152.41, "0")
+    assert not place(.23, 152.21, "0 SNAP")
+    for options, distance, x, z, paint in (
+        ("0", 152.35, .23, -152.35, 0),
+        ("0 SNAP", 151.25, .5, -151.5, 0),
+        ("2 5 TURN 3 SNAP", 46.7, .5, -46.5, 13),
+        ("3 PAINT 4 TURN -2 SNAP", 23.9, .5, -23.5, 4),
+    ):
+        block, = place(.23, distance, options)
+        assert math.dist(position(block), (x, 45400.5, z)) < .0001, block
+        assert block[13:] == ([str(paint)] if paint else []), block
+        ray = builder.aim_at(block)
+        assert not action(f"ACT 2 {ray} 0")  # Ordinary interactions remain local.
+        assert action(f"ACT 1 {ray} 0 TARGET {block[1]}") == [["DELETE", block[1]]]
+    print("PASS: 500 ft placement, contact snapping, paint, wood, turns and local interaction range")
 
 
 def check(builder, observer, port):
     assert builder.turn_capable and observer.turn_capable
     assert builder.undo_capable and observer.undo_capable
+    check_distance_and_grid(builder, observer)
     # An explicit bearing locks even player-facing props to the compass.
     # Keep aim points distinct so each ray hits the deck.
     distance = 3.2
@@ -103,8 +137,33 @@ def run(stage):
             port = sock.getsockname()[1]
         folder = Path(tmp) / "placement test"
         setup(stage, folder, port)
+        # Extend the deck past the far limit. Fill the opposite hemisphere
+        # with blocks counted by the server but outside the streamed region.
+        deck, = folder.glob("worlds/*/data/*.owb")
+
+        def populate(count):
+            with deck.open("w") as file:
+                file.write(f"OWB1 {count} {count+1}\n1 0 45399.5 -64 1 0 0 0 1 0 1 0\n")
+                for i in range(2, count+1):
+                    file.write(f"{i} {i%128} -45400 {i//128} 1 0 0 0 -1 0 1 0\n")
+                file.write("STRETCH 256 1 256" + " 1 1 1"*(count-1) + "\n")
+
+        populate(5328)  # The old default pack refused new blocks above 4096.
         with host(folder, port, "Passenger") as (builder, observer):
             check(builder, observer, port)
+
+        def check_limit(count, message):
+            populate(count)
+            with host(folder, port, "Passenger") as (builder, observer):
+                builder.send("ACT 0 0 -.32 0 SNAP")
+                assert message in " ".join(builder.read("NOTE"))
+                assert not any(row[0] in ("BLOCK", "NOTE") for row in sync(observer))
+
+        check_limit(16384, "world limit of 16384 objects")
+        edit_pack(folder/"assets"/"Blocks.skypack", {
+            "blocks.yaml": lambda text: text.replace("max_blocks: 16384", "max_blocks: 4096")})
+        check_limit(5328, "block limit of 4096")
+        print("PASS: large build enabled, world and custom block limits reported only to the builder")
 
 
 if __name__ == "__main__":

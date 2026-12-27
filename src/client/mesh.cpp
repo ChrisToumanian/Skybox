@@ -260,7 +260,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             // Wind packs snow into the spaces between the larger rocks.
             // Only tiny decoration is hidden. Boulder contacts remain intact.
             if (s.heat < .35 && s.height > 38.+143.*s.heat) {
-                if (type==2 || type==3 || type==4) return;
+                if (type==2 || type==4) return;
                 if (type==0 && r<.957) return;
             }
             // Objects on a steep slope can float above the coarser rings
@@ -276,16 +276,32 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             // Feather the edge of the high-resolution detail band.
             double fade = 1. - smooth(reach * .64, reach, d);
             if (type == 3) {
-                if (s.height < .66 || s.height > 110 || fade < .08 || s.heat < .16 ||
-                    (s.heat < .33 && s.height > 62.))
+                // A ragged belt of wind-stunted conifers can reach above
+                // the melt line. Use world-space shelter rather than a hard
+                // cut across every valley at a single elevation.
+                bool cold=s.heat<.375;
+                double above=s.height-(42.+169.*s.heat);
+                if (s.height < .66 || fade < .08 || (s.heat<.16 && above< -13.) ||
+                    (cold ? above>65. : s.height>110.))
                     return;
                 double h = (6.1 + 7 * r) * smooth(.0, .37, fade);
                 double grove = noise(pt / 39, p.seed + 361);
+                double cover=0.;
+                if (cold && (above>-15. || s.height>62.)) {
+                    double shelter=.58*patch+.42*grove;
+                    double exposure=smooth(8.,53.,above-24.*shelter);
+                    if (s.rock>.48 || hash32(rng.n^0xfa422b77u)/4294967296.
+                        >=(1.-exposure)*smooth(-.49,.11,shelter)) return;
+                    h*=1.-.59*exposure;
+                    cover=smooth(-13.,28.,above)*(1.-smooth(.302,.414,s.heat));
+                }
                 using plants::TreeForm;
                 auto rule=speciesAt(p,s,n,true,grid,.58*patch+.42*grove,rng.n);
                 if (!rule && !p.foliageRules.empty()) return;
                 auto form = rule ? TreeForm(rule->species) : plants::chooseTree(s, patch, grove, r, rng.n);
                 if (form == TreeForm::Empty) return;
+                if (s.heat<.16 && above<=0. && form!=TreeForm::Conifer &&
+                    form!=TreeForm::WeepingCedar && form!=TreeForm::ScotsPine) return;
                 if (rule) h*=rule->size;
                 if (perch) {
                     *perch={{rng.cell,at},d,h,rng.n,form,noise(pt / 72, p.seed + 586)};
@@ -328,6 +344,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         }
                     }
                     if (rule) finishLeaves(m,first,*rule,d>lod);
+                    plants::settleSnow(m,first,cover);
                     if (!query && d < 31.) {
                         if (wooded) contact(m, center, at, .61 + .196 * h, .267);
                         contact(m, center, at, .46 + .081 * h, wooded ? .454 : .366);
@@ -346,7 +363,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         double size = shoots.get();
                         double radius = k == 0 ? 2.31 + 2.49 * shoots.get() : .68 + 1.91 * shoots.get();
                         if (k == 0 && size < .34) continue;
-                        if (k > 0 && d >= 88.) break;
+                        if (k > 0 && (d >= 88. || cover>.15)) break;
                         Vec dir = unit(pt + (axes.x * cos(a) + axes.z * sin(a)) * radius);
                         double height = sample(p, dir).height;
                         if (height < .47 || fabs(height - s.height) > .63 * radius) continue;
@@ -360,6 +377,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                                 if (d>67.) plants::treeCards(m,foot,sapling,shoots.n,young,0.,rule ? rule->card : -1);
                                 else plants::growTree(m,foot,sapling,shoots.n,d,young,0.);
                                 if (rule) finishLeaves(m,first,*rule,d>67.);
+                                plants::settleSnow(m,first,cover);
                                 if (!query && d < 31.) contact(m, center, foot, .53 + .178 * sapling, .319);
                             } else {
                                 double bracken = (.417 + size * .713) * (1. - smooth(66., 89., d));
@@ -674,9 +692,15 @@ void addBlock(Mesh& m, const Chart& chart, const Block& b, bool ghost) {
     Vec a[] = {chart.axes.local(b.axes.x), chart.axes.local(b.axes.y), chart.axes.local(b.axes.z)};
     Vec r=b.halfExtents();
     const double extent[]={r.x,r.y,r.z};
-    double bevel=ghost ? 0. : std::min({.013*b.size,.34*r.x,.34*r.y,.34*r.z});
     int finish=b.finish, slot=b.finish/2;
     if (slot>litTable && building(slot)) finish=12+2*(assets[slot].kind-3)+(finish&1);
+    // Fired and split stone have a worn arris, while millwork and thin
+    // sheet metal retain a tighter edge. Keep small pieces in proportion.
+    constexpr double radii[]={.015,.018,.008,.013,.013,.007,
+                             .011,.024,.018,.009,.009,.006,.009,.009,.012,.005};
+    const auto material=unsigned(finish/2);
+    const double radius=material<std::size(radii)?radii[material]:.013;
+    double bevel=ghost ? 0. : std::min({radius*b.size,.34*r.x,.34*r.y,.34*r.z});
     Vec mat = {ghost ? 4. : 3., double(finish), b.size};
     for (int axis = 0; axis < 3; ++axis)
         for (int sign : {-1, 1}) {
@@ -692,6 +716,8 @@ void addBlock(Mesh& m, const Chart& chart, const Block& b, bool ghost) {
                     // Texel density follows the original cell. No re-normalization
                     // against the resized bounds, even on a rotated wall.
                     Vec uv{2.*(u+w)/b.size-1.,2.*((axis==2?v*sign:v)+l)/b.size-1.,double(axis)};
+                    // A plank is cut along the grain, including the narrow edge.
+                    if ((finish==4 || finish==5) && w>l) std::swap(uv.x,uv.y);
                     m.vertices.push_back({pt, normal, mat, uv});
                 }
             for (int i = 0; i < 3; ++i)

@@ -5,8 +5,10 @@
 #include "environment.hpp"
 #include "wardrobe.hpp"
 #include "seating.hpp"
-#include <utility>
+#include "xr.hpp"
+#include "vr_panels.hpp"
 #include <map>
+#include <utility>
 namespace skybox {
 enum class CursorGlyph { Wheel, Paddle, Seat, PowerOn, PowerOff, OpenDoor, CloseDoor, Edit, Trash, Count };
 CursorGlyph interactionGlyph(int slot, bool powered, bool passenger, bool isDoor);
@@ -61,6 +63,7 @@ enum Button {
     Quit,
     ToggleTags,
     AntiAlias,
+    ToggleVR,
     ApplySettings,
     CancelSettings,
     ClosePanel,
@@ -85,6 +88,7 @@ enum Button {
     Defaults,
     KeyboardTab,
     ControllerTab,
+    VrTab, VrHand, VrTurn, VrSteady, VrReset,
     KeyButton = 80,
     Swatch = 100,
     Hand = 110,
@@ -98,8 +102,17 @@ enum Button {
     WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
     TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
     ActionSlot = 240,
-    TerrainButton = 250
+    TerrainButton = 250,
+    GridToggle = 253, MapClose,
+    AudioTab=8000, MicSelect, SpeakerSelect, MicToggle, AudioUp, AudioDown, AudioRow,
+    VrKey = 10000
 };
+// Keep editing in the same handlers as the desktop fields. Only the
+// physical arrangement of characters and special keys belongs to the panel.
+inline constexpr char vrKeys[]="1234567890qwertyuiopasdfghjkl-zxcvbnm./:";
+inline constexpr char vrShiftKeys[]="!@#$%^&*()QWERTYUIOPASDFGHJKL_ZXCVBNM,?+";
+static_assert(sizeof(vrKeys)==41 && sizeof(vrShiftKeys)==sizeof(vrKeys));
+enum { VrCaps=VrKey+40, VrSpace, VrErase, VrClear, VrDone };
 struct UiState {
     struct ChatLine {
         std::wstring sender, body;
@@ -163,6 +176,7 @@ struct UiState {
     static constexpr int actionCount = 10, toolCount = 5, terrainCount = 3;
     static constexpr unsigned terrainColors[terrainCount] = {0xff84edbb,0xffffac81,0xff8edaff};
     bool terrainReady = false;
+    bool canSnap = false, gridSnap = false;
     int terrainTool = -1;
     double brushRadius = 8.;
     bool hasTerrainTools() const { return toolsOpen && !inVehicle && terrainReady && hasBlocks && labels[2]!="-"; }
@@ -174,13 +188,30 @@ struct UiState {
     std::array<int, actionCount> shortcuts{materialCount + 1};
     bool inVehicle = false, drivingCar = false, passenger = false, headlights = false;
     int vehicleActions() const { return inVehicle ? (drivingCar ? 4 : 1) : 0; }
+    enum class Quick { Empty, Map, Fly, Gear, Build, Chat, Center };
+    Quick quickAction(int slot) const {
+        // Keep the user's bindings. Fill vacant slots only while wearing a headset.
+        if (!vrActive || inVehicle || slot<0 || slot>=actionCount || shortcuts[slot]) return Quick::Empty;
+        int free=0;
+        for (int i=0;i<slot;++i) if (!shortcuts[i]) ++free;
+        for (auto action : {Quick::Map,Quick::Fly,Quick::Gear,Quick::Build,Quick::Chat,Quick::Center}) {
+            if (action==Quick::Fly && !canFly) continue;
+            if (free--==0) return action;
+        }
+        return Quick::Empty;
+    }
     int barSlots() const { return inVehicle ? vehicleActions() : actionCount; }
     bool firstPerson = false;
     CursorGlyph crosshairAction = CursorGlyph::Count;
     bool buildMode() const { return page == Page::Build || page == Page::Edit; }
     bool scene() const { return page == Page::Play || buildMode(); }
-    bool catalog() const { return scene() && backpackOpen; }
-    bool gear() const { return scene() && playerOpen; }
+    bool floatingSettings = false, floatingMap = false;
+    bool mapOpen() const { return page==Page::Map || floatingMap; }
+    bool mapTarget() const { return page==Page::Map || (floatingMap && space.target==Pane::Map); }
+    bool settingsOpen() const { return page==Page::Settings || floatingSettings; }
+    bool workspace() const { return scene() || (vrActive && inWorld && page==Page::Paused); }
+    bool catalog() const { return workspace() && backpackOpen; }
+    bool gear() const { return workspace() && playerOpen; }
     bool menu() const { return catalog() || gear(); }
     bool environment() const { return page == Page::Environment; }
     bool worldInput() const { return environment() && (world.typing || world.confirm); }
@@ -191,6 +222,25 @@ struct UiState {
     bool naming = false;
     std::string player, draft;
     bool showTags = true, draftTags = true, inWorld = false;
+    bool draftVR = false;
+    bool vrPage=false, vrActive=false, vrPointer=false, vrPressed=false;
+    bool vrTyping=false, vrCaps=false;
+    VrWorkspace space;
+    bool audioPage=false, voiceAvailable=false, micLive=false;
+    std::map<std::string,double> speaking;
+    std::array<std::vector<std::string>,2> devices;
+    std::array<int,2> selectedDevice{};
+    int dropdown=-1, deviceScroll=0;
+    std::string audioIssue;
+    int utilityWidth() const { return (inVehicle ? 0 : 98)+(voiceAvailable ? (inVehicle ? 50 : 42) : 0); }
+    void scrollAudio(int amount) {
+        if (dropdown>=0) deviceScroll=std::clamp(deviceScroll+amount,0,
+            std::max(0,int(devices[dropdown].size())-4));
+    }
+    VrOptions draftControls;
+    int vrSlot=0;
+    float vrDelete=0;
+    std::string vrIssue;
     EditTool edit;
     bool canFurnish = false, canEdit = false, canWood = false;
     unsigned wood = 0;
@@ -268,7 +318,10 @@ struct UiState {
     bool flash = false, hasFlashlight = true, canWear = false, canShareLight = false;
     bool attached = false;
     int drag = -1, dragX = 0, dragY = 0, origin = -1;
-    bool dragging() const { return drag > 0 && (abs(mx - dragX) > 4 || abs(my - dragY) > 4); }
+    bool dragging() const {
+        const int slop=vrActive ? 14 : 4;
+        return drag > 0 && (abs(mx - dragX) > slop || abs(my - dragY) > slop);
+    }
     std::array<int, 2> hands{-1, -1};
     int aa = 1, draftAA = 1;
     int mode = 0, mx = 0, my = 0;
@@ -338,11 +391,13 @@ bool overDock(const UiState&, int w, int h, int x, int y);
 void scrollList(UiState&, int w, int h, int y);
 void panMap(UiState&, int w, int h, int dx, int dy);
 int hitButton(int w, int h, int x, int y, const UiState&);
+void layoutVR(UiState& state,int w,int h,Vec eye,Frame axes,Vec up);
 struct Ui {
     struct Brand;
     std::unique_ptr<Brand> brand;
     ULONG_PTR gdip = 0;
     GLuint texture = 0, tagAtlas = 0;
+    std::array<GLuint,paneCount> panelTextures{};
     std::vector<std::string> tagNames;
     std::vector<int> tagWidths;
     struct Bubble {
@@ -352,7 +407,7 @@ struct Ui {
         void render(const std::wstring& line);
     };
     std::map<std::string, Bubble> bubbles;
-    void drawTags(int w, int h, const Body& camera, double yaw, double pitch,
+    void drawTags(int w, int h, const TrackedPose& camera, const StereoEye* eye, double lens,
                   const std::vector<Visitor>& people, const Visitor* self,
                   const UiState& state, gl::Program& shader);
     std::atomic_bool cancelMap{false}, cancelDetail{false};
@@ -361,6 +416,7 @@ struct Ui {
     double lastMapX=.5, lastMapY=.5, lastZoom=0;
     uint64_t mapMotionUntil=0;
     std::string mapPanelKey;
+    std::string vrMapKey;
     Planet mapPlanet{};
     void prepareMap(const Planet&);
     std::string cached;

@@ -67,23 +67,43 @@ def conifer(m, name):
     m.stem((15,31), (16,0), 1.3, .57)
     if name == "scots-pine":
         # A visible leader between broad pads at the top of the bare trunk.
-        for x, y, w, h in [(16,5,8,5), (7,11,6,4), (24,12,7,4), (11,17,5,4), (23,22,7,4), (5,24,5,3)]:
-            m.stem((15,y+6), (x,y), 1.25, .65, ((x-15)*.21,1))
-            m.leaves(x,y,w,h)
+        for x,y,w in [(16,6,7), (9,10,6), (23,12,6), (12,16,5), (23,21,8), (8,24,7)]:
+            m.stem((15,y+6),(x,y),.93,.64,((x-15)*.21,1))
+            for j in range(-w,w+1,2):
+                ytip=y+m.rng.uniform(-5.2,-1.4)+1.9*abs(j)/w
+                m.stem((x,y),(x+j,ytip),1.33,.76,(0,.68))
+                m.stem((x+j*.75,y-1.),(x+j+1,ytip+1),.91,.5)
         return
     cedar, larch = name == "weeping-cedar", name == "larch"
+    if not larch:
+        # Stagger the fans. Leave strips of sky between the outer boughs
+        # even when several cards overlap at a grazing angle.
+        for tier in range(9):
+            for side in (-1,1):
+                y = 1.7 + tier*3.04 + m.rng.uniform(-.92,.98)
+                span = (2+tier*1.59)*m.rng.uniform(.72,1.12)
+                droop = (3.4 if cedar else 2.3)*tier/8 + m.rng.uniform(-.86,.86)
+                bow = -.55 if cedar else .48
+                m.stem((15.5,y), (15.5+side*span,y+droop), .96,.47,(0,bow))
+                for j in range(1,int(span),2):
+                    t = j/span
+                    x = 15.5+side*j
+                    a = y+droop*t+4*bow*t*(1-t)
+                    dy = m.rng.uniform(1.4,3.7) if cedar else m.rng.uniform(-2.,1.3)
+                    m.stem((x,a),(x+side*m.rng.uniform(.3,2.),a+dy),.82,.51)
+        return
     for side in (-1,1):
         for tier in range(7):
             y = 3.5 + tier*3.7 + m.rng.uniform(-.9,.9)
             span = (3+tier*2)*m.rng.uniform(.83,1.02)
-            droop = -2.2 if larch else 2.6 if cedar else 1.7
+            droop = -2.2
             m.stem((15.5,y), (15.5+side*span,y+droop), 1.2, .62, (0,1.25))
             for j in range(1,1+int(span/2)):
                 t = 2*j/span
                 x = 15.5+side*2*j
                 a = y+droop*t+5*t*(1-t)
-                dy = m.rng.uniform(2.3,5.) if cedar else m.rng.uniform(-3.5,-1.)
-                m.stem((x,a), (x+side*1.2,a+dy), .78 if larch else 1.2)
+                dy = m.rng.uniform(-3.5,-1.)
+                m.stem((x,a), (x+side*1.2,a+dy), .78)
 
 
 def frond(m, name):

@@ -144,21 +144,22 @@ def _tailgate(m,length,belt,canopy,shoulder,suv,cab):
               glass(w,t+h),glass(-w,t+h))
     # Chrome hatch pull, shadowed number-plate recess and raised bumper.
     z = -length
-    _face(m,TYRE,(0,0,-1),(-.317,belt-.107,z-.005),(.317,belt-.107,z-.005),
-          (.259,belt-.305,z-.005),(-.259,belt-.305,z-.005))
-    _end(m,z-.014,0,belt-.097,.689,.026,CHROME)
+    _face(m,TYRE,(0,0,-1),(-.273,belt-.135,z-.005),(.273,belt-.135,z-.005),
+          (.226,belt-.29,z-.005),(-.226,belt-.29,z-.005))
+    _end(m,z-.014,0,belt-.125,.542,.017,CHROME)
     _plate(m,z-.011,belt-.209,cab)
-    _end(m,z-.009,0,.414,1.492,.046,TYRE if suv else CHROME)
-    _end(m,z-.018,0,.459,1.473,.066,TYRE)
-    _end(m,z-.006,0,.496,1.038,.022,TYRE)
-    if not suv:
-        # Lid gap over the boot deck from lamp to C-pillar.
-        for s in (-1,1):
-            _face(m,TYRE,(0,1,0),(s*.557,a[1]+.004,z+.119),(s*.575,a[1]+.004,z+.119),
-                  (s*.689,a[1]+.004,a[2]),(s*.672,a[1]+.004,a[2]))
+    _end(m,z-.009,0,.414,1.493,.021,TYRE if suv else CHROME)
+    _end(m,z-.018,0,.439,1.474,.026,TYRE)
+    _end(m,z-.006,0,.507,1.038,.009,TYRE)
     for s in (-1,1):
-        _face(m,TYRE,(0,0,-1),(s*.554,belt-.198,z-.006),(s*.58,belt-.198,z-.006),
-              (s*.52,.495,z-.006),(s*.498,.495,z-.006))
+        _face(m,TYRE,(0,0,-1),(s*.554,belt-.168,z-.006),(s*.565,belt-.168,z-.006),
+              (s*.519,.503,z-.006),(s*.508,.503,z-.006))
+        # Recessed reflectors in the raised bumper and a folded diffuser
+        # behind the satin tips. Stay within the original park footprint.
+        _end(m,z-.009,s*.648,.492,.177,.048,TYRE)
+        _end(m,z-.013,s*.648,.492,.153,.026,TAIL)
+        _face(m,TYRE,(0,0,-1),(s*.693,.373,z-.007),(s*.666,.31,z+.002),
+              (s*.127,.293,z+.007),(s*.069,.363,z-.008))
         # Separate polished finishers below the tailgate.
         for dx,w,h,tint in ((.015,.201,.059,CHROME),(.018,.17,.036,TYRE)):
             _end(m,z-dx,s*.519,.343,w,h,tint)
@@ -219,48 +220,55 @@ def _nose(m,w,length,belt,cab):
         for x,r in ((.642,.055),(.491,.046)):
             for depth,scale,finish in ((.013,1.,CHROME),(.016,.85,GLASS),(.021,.62,HEAD)):
                 _disc(m,lambda u,v:(s*(x+u),belt-.124+v,length+depth),r*scale,finish,(0,0,1),16)
-        _end(m,length+.021,s*.562,belt-.173,.29,.015,HEAD)
-        _end(m,length+.019,s*(edge+.384)/2,belt-.066,edge-.384,.021,HEAD)
+        _end(m,length+.021,s*.562,belt-.173,.29,.014,CHROME)
+        _end(m,length+.019,s*(edge+.384)/2,belt-.066,edge-.384,.027,HEAD)
+        _face(m,HEAD,(0,0,1),(s*.711,belt-.076,length+.018),(s*.74,belt-.076,length+.018),
+              (s*.716,belt-.167,length+.018),(s*.702,belt-.157,length+.018))
         # A narrow light pipe rounds the corner into an amber marker.
         for j in range(3):
             def corner(k,y):
                 t=k*tau/12
                 return s*(edge+.166*sin(t)),belt-y,length-.237+.247*cos(t)
-            _face(m,HEAD,(s,0,1),corner(j,.077),corner(j+1,.077),
-                  corner(j+1,.056),corner(j,.056))
+            _face(m,HEAD,(s,0,1),corner(j,.079),corner(j+1,.079),
+                  corner(j+1,.053),corner(j,.053))
+            _face(m,AMBER,(s,0,1),corner(j,.149),corner(j+1,.149),
+                  corner(j+1,.127),corner(j,.127))
         # Lower fog lamp in a swept recess.
         _face(m,TYRE,(0,0,1),(s*.538,.453,length+.008),(s*.703,.453,length+.008),
               (s*.726,.594,length+.008),(s*.489,.568,length+.008))
-        _end(m,length+.012,s*.622,.53,.139,.023,HEAD)
+        for h in (.493,.531,.569):
+            _end(m,length+.012,s*.622,h,.139,.017,HEAD if h==.531 else CHROME)
 
 
 def _stop_light(m,s,length,belt,w):
-    """A thin return over the deck, a C-shaped lens and reversing optic."""
-    def band(d,inner,outer,lower,upper,paint):
+    """Swept split light guides contained in a dark, radiused reflector."""
+    edge=w-.159
+    # Depths are measured from the belt crease. Short tapered inboard
+    # sections hug the trunk lid while the outboard guide turns upward.
+    def strip(paint,d,sections):
         def at(x,y):
             return s*x,belt-y,-length-d
-        _face(m,paint,(0,0,-1),at(inner,lower),at(outer,lower+.024),
-              at(outer,upper),at(inner+.024,upper))
-    edge=w-.159
-    band(.004,.284,edge,.183,.031,TYRE)
-    band(.006,.298,edge,.169,.042,21)
-    band(.013,.309,edge,.075,.043,TAIL)
-    band(.014,.336,edge,.159,.139,TAIL)
-    _end(m,-length-.017,s*(edge-.055),belt-.114,.11,.128,TAIL)
-    _end(m,-length-.014,s*.456,belt-.112,.182,.031,WHITE)
-    for x in (.58,.609):
-        _end(m,-length-.014,s*x,belt-.119,.015,.048,TAIL)
-    _face(m,TAIL,(0,1,-1),(s*edge,belt-.043,-length-.013),(s*.601,belt-.043,-length-.013),
-          (s*.641,belt+.01,-length+.013),(s*(edge-.024),belt+.01,-length+.013))
-    _face(m,TAIL,(0,1,-1),(s*(edge-.024),belt+.01,-length+.013),
-          (s*.641,belt+.01,-length+.013),(s*.665,belt+.025,-length+.045),
-          (s*(edge-.037),belt+.025,-length+.045))
-    for j in range(3):
-        def corner(k,y):
+        for (x,u,v),(a,b,c) in zip(sections,sections[1:]):
+            _face(m,paint,(0,0,-1),at(x,u),at(a,b),at(a,c),at(x,v))
+    strip(TYRE,.006,[(.254,.075,.123),(.321,.072,.169),(.563,.042,.19),(edge,.035,.179)])
+    strip(GLASS,.009,[(.273,.081,.118),(.328,.081,.16),(.565,.052,.178),(edge,.044,.169)])
+    strip(TAIL,.013,[(.287,.092,.103),(.558,.063,.091),(.58,.061,.089),(edge,.055,.084)])
+    strip(TAIL,.014,[(.354,.138,.148),(.552,.137,.16),(.71,.123,.149),(.741,.081,.115)])
+    strip(CHROME,.014,[(.339,.114,.125),(.481,.103,.123)])
+    for x in (.606,.643,.68):
+        strip(TAIL,.015,[(x,.099,.12),(x+.017,.098,.118)])
+    strip(TYRE,.017,[(.557,.046,.166),(.567,.044,.164)])
+    # Follow the exact same three corner stations as the body. An extra
+    # red plane across the top would make bright spikes in the silhouette.
+    for mat,d,depths in (
+            (GLASS,.009,((.044,.169),(.046,.153),(.052,.135),(.061,.105))),
+            (TAIL,.014,((.055,.084),(.057,.086),(.061,.089),(.069,.091)))):
+        def corner(k,i):
             t=k*tau/12
-            return s*(edge+.166*sin(t)),belt-y,-length+.237-.246*cos(t)
-        _face(m,TAIL,(s,0,-1),corner(j,.091),corner(j+1,.091),
-              corner(j+1,.046),corner(j,.046))
+            return s*(edge+(.159+d)*sin(t)),belt-depths[k][i],-length+.237-(.237+d)*cos(t)
+        for j in range(3):
+            _face(m,mat,(s,0,-1),corner(j,0),corner(j+1,0),corner(j+1,1),corner(j,1))
+    _side(m,s*(w+.005),-length+.298,belt-.082,.12,.021,TAIL)
 
 
 def _mirror(m,s,w,nose,belt,paint):
@@ -292,24 +300,21 @@ def _decks(m,upper,pane,paint):
         if base>0:
             edge=[*edge[:4],(-.433,y,edge[3][2]),(0.,y,edge[3][2]),
                   (.433,y,edge[3][2]),*edge[4:]]
+        # Inlay the bonnet and boot gaps directly in the deck topology.
+        # A separate overlay breaks into dots on a grazing camera move.
+        def inset(p):
+            x,h,z=p
+            return (x-.011 if x>0. else x+.011,h,z)
+        edge=[*edge[:4],inset(edge[3]),*edge[4:-4],inset(edge[-4]),*edge[-4:]]
         def section(p,t):
             x,_,z=p
             rise=max(0.,1.-(x/.754)**4)*.061*sin(.5*tau*(t**.81)) if base>0 else 0.
             return x,y+rise,base+(z-base)*t
         stations=(0.,.22,.48,.75,1.) if base>0 else (0.,1.)
         for a,b in zip(stations,stations[1:]):
-            for p,q in zip(edge,edge[1:]):
-                _face(m,paint,(0,1,0),section(p,a),section(q,a),section(q,b),section(p,b))
-            if base>0:
-                # Follow a bonnet station exactly so the seam stays flush
-                # through the final sculpt, even near the front lip.
-                for sign in (-1,1):
-                    p=edge[3 if sign<0 else -4]
-                    def seam(t,dx):
-                        x,h,z=section(p,t)
-                        return x+sign*dx,h+.002,z
-                    _face(m,TYRE,(0,1,0),seam(a,-.002),seam(a,.005),
-                          seam(b,.005),seam(b,-.002))
+            for j,(p,q) in enumerate(zip(edge,edge[1:])):
+                part=TYRE if j in (3,len(edge)-5) else paint
+                _face(m,part,(0,1,0),section(p,a),section(q,a),section(q,b),section(p,b))
     for sign in (-1,1):
         a,b,c,d = pane[:4] if sign<0 else pane[7:3:-1]
         for p,q in ((a,b),(b,c),(c,d)):
@@ -482,8 +487,7 @@ def _coachwork(m,w,length,belt,paint,suv):
     """Loft the lower valance, pressed lower crease and rolled shoulders."""
     def panel(y,width,finish,offset=0,lead=0):
         return _round_section(y,width,-length+offset,length-lead),finish
-    lighting=(paint,21,21,21,paint,TYRE,TYRE,TYRE,
-              paint,TYRE,TYRE,TYRE,paint,21,21,21)
+    lighting=(paint,paint,paint,paint,paint,TYRE,TYRE,TYRE)*2
     rings=[
         panel(.192,w-.096,TYRE,.138,.127),
         panel(.231,w-.059,TYRE,.066,.062),
@@ -493,8 +497,8 @@ def _coachwork(m,w,length,belt,paint,suv):
         panel(.370,w-.004,paint,.004,.002),
         panel(.407,w-.003,paint),
         panel(.445,w-.007,paint),
-        panel(.499,w-.014,paint),
-        panel(.594,w-.008,paint),
+        panel(.499,w-.021,paint),
+        panel(.594,w-.012,paint),
         panel(belt-.201,w,paint),
         panel(belt-.109,w+.002,lighting),
         panel(belt-.061,w-.001,lighting),
@@ -580,7 +584,7 @@ def _split_strip(points,axis,value):
     return [tuple(part) for part in (lo,hi) if len(part)>2]
 
 
-def _sculpt(m,length,roof):
+def _sculpt(m,length,roof,estate=False):
     """Bow the glazing, crown the roof and tuck both aprons under the body.
 
     A shared displacement field keeps the lenses, reveals and separate door
@@ -606,7 +610,7 @@ def _sculpt(m,length,roof):
                 arm+=.028*ramp((y-.45)/.116)
             z+=(-1 if z>0 else 1)*q*arm
             y+=q*(.033*lip+(-.068 if z>0 else .042)*upper)
-        elif y>.9211 and abs(z+.209)<1.627 and z<length-1.15:
+        elif y>.9211 and not estate and abs(z+.209)<1.627 and z<length-1.15:
             # The centre of each pane leads its corners. In the upper
             # third the rake rolls continuously into the roof shoulder.
             h=min(1.,(y-.916)/(roof-.916))
@@ -632,15 +636,15 @@ def _sculpt(m,length,roof):
         parts=[face]
         cuts=[]
         shell=mat in (YELLOW,NAVY,GLASS,0) or min(abs(x) for x in xs)>.683
-        if shell and min(ys)<1.234 and max(ys)>1.28:
+        if not estate and shell and min(ys)<1.234 and max(ys)>1.28:
             cuts.extend((1,.916+(roof-.916)*t) for t in (.33,.66))
         if max(ys)>.216 and max(abs(z) for z in zs)>length-.46:
             cuts.extend((0,x) for x in (-.433,0.,.433))
-        elif max(ys)>.91 and (shell or max(abs(z) for z in zs)>.845):
+        elif not estate and max(ys)>.91 and (shell or max(abs(z) for z in zs)>.845):
             cuts.extend((0,x) for x in (-.546,-.288,0.,.288,.546))
         if max(abs(z) for z in zs)>length-.46 and max(ys)>.32:
             cuts.extend((2,s*(length-.47)) for s in (-1,1))
-        if shell and max(ys)>1.005:
+        if not estate and shell and max(ys)>1.005:
             cuts.extend((2,z) for z in (-.876,-.477,.346))
         for axis,value in cuts:
             if min((xs,ys,zs)[axis])<value<max((xs,ys,zs)[axis]):
@@ -726,11 +730,6 @@ def _car(key):
             for j in range(4):
                 _side(m,s*(w+.006),1.249+j*.046,.863,.026,.091,TYRE)
         _stop_light(m,s,length,belt,w)
-        if suv:
-            # Rear corner lamps turn up either side of the tailgate.
-            _side(m,s*(w+.013),-length+.237,belt-.063,.159,.175,TAIL)
-        else:
-            _end(m,-length-.017,s*.652,.48,.145,.049,TAIL)
     _tailgate(m,length,belt,canopy,shoulder,suv,cab)
     _nose(m,w,length,belt,cab)
     if suv:
@@ -740,7 +739,7 @@ def _car(key):
         _car_wheels(m,w,length,paint,cab)
     if cab:
         _roof_sign(m,roof)
-    return m if suv else _sculpt(m,length,roof)
+    return _sculpt(m,length,roof,estate=suv)
 
 
 def _disc(m, point, radius, finish, normal, count=12):
@@ -754,7 +753,8 @@ def _wagon_alloy(m, point, normal, radius):
     count = 24
     def radial(i,f,d):
         return point(radius*f*cos(i*tau/count),radius*f*sin(i*tau/count),d)
-    profile = ((1,-.215,1,-.044),(1,-.044,.913,0))
+    profile = ((.972,-.23,1,-.205),(1,-.205,1,-.044),(1,-.044,.957,-.012),
+               (.957,-.012,.913,0),(.913,0,.713,.005),(.713,.005,.669,-.008))
     for i in range(count):
         c,s = cos((i+.5)*tau/count),sin((i+.5)*tau/count)
         outward = sub(point(c,s,0),point(0,0,0))
@@ -763,15 +763,19 @@ def _wagon_alloy(m, point, normal, radius):
                   radial(i+1,g,e),radial(i,g,e))
     # Nested profiles cast two crisp metal rings around dark spoke pockets.
     r = radius*.672
-    for finish,size,d,n in ((TYRE,.913*radius,0,count),(CHROME,r,.004,count),
-                            (TYRE,.88*r,.009,count),(CHROME,.309*r,.02,8)):
+    for finish,size,d,n in ((TYRE,.689*radius,-.016,count),(CHROME,r,.004,count),
+                            (TYRE,.918*r,.009,count),(CHROME,.309*r,.02,12),
+                            (ONYX,.206*r,.022,12)):
         _disc(m,lambda u,v:point(u,v,d),size,finish,normal,n)
     for i in range(5):
         a = i*tau/5
-        def blade(q,w):
-            return point(r*(q*cos(a)-w*sin(a)),r*(q*sin(a)+w*cos(a)),.013)
-        _face(m,CHROME,normal,blade(.17,-.10),blade(.17,.10),
-              blade(.949,.075),blade(.949,-.075))
+        def blade(q,w,d=.013):
+            return point(r*(q*cos(a)-w*sin(a)),r*(q*sin(a)+w*cos(a)),d)
+        for sign in (-1,1):
+            k=.112*sign
+            _face(m,CHROME,normal,blade(.252,k),blade(.252,0,.021),
+                  blade(.949,.38*k,.018),blade(.927,k))
+        _disc(m,lambda u,v:blade(.25+u,v,.022),.035,TYRE,normal,6)
 
 
 def _wagon_axles(m, width, reach, radius, axles):
@@ -873,13 +877,16 @@ def _bus():
     # White lower panels, a navy and gold belt and a smoked window band.
     # The upper windshield inclines as the front rolls into the roof.
     _skin(m,[
-        (_section(.218,w-.11,-z+.099,z-.099),NAVY),
-        (_section(.45,w,-z,z),NAVY),
-        (_section(1.035,w,-z,z),WHITE),
-        (_section(1.275,w,-z,z),BLUE),
-        (_section(2.565,w,-z,z),GLASS),
-        (_section(2.918,w-.024,-z,z-.064),NAVY),
-        (_section(3.094,w-.159,-z+.122,z-.244),WHITE),
+        (_round_section(.218,w-.11,-z+.099,z-.099),TYRE),
+        (_round_section(.299,w-.028,-z+.023,z-.023),NAVY),
+        (_round_section(.45,w,-z,z),NAVY),
+        (_round_section(.489,w-.003,-z+.005,z-.005),TYRE),
+        (_round_section(1.035,w,-z,z),WHITE),
+        (_round_section(1.275,w,-z,z),BLUE),
+        (_round_section(2.565,w,-z,z),GLASS),
+        (_round_section(2.918,w-.024,-z,z-.064),NAVY),
+        (_round_section(3.032,w-.072,-z+.038,z-.123),WHITE),
+        (_round_section(3.094,w-.159,-z+.122,z-.244),WHITE),
     ],floor=True)
     for s in (-1,1):
         _side(m,s*(w+.012),0,1.07,11.33,.061,YELLOW)
@@ -909,13 +916,18 @@ def _bus():
         _side(m,s*(w+.015),-4.873,.777,1.047,.491,NAVY)
         for j in range(6):
             _side(m,s*(w+.018),-4.873,.607+j*.068,.984,.013,CHROME)
-        # Large corner lamps, narrow marker lights and a high brake strip.
-        _end(m,z+.019,.817*s,.762,.51,.209,HEAD)
-        _end(m,-z-.021,.905*s,.824,.249,.72,TAIL)
-        _end(m,-z-.021,.896*s,2.74,.287,.159,TAIL)
+        # Three round modules sit in each corner tower, with separate
+        # amber indicators, ruby tail lights and clear reversing lenses.
+        _end(m,-z-.005,.905*s,.824,.253,.701,TYRE)
+        for h,part in ((1.041,AMBER),(.824,TAIL),(.607,WHITE)):
+            for r,d,mat in ((.099,.008,CHROME),(.088,.012,part),(.057,.016,TYRE),(.046,.019,part)):
+                _disc(m,lambda u,v:(s*.905+u,h+v,-z-d),r,mat,(0,0,-1),12)
+        _end(m,-z-.017,.896*s,2.74,.287,.099,TYRE)
+        _end(m,-z-.021,.896*s,2.74,.245,.053,TAIL)
         _end(m,z+.021,.948*s,2.782,.141,.073,AMBER)
-        _side(m,s*(w+.015),-z+.28,.848,.232,.346,TAIL)
-        _side(m,s*(w+.015),z-.29,.798,.253,.143,HEAD)
+        _side(m,s*(w+.009),-z+.299,.848,.093,.316,TYRE)
+        _side(m,s*(w+.015),-z+.299,.848,.061,.264,TAIL)
+        _side(m,s*(w+.015),z-.321,.798,.139,.073,AMBER)
         m.box((s*(w+.074),2.067,z-.395),(.219,.379,.139),NAVY,bevel=.031)
         _end(m,z-.468,s*(w+.074),2.066,.171,.315,GLASS)
         m.beam((s*1.19,2.463,z-.403),(s*(w+.074),2.217,z-.403),.042,.048,TYRE)
@@ -935,14 +947,17 @@ def _bus():
     _end(m,z+.021,0,1.231,2.16,.081,NAVY)
     _end(m,z+.021,0,.718,.435,.164,AMBER)
     for s in (-1,1):
-        _end(m,z+.021,s*.817,.764,.502,.175,TYRE)
+        _end(m,z+.009,s*.817,.764,.502,.205,TYRE)
         for u in (.697,.923):
-            _end(m,z+.022,s*u,.766,.181,.122,HEAD)
+            for r,d,mat in ((.081,.013,CHROME),(.068,.017,GLASS),(.054,.022,HEAD)):
+                _disc(m,lambda a,b:(s*u+a,.764+b,z+d),r,mat,(0,0,1),12)
+        _end(m,z+.021,s*.817,.878,.486,.019,HEAD)
     _end(m,z+.017,0,.511,1.976,.097,NAVY)
     _end(m,z+.018,0,.539,1.847,.012,CHROME)
     _end(m,-z-.019,0,1.91,2.17,1.32,NAVY)
     _end(m,-z-.023,0,2.349,1.642,.33,GLASS)
-    _end(m,-z-.019,0,2.745,1.013,.083,TAIL)
+    _end(m,-z-.019,0,2.745,1.013,.039,TAIL)
+    _plate(m,-z-.013,.775,True)
     for j in range(5):
         _end(m,-z-.023,0,1.342+.157*j,1.804,.062,CHROME)
     # Amber matrix route numeral and double rule on the destination board.
@@ -960,9 +975,13 @@ def _bus():
     ])
     for cx,cz in ((-.387,-3.672),(.387,-3.672),(0,-1.224)):
         r = .31 if cx else .55
-        ring = [(cx+r*cos(tau*i/8),3.45,cz+r*sin(tau*i/8)) for i in range(8)]
-        for i in range(2,8):
-            m.tri(ring[0],ring[i],ring[i-1],NAVY)
+        for f,y,mat in ((1.,3.44,CHROME),(.916,3.443,TYRE),(.157,3.446,NAVY)):
+            _disc(m,lambda a,b:(cx+a,y,cz+b),r*f,mat,(0,1,0),20)
+        for i in range(-5,6):
+            v=r*i*.154
+            dx=((r*.928)**2-v**2)**.5
+            _face(m,CHROME,(0,1,0),(cx-dx,3.45,cz+v-.012),(cx+dx,3.45,cz+v-.012),
+                  (cx+dx,3.45,cz+v+.012),(cx-dx,3.45,cz+v+.012))
     _wheels(m,w,.483,(-3.513,3.438))
     return m
 

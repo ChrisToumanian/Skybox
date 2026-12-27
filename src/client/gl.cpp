@@ -38,11 +38,14 @@ void start() {
     SKYBOX_GL_FUNCTIONS(LOAD)
 #undef LOAD
     clipControl = hasClipControl() ? reinterpret_cast<decltype(clipControl)>(find("glClipControl", true)) : nullptr;
+    swapInterval(1);
+}
+void swapInterval(int interval) {
     if (auto vsync = wglGetProcAddress("wglSwapIntervalEXT")) {
         using Swap = BOOL(WINAPI*)(int);
         Swap f;
         memcpy(&f, &vsync, sizeof f);
-        f(1);
+        f(interval);
     }
 }
 

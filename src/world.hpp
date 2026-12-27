@@ -311,12 +311,12 @@ inline double wadingLimit(const Block& car) {
 inline bool flooded(const Planet& p,const Block& car) {
     return immersion(p,car)>=wadingLimit(car);
 }
-// A freshly placed car may be a full placement ray away. Reach its
-// nearest surface without requiring the player to stand against a door.
+// Reach the nearest surface without having to stand against a door.
 constexpr double vehicleReach = 8.5;
 constexpr double actionReach = 4.25;
-// Remote building edits use a separate limit from placement and play interactions.
+// Both building operations use 500 feet. Play interactions stay local.
 constexpr double editReach = 500. * .3048;
+constexpr double placementReach = editReach;
 inline Block* hull(Blocks& blocks, uint32_t id) {
     for (auto& b : blocks)
         if (b.id == id && vehicle(b.finish/2)) return &b;
@@ -408,6 +408,10 @@ struct Hit {
     Vec point, normal;
     Block preview;
     bool valid = false, canPlace = false, inset = false;
+    // Keep point on the original ray for visibility checks. The grid
+    // axes span the contact plane through the selected cell's centre.
+    double gridStep = 0.;
+    Vec gridCenter, gridX, gridZ;
 };
 Block transformed(Block source, Vec localOffset, double angle, double tilt = 0.);
 // Strict pair test for undo. Flush surfaces do not intersect.
@@ -426,5 +430,5 @@ Hit pickSurface(const Planet&, const Blocks&, Vec origin, Vec direction, double 
                 const Block* preview = nullptr, bool objectsOnly = false);
 bool terrainVisible(const Planet&, const Blocks&, Vec eye, Vec center);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
-        int material = 0, bool join = false, std::optional<int> bearing = {});
+        int material = 0, bool join = false, std::optional<int> bearing = {}, double gridStep = 0.);
 } // namespace skybox

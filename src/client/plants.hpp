@@ -35,6 +35,7 @@ enum class TreeForm {
 TreeForm chooseTree(const Sample&, double patch, double grove, double sizeRoll, uint32_t seed);
 void growTree(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm, double season);
 void treeCards(Mesh&, Vec base, double height, uint32_t seed, TreeForm, double season, int card);
+void settleSnow(Mesh&, size_t first, double amount);
 void broadleaf(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm form,
                double autumn);
 // A pack selects a native generator. Nothing in the payload is executable.

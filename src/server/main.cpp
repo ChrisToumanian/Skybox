@@ -5,6 +5,7 @@
 #include "journal.hpp"
 #include "stream.hpp"
 #include "terrain.hpp"
+#include "voice.hpp"
 #include "wildlife.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
@@ -21,6 +22,7 @@
 
 namespace skybox {
 using Clock = std::chrono::steady_clock;
+constexpr size_t worldObjectLimit = 16384;
 static std::atomic<bool> running{true};
 static std::atomic<bool> finished{false};
 static BOOL WINAPI handleClose(DWORD event) {
@@ -47,7 +49,7 @@ public:
         std::ifstream in(path);
         std::string magic;
         size_t count = 0;
-        if (!(in >> magic >> count >> next) || magic != "OWB1" || count > 16384 || !next)
+        if (!(in >> magic >> count >> next) || magic != "OWB1" || count > worldObjectLimit || !next)
             throw std::runtime_error("Invalid object save: " + path.string());
         std::unordered_set<uint32_t> ids;
         for (size_t i = 0; i < count; ++i) {
@@ -144,6 +146,8 @@ struct Peer {
     Clock::time_point lastTravel{};
     uint32_t id = 0, seq = 0, sync = 0;
     Clock::time_point management{}, lastChat{};
+    bool voiceEnabled = false;
+    double voiceCredit = 6.;
     int outfit = 126;
     uint32_t wardrobe = 0;
     bool wearCapable = false, wardrobeCapable = false;
@@ -826,7 +830,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -1026,8 +1030,28 @@ class Server {
                     blocked=true;
                     break;
                 }
-            for (auto& other : players)
-                if (other.ready && b.overlaps(other.body.foot)) blocked=true;
+            // A deleted paving tile can drop everyone onto its underlay.
+            // Only step up a shallow floor from that support, and only if
+            // the restored position is clear. Never lift through a ceiling.
+            std::vector<std::pair<Peer*,Vec>> stepUps;
+            for (auto& other : players) {
+                if (!other.ready || !b.overlaps(other.body.foot)) continue;
+                const Vec foot=other.body.foot, up=unit(foot);
+                const double ny=dot(up,b.axes.y), half=b.collisionHalf().y;
+                const double above=dot(foot-b.center,b.axes.y);
+                if (ny<.99995 || half>.23 || above < -half-.035 || other.flying ||
+                    other.vehicleId || other.seatId || (material>=tv && !structural(material))) {
+                    blocked=true;
+                    break;
+                }
+                const Vec raised=foot+up*((half-above)/ny+.002);
+                if (b.overlaps(raised) || std::any_of(world.blocks.begin(),world.blocks.end(),
+                        [&](const Block& o){return o.overlaps(raised);})) {
+                    blocked=true;
+                    break;
+                }
+                stepUps.emplace_back(&other,raised);
+            }
             if (blocked) {
                 p.net.sendLine("NOTE","That spot is occupied. Clear it and try undo again.");
                 return;
@@ -1036,8 +1060,8 @@ class Server {
             h.preview=b;
             h.valid=h.canPlace=true;
             size_t count=material<tv || building(material) ? blockCount() : world.blocks.size();
-            if (world.blocks.size()>=16384 || (material>=tv && !assets[material].ready) ||
-                (material==4 && cfg.triangles.empty()) || cfg.action(p.id,0,count,h,material)!="place") {
+            if (world.blocks.size()>=worldObjectLimit || (material>=tv && !assets[material].ready) ||
+                (material==4 && cfg.triangles.empty()) || cfg.action(p.id,0,count,h,material,-1,true)!="place") {
                 p.net.sendLine("NOTE","Can't restore that object right now.");
                 return;
             }
@@ -1050,6 +1074,11 @@ class Server {
             world.blocks.swap(updated);
             ++world.revision;
             world.regions.update(b);
+            for (auto& [peer,foot] : stepUps) {
+                peer->body.foot=foot;
+                peer->body.axes=orient(unit(foot),peer->body.axes.x);
+                peer->pushed=true;
+            }
             for (auto& other : players)
                 if (other.ready) {
                     other.checkFloor=true;
@@ -1083,14 +1112,15 @@ class Server {
             if (peer.ready) peer.stream.change(peer.net,peer.body.foot,*it);
     }
     void act(Peer& p, int key, double yaw, double pitch, int material, unsigned paint, bool join,
-             uint32_t expectedTarget = 0, std::optional<int> bearing = {}) {
+             uint32_t expectedTarget = 0, std::optional<int> bearing = {}, bool snap = false) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return;
         p.action = Clock::now();
         Hit h = key==1 ? pickSurface(world.planet,world.blocks,p.body.eye(),p.body.axes.forward(yaw,pitch),
                                       editReach,nullptr,true)
                        : aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
-                             key == 0 ? cfg.range(material) : std::max(7., cfg.reach), key==0 ? material : 0, join, bearing);
+                             key == 0 ? placementReach : std::max(7., cfg.reach), key==0 ? material : 0,
+                             join, bearing, snap ? cfg.size : 0.);
         // An edit in flight may expose another object along the same ray.
         if (!h.valid || (expectedTarget && h.target != expectedTarget) || occupiedVehicle(h.target))
             return;
@@ -1108,7 +1138,15 @@ class Server {
         if (key == 0 && ((material == 4 && cfg.triangles.empty()) ||
                          (material >= tv && !assets[material].ready)))
             return;
+        auto worldFull = [&] {
+            p.net.sendLine("NOTE", "This placement would exceed the world limit of",
+                           std::to_string(worldObjectLimit) + " objects.");
+        };
+        if (key==0 && h.canPlace && !h.inset && world.blocks.size()>=worldObjectLimit)
+            return worldFull();
         std::string cmd = cfg.action(p.id, key, (material < tv || building(material)) ? blockCount() : world.blocks.size(), h, material);
+        if (cmd.rfind("full ",0)==0)
+            return p.net.sendLine("NOTE", "This world has reached its block limit of", cmd.substr(5) + ".");
         if (cmd == "deny")
             return;
         Blocks updated = world.blocks;
@@ -1117,15 +1155,15 @@ class Server {
         Blocks surround;
         if (cmd == "place" && h.inset) {
             auto wall=std::find_if(updated.begin(),updated.end(),[&](const auto& piece){return piece.id==h.target;});
-            if (wall==updated.end() || !wallOpening(*wall,h,&surround) ||
-                updated.size()+surround.size()>16384 || next>=UINT32_MAX-surround.size()) return;
+            if (wall==updated.end() || !wallOpening(*wall,h,&surround) || next>=UINT32_MAX-surround.size()) return;
+            if (updated.size()+surround.size()>worldObjectLimit) return worldFull();
             updated.erase(wall);
             for (size_t i=0;i<surround.size();++i) {
                 surround[i].id=i==0 ? h.target : next++;
                 updated.push_back(surround[i]);
             }
         }
-        if (cmd == "place" && h.canPlace && updated.size() < 16384 && next < UINT32_MAX) {
+        if (cmd == "place" && h.canPlace && updated.size() < worldObjectLimit && next < UINT32_MAX) {
             change = h.preview;
             change.finish = material * 2 + (eventRole(material)==show::Console);
             change.paint = paint;
@@ -1557,6 +1595,23 @@ class Server {
                 p.sync = 0;
             return true;
         }
+        if (kind == "VOICE") {
+            std::string packet, extra;
+            if (!(s >> packet) || s >> extra) return true;
+            if (packet == "ON" || packet == "OFF") {
+                p.voiceEnabled = packet == "ON";
+                return true;
+            }
+            if (!p.voiceEnabled || p.voiceCredit < 1. || !voice::valid(packet)) return true;
+            p.voiceCredit -= 1.;
+            // Drop late audio instead of building up a backlog behind game traffic.
+            for (auto& other : players)
+                if (&p != &other && other.ready && !other.sync && other.voiceEnabled &&
+                    other.net.out.size() < 4096 &&
+                    (p.body.foot - other.body.foot).length2() < voice::range * voice::range)
+                    other.net.sendLine("VOICE", p.label, p.body.foot, packet);
+            return true;
+        }
         if (kind == "CHAT") {
             std::string text;
             std::getline(s, text);
@@ -1979,7 +2034,7 @@ class Server {
             if (!(s >> material) || material < 0 || material >= materialCount)
                 return false;
             unsigned paint = 0;
-            bool join = false;
+            bool join = false, snap = false;
             std::optional<int> bearing;
             uint32_t expectedTarget = 0;
             s >> std::ws;
@@ -1999,7 +2054,7 @@ class Server {
                         if (!s.eof()) s >> option;
                     };
                     nextOption();
-                    if (material == 2 && option != "TURN") {
+                    if (material == 2 && option != "TURN" && option != "SNAP") {
                         // Wood uses a numeric finish in place of JOIN / PAINT.
                         unsigned wood;
                         std::istringstream finish(option);
@@ -2017,16 +2072,21 @@ class Server {
                             nextOption();
                         }
                     }
-                    if (!option.empty()) {
+                    if (option == "TURN") {
                         int steps;
-                        if (option != "TURN" || join || !(s >> steps) || steps < -12 || steps > 12) return false;
+                        if (join || !(s >> steps) || steps < -12 || steps > 12) return false;
                         bearing = steps;
+                        nextOption();
+                    }
+                    if (!option.empty()) {
+                        if (option != "SNAP" || join) return false;
+                        snap = true;
                     }
                 }
                 s >> std::ws;
                 if (!s.eof()) return false;
             }
-            act(p, key, yaw, pitch, material, paint, join, expectedTarget, bearing);
+            act(p, key, yaw, pitch, material, paint, join, expectedTarget, bearing, snap);
             return true;
         }
         return false;
@@ -2047,7 +2107,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.13.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.14.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -2161,6 +2221,8 @@ public:
             }
             players.remove_if([&](Peer& p) {
                 p.credit = std::min(30., p.credit + steps);
+                // 50 voice packets per second with up to 120 ms of network jitter.
+                p.voiceCredit = std::min(6., p.voiceCredit + steps * tick * 50.);
                 bool moved = false;
                 // Use the same bounded queue while a join snapshot drains across ticks.
                 constexpr size_t snapshotLimit=8 * 1024 * 1024;

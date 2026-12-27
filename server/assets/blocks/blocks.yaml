@@ -1,7 +1,7 @@
 enabled: true
 size_m: 1.0
 reach_m: 7
-max_blocks: 4096
+max_blocks: 16384
 allow_remove: true
 allow_finish: true
 cooldown_ms: 160

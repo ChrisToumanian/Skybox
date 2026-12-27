@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Skybox VERSION 0.13.0 LANGUAGES CXX)
+project(Skybox VERSION 0.14.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The first build targets 64-bit Windows.")
 endif()
@@ -23,9 +23,29 @@ add_library(scenery src/client/mesh.cpp src/client/plants.cpp src/client/grove.c
     src/client/foliage.cpp src/client/textures.cpp)
 target_link_libraries(scenery PUBLIC world)
 target_link_libraries(SkyboxServer PRIVATE scenery)
-add_executable(Skybox WIN32 src/client/main.cpp src/client/renderer.cpp
+# Pin the speech codec. An offline build can reuse the verified archive.
+include(FetchContent)
+set(OPUS_URL "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz")
+if(EXISTS "${CMAKE_BINARY_DIR}/opus-1.6.1.tar.gz")
+    set(OPUS_URL "${CMAKE_BINARY_DIR}/opus-1.6.1.tar.gz")
+endif()
+set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(opus URL "${OPUS_URL}"
+    URL_HASH SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1)
+FetchContent_GetProperties(opus)
+if(NOT opus_POPULATED)
+    FetchContent_MakeAvailable(opus)
+    set_property(DIRECTORY "${opus_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+endif()
+install(FILES "${opus_SOURCE_DIR}/COPYING" DESTINATION engine RENAME Opus-LICENSE.txt)
+add_executable(Skybox WIN32 src/client/main.cpp src/client/renderer.cpp src/client/xr.cpp src/client/xr_platform.cpp
     src/client/client.rc src/client/furniture.cpp src/client/visuals.cpp src/client/forms.cpp src/client/ui.cpp src/client/gl.cpp src/client/sound.cpp)
-target_link_libraries(Skybox PRIVATE scenery opengl32 gdiplus gdi32 shell32 user32 xaudio2 ole32 shlwapi bcrypt)
+target_link_libraries(Skybox PRIVATE scenery opengl32 gdiplus gdi32 shell32 user32 xaudio2 ole32 shlwapi bcrypt winmm opus)
+target_include_directories(Skybox PRIVATE third_party)
 enable_testing()
 add_executable(WorldTests tests/world_tests.cpp)
 target_link_libraries(WorldTests PRIVATE world)
@@ -45,6 +65,12 @@ add_test(NAME WildlifeAudioTests COMMAND WildlifeAudioTests)
 add_executable(TextureTests tests/texture_tests.cpp)
 target_link_libraries(TextureTests PRIVATE scenery)
 add_test(NAME TextureTests COMMAND TextureTests)
+add_executable(HeadsetTests tests/headset_tests.cpp src/client/xr.cpp)
+target_include_directories(HeadsetTests PRIVATE src third_party)
+add_test(NAME HeadsetTests COMMAND HeadsetTests)
+add_executable(StereoTests tests/stereo_tests.cpp)
+target_link_libraries(StereoTests PRIVATE world)
+add_test(NAME StereoTests COMMAND StereoTests)
 
 # Stage portable folders with cmake --install. Never overwrite a live world.
 install(TARGETS Skybox SkyboxServer RUNTIME DESTINATION .)
@@ -63,6 +89,10 @@ foreach(species bears wolves mountain-lions foxes squirrels deer
 endforeach()
 install(DIRECTORY src/client/audio DESTINATION engine)
 install(FILES LICENSE DESTINATION engine)
+install(FILES third_party/openxr/LICENSE.txt DESTINATION engine RENAME OpenXR-LICENSE.txt)
+# The client resolves OpenXR at runtime only for --vr. Stage the official
+# Windows loader if tools/openxr.ps1 has populated the local build cache.
+install(FILES "${CMAKE_BINARY_DIR}/openxr/sdk/x64/bin/openxr_loader.dll" DESTINATION engine OPTIONAL)
 install(DIRECTORY DESTINATION worlds)
 # Even a full install into a previously used directory must leave builds alone.
 install(CODE "

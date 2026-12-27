@@ -6,6 +6,7 @@
 #include "tire_tracks.hpp"
 #include "suspension.hpp"
 #include "stage.hpp"
+#include "stereo.hpp"
 #include <map>
 #include <optional>
 #include <tuple>
@@ -14,6 +15,7 @@ namespace skybox {
 inline bool automaticHeadlights(double sunHeight) { return sunHeight < .12; }
 struct WildlifeView;
 struct View {
+    const StereoFrame* stereo = nullptr; // valid during this draw only
     const WildlifeView* wildlife = nullptr;
     bool cockpit = false;
     Body body;
@@ -52,6 +54,11 @@ class Renderer {
     std::map<uint32_t,show::Stage::Pose> dancePoses;
     gl::Program sky, scene, depth, overlay, finish, tags, particles, bolt;
     GLuint target = 0, screen[2]{};
+    GLuint eyeTarget = 0;
+    gl::Program irradiance;
+    GLuint glow=0,glowTarget=0;
+    const StereoEye* lensEye = nullptr;
+    TrackedPose projected;
     int width = 0, height = 0;
     void resize(int w, int h);
     gl::Shadow shadows[2][2], shelter, travelerShadow, canopy;

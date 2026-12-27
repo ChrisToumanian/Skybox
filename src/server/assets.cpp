@@ -121,13 +121,13 @@ bool AssetHost::updateAdmin(const std::string& username, bool grant) {
     return run("host.update_admin('" + username + "'," + (grant ? "True" : "False") + ")") == "ok";
 }
 std::string AssetHost::action(uint32_t player, int key, size_t count, const Hit& h, int material,
-                            int glow) {
+                            int glow, bool restoring) {
     // Only typed numbers produced by the server are allowed into this call.
     std::ostringstream call;
     Vec p = h.preview.center;
     call << std::setprecision(16) << "host.action(" << player << ',' << key << ',' << count << ','
          << h.target << ',' << int(h.canPlace) << ',' << p.x << ',' << p.y << ',' << p.z << ','
-         << material << ',' << int(planet.ocean && p.length() < planet.radius) << ',' << glow << ')';
+         << material << ',' << int(planet.ocean && p.length() < planet.radius) << ',' << glow << ',' << int(restoring) << ')';
     return run(call.str());
 }
 } // namespace skybox

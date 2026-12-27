@@ -40,6 +40,7 @@ namespace skybox::gl {
     X(void, ActiveTexture, GLenum)                                                                       \
     X(void, GenFramebuffers, GLsizei, GLuint*)                                                           \
     X(void, BindFramebuffer, GLenum, GLuint)                                                             \
+    X(void, BlitFramebuffer, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum) \
     X(void, FramebufferTexture2D, GLenum, GLenum, GLenum, GLuint, GLint)                                 \
     X(GLenum, CheckFramebufferStatus, GLenum)                                                            \
     X(void, DeleteFramebuffers, GLsizei, const GLuint*)
@@ -48,6 +49,7 @@ SKYBOX_GL_FUNCTIONS(DECLARE)
 #undef DECLARE
 inline constexpr GLenum texture0 = 0x84C0, framebuffer = 0x8D40, clampEdge = 0x812F;
 void start();
+void swapInterval(int interval);
 bool reversedZ();
 void cameraDepth(bool enable);
 struct Program {

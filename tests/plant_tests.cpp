@@ -224,6 +224,30 @@ static void groveCheck() {
     };
     require(tip(distant).y > 10.9 && (tip(distant) - tip(mature)).length() < .05,
             "fir canopy shifted between detail levels");
+
+    Mesh skyline;
+    plants::treeCards(skyline,{},11.,55291,TreeForm::Conifer,.12,0);
+    int leaders=0;
+    for (size_t i=1;i<skyline.vertices.size();++i) {
+        const auto& v=skyline.vertices[i];
+        if (v.uv.y!=1 || v.uv.x!=1 || int(v.material.x)!=plants::Spruce) continue;
+        auto center=(Vec(v.pos)+skyline.vertices[i-1].pos)*.5;
+        require((center-tip(distant)).length()<.05,"far cutout shifted the leader");
+        ++leaders;
+    }
+    require(leaders==3, "missing crossed conifer cutout");
+    for (auto* lod : {&mature,&distant,&skyline}) {
+        auto count=lod->vertices.size();
+        plants::settleSnow(*lod,0,.5);
+        require(lod->vertices.size()==count,"snow added another mesh layer");
+        bool loaded=false;
+        for(const auto& v:lod->vertices) {
+            bool needle=int(v.material.x)==plants::Fir || int(v.material.x)==plants::Spruce;
+            require(v.paint==(needle ? 128u : 0u),"snow entered the trunk or paint opacity");
+            loaded|=needle;
+        }
+        require(loaded,"no snow on the evergreen boughs");
+    }
 }
 
 // Unequal dimensions, a non-unit base cell and two independent rotations

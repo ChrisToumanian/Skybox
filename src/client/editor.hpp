@@ -7,6 +7,11 @@ constexpr double viewScale = .616;
 inline double uiScale(int w, int h) {
     return std::clamp(std::min(w / 1360., h / 855.), .65, 2.5);
 }
+// The VR panel spans a fixed viewing angle even on an ultrawide mirror.
+// Scale its controls and the editor's pointer hit zones together.
+inline double headsetScale(int w,int h) {
+    return std::min(w/975.,h/572.);
+}
 struct EditTool {
     struct RotationRing {
         Vec major, minor;
@@ -119,14 +124,20 @@ struct EditTool {
         return out;
     }
 
-    void project(int w, int h, const Body& body, double yaw, double pitch) {
-        scale = uiScale(w, h);
+    void project(int w, int h, const Body& body, double yaw, double pitch, const Frame* head=nullptr,
+                 double panelScale=viewScale,const Vec* fixedEye=nullptr) {
+        scale = head ? headsetScale(w,h) : uiScale(w,h);
         width = w / scale;
         height = h / scale;
-        eye = body.eye();
+        eye = fixedEye ? *fixedEye : body.eye();
         front = body.axes.forward(yaw, pitch);
         right = body.axes.world({cos(yaw), 0, sin(yaw)});
         up = cross(right, front);
+        if (head) {
+            right=head->x;
+            up=head->y;
+            front=head->z*-1.;
+        }
         // When only the near end of a long member is on screen, keep its
         // handles anchored near the selected surface, rather than far away.
         Vec pivot = preview.center;
@@ -135,7 +146,7 @@ struct EditTool {
         Vec ray = pivot - eye;
         visible = dot(ray, front) > .15;
         double z = std::max(.15, dot(ray, front));
-        pixels = height / (2 * viewScale * z);
+        pixels = (head ? width : height) / (2 * panelScale * z);
         center = {width * .5 + dot(ray, right) * pixels, height * .5 - dot(ray, up) * pixels, 0};
         directions = projectAxes(source.axes, ray, z);
         if (uniform())

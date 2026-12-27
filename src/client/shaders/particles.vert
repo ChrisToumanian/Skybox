@@ -2,6 +2,7 @@
 #include "camera_depth.glsl"
 uniform vec3 eye,rightDir,upDir,front,weather,climate,radial,center;
 uniform float scale,aspect,phase,altitude,radius,pixelScale,snowFraction;
+uniform vec3 principal;
 uniform sampler2DShadow shelter;
 out vec2 shape;
 out vec4 pigment;
@@ -41,6 +42,7 @@ void main(){
         float alpha=.059*breathPhase.y*smoothstep(0.,.126,t)*(1.-smoothstep(.16,1.,age));
         pigment=vec4(vec3(.898,.94,.986)*(.49+.51*climate.x),alpha*smoothstep(.18,.57,z));
         gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,cameraClipZ(z),z);
+        gl_Position.xy-=principal.xy*z;
         return;
     }
     if(water==2){
@@ -80,6 +82,7 @@ void main(){
         pigment=vec4(mix(vec3(.59,.84,.88),vec3(.99,1.,1.),seed.y)*(.27+.73*climate.x),
             alpha*(sheet?.28:.82)*smoothstep(.2,.62,z));
         gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,cameraClipZ(z),z);
+        gl_Position.xy-=principal.xy*z;
         return;
     }
     bool mote=water!=0;
@@ -141,4 +144,5 @@ void main(){
     z=dot(v,front);
     gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,
         cameraClipZ(z),z);
+    gl_Position.xy-=principal.xy*z;
 }

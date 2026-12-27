@@ -2,6 +2,7 @@
 in vec2 uv;
 uniform vec3 rightDir,upDir,front,sun;
 uniform float scale,aspect;
+uniform vec3 principal;
 uniform sampler2D grain,cloudMap;
 out vec4 color;
 uniform float phase,coverage,baseRain,cityCover,sandAir;
@@ -134,7 +135,7 @@ vec3 lunarSurface(vec3 ray){
     return vec3(.913,.936,.966)*stone*(.71+.29*z-.067*p.x);
 }
 void main(){
-    vec2 xy=(uv*2.-1.)*vec2(aspect,1.)*scale;
+    vec2 xy=(uv*2.-1.+principal.xy)*vec2(aspect,1.)*scale;
     vec3 ray=normalize(front+rightDir*xy.x+upDir*xy.y);
     float angularPixel=length(dFdy(ray));
     float y=max(ray.y,0.);

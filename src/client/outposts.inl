@@ -152,6 +152,12 @@
         // Support the hanging light with a tie beam beneath the open gable.
         blockAt(pine,{0,3.234,-.31},{6.7,.19,.21},walnut);
         furnish(site,origin,"cabin.pendant",{0,2.274,-.31});
+        if (fs::exists(folder/"stereo.plan")) {
+            ui.aa=1;
+            photo("porch",{-2.58,1.94,8.82},{0,1.73,3.59},16.4);
+#include "stereo-gallery.inl"
+            return;
+        }
         for (Vec p:{Vec{-6.,9.,-1.}, {-7.3,6.,2.8}, {6.04,6.9,-3.7}, {8.6,9.2,-6.}, {6.15,4.2,2.5},
                     {9.20,7.56,1.73}, {11.3,6.1,.2}, {8.15,4.,4.1}, {9.34,3.1,5.2}}) {
             Vec up=unit(origin+site.world({p.x,0,p.z}));

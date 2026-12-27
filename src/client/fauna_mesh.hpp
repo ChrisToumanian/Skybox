@@ -10,17 +10,17 @@ inline void feather(const Sculpt& s,Vec root,Vec tip,Vec normal,double width,
                     Vec base,Vec end,double bar) {
     Vec axis=unit(tip-root),across=unit(cross(normal,axis));
     Vec crest=cross(axis,across);
-    constexpr double widths[]={0.,.79,1.,.978,.859,.51,0.};
-    constexpr double lengths[]={0.,.231,.492,.74,.922,.982,1.};
+    constexpr double widths[]={0.,.75,1.,.963,.794,.41,0.};
+    constexpr double lengths[]={0.,.23,.472,.714,.886,.972,1.};
     s.loft(8,5,[&](int i,double x,double y) {
         double t=lengths[i],r=width*widths[i];
         double ridge=1.-fabs(x);
         Vec p=dye(root,tip,t)+across*(x*r*(1.-.14*x))
-             +crest*(r*(.086*y+.078*ridge)+.006*t*(1.-t));
+             +crest*(r*(.103*y+.134*ridge)+.009*t*(1.-t));
         Vec color=dye(base,end,smooth(.35,.93,t));
         if (i==4) color=dye(color,ivory,bar);
-        return Sample{p,color*(.825+.233*ridge+.046*x),-2.};
-    },width*6.25,(tip-root).length()*1.8);
+        return Sample{p,color*(.814+.237*ridge+.035*x+.049*t),-2.25};
+    },1.,1.);
 }
 
 inline void bird(const Sculpt& s,int kind,Vec coat,double t,double idle,bool distant,double flight,double speed,bool ground) {
@@ -124,7 +124,8 @@ inline void bird(const Sculpt& s,int kind,Vec coat,double t,double idle,bool dis
     } else for (int k=-4;k<=4;++k) {
         double offset=k*.25;
         double length=extent*(1.-fabs(offset)*(macaw?.52:hawk?.116:.042));
-        Vec end=root+Vec{offset*mix(.028,hawk?.083:.051,spread),length*tilt-.008*fabs(offset),-length};
+        const double fan=spread*(.73+.27*effort-.11*flap);
+        Vec end=root+Vec{offset*mix(.028,hawk?.097:.057,fan),length*tilt-.008*fabs(offset),-length};
         Vec shade=gull ? ivory : macaw && fabs(offset)<.37 ? coat : dye(mantle,primary,.6);
         feather(s,root+Vec{.011*offset,0.,0.},end,up,mix(.012,.018,spread),
                 shade,hawk ? primary : shade,hawk?.366:0.);
@@ -155,7 +156,10 @@ inline void bird(const Sculpt& s,int kind,Vec coat,double t,double idle,bool dis
             int i=distant?2*j:j;
             double f=i/12.,half=chords[i]*breadth,c=-side*x;
             double thickness=.165+.066*c+.17*(1.-spread)+.181*(1.-smooth(.04,.29,f));
-            Vec p=spine(f)+chord*(half*c)+upper*(half*y*thickness);
+            // The arm ends well inside the longest flight feathers.
+            // Tuck the outer skin back at the wrist for a slotted tip.
+            double tuck=distant?0.:spread*(hawk?.168:gull?.054:.093);
+            Vec p=spine(f*(1.-tuck*smooth(.48,1.,f)))+chord*(half*c)+upper*(half*y*thickness);
             double band=f-.09*c;
             Vec color=dye(mantle,primary,smooth(gull?.62:.34,.926,band));
             if (macaw) color=dye(color,sun,smooth(.175,.35,band)*(1.-smooth(.382,.56,band)));
@@ -172,6 +176,11 @@ inline void bird(const Sculpt& s,int kind,Vec coat,double t,double idle,bool dis
             for (int k=0;k<13;++k) {
                 double q=k/12.;
                 double a=.089+.603*q,b=.129+.891*q;
+                const double outer=smooth(.48,.88,q);
+                // The inner vanes overlap, while the fingers of a soaring
+                // raptor spread apart. Gulls carry a sharper swept tip.
+                double reach=hawk?.115-.166*smooth(.82,1.,q):gull?.088:.052;
+                b+=outer*reach;
                 double rake=.109*(1.-.33*q-.67*q*q*q)+(hawk?.043:0.)*sin(q*3.142);
                 // Stowed primaries point down the back in overlapping
                 // ranks. Fan them out along the trailing edge on takeoff.
@@ -179,11 +188,26 @@ inline void bird(const Sculpt& s,int kind,Vec coat,double t,double idle,bool dis
                     +chord*mix(.059*(q-.5),-.009*breadth,spread)+upper*mix(.013,.006,spread);
                 Vec tip=spine(mix(.594+.34*q,b,spread))
                     +chord*mix(.061*(q-.5),.004-rake*breadth,spread)+upper*mix(.014,.001,spread);
+                tip=tip+upper*(outer*spread*(.012+.015*flex+.003*(k%2)))
+                    +chord*(outer*spread*(hawk?.039:gull?-.011:.009)*(q-.82)*5.);
                 Vec shade=dye(mantle,primary,smooth(gull?.54:.15,.84,q));
-                Vec end=gull&&q<.67?ivory:dye(shade,primary,.51);
+                Vec end=gull&&q<.67?ivory:dye(shade,primary,.78);
                 if (macaw) shade=dye(sun,blue,smooth(.05,.72,q));
-                feather(s,start,tip,upper,mix(.011,.027,spread)*(1.-.18*q),
-                        shade*(.95+.062*cos(k*2.57)),end,gull&&k>9?.92:hawk?.22:0.);
+                feather(s,start,tip,upper,mix(.011,.027,spread)*(1.-.14*q-(hawk?.18:.06)*outer),
+                        shade*(.94+.092*cos(k*2.57)),end,gull&&k>9?.92:hawk?.29:0.);
+            }
+            // A short, staggered rank of greater coverts sits over the
+            // roots of the primaries, including when the wing folds.
+            for (int k=0;k<8;++k) {
+                double q=(k+.5)/8., f=.11+.594*q;
+                double c=mix(.062*(q-.5),.05*breadth,spread);
+                Vec start=spine(mix(.146+.217*q,f,spread))+chord*c+upper*.008;
+                Vec tip=spine(mix(.41+.224*q,f+.124,spread))
+                    +chord*mix(.061*(q-.5),-(.054+.009*sin(2.46*k))*breadth,spread)+upper*mix(.022,.009,spread);
+                Vec shade=macaw ? dye(coat,sun,smooth(.09,.37,q)) : dye(mantle,primary,.22+.19*q);
+                if (macaw) shade=dye(shade,blue,smooth(.55,.91,q));
+                Vec end=dye(shade,primary,macaw?.28:.162);
+                feather(s,start,tip,upper,mix(.0095,.0185,spread),shade,end,song?.63:gull?.35:.115);
             }
         }
 
@@ -211,6 +235,18 @@ inline void bird(const Sculpt& s,int kind,Vec coat,double t,double idle,bool dis
         double aperture=1.-.9*smooth(.996,.9998,cos(2.118*idle));
         eye(s,at,unit(sideAxis*side+front*(hawk?.51:.372)+up*.108),
             (song?.0096:hawk?.009:.0075)*headSize,rim,iris,.92,aperture,distant);
+        if (macaw && !red && !distant) {
+            // Fine rows of dark cheek feathers on blue-and-gold macaws.
+            for (int row=0;row<3;++row) {
+                auto cheek=[&](int j) {
+                    double y=-.13-.102*row-.134*sin(j*.78);
+                    return skin(13+j,side*sqrt(1.-y*y),y);
+                };
+                const Joint trace[]={{cheek(0),0,0},{cheek(1),.0012,.0011},
+                    {cheek(2),.001,.001},{cheek(3),.0008,.0007},{cheek(4),0,0}};
+                s.sweep(trace,up,slate,primary,4,0.);
+            }
+        }
     }
     // Split the mandibles at the gape. Keep the hooked tip and cere
     // continuous, with a deeper curved upper beak on the parrot.
@@ -330,22 +366,28 @@ inline void reptile(const Sculpt& s,bool snake,Vec coat,double idle,double speed
         double w=snake ? .026*(.056+.944*smooth(-.03,.29,u))-.011*smooth(.69,.993,u)
                        : .003+.029*smooth(.18,.671,u)-.017*smooth(.765,.994,u);
         if (!j) w=0.;
+        // Round the flanks but flatten the contact patch of the belly.
+        // The lizard's rib cage widens visibly with each breath.
+        const double chest=smooth(.5,.67,u)*(1.-smooth(.77,.917,u));
+        if (!snake) w*=1.+chest*(.12+.045*breath);
         double h=w*(snake?.84:.764);
         double saddle=cos(u*(snake?72.:51.)+fabs(x)*3.17);
         double bar=smooth(-.13,.59,saddle);
         Vec pigment=dye(coat,stripe,.83*bar);
         pigment=dye(pigment,gold,.66*(1.-smooth(.08,.45,fabs(saddle-.073))));
         if (snake) {
-            double diamond=.57*cos(71.*u)+.43*cos(9.*y);
-            pigment=dye(pigment,stripe,.92*smooth(.47,.82,diamond));
-            pigment=dye(pigment,cream,.62*(1.-smooth(.06,.221,fabs(diamond-.434))));
+            double diamond=.66*cos(71.*u)+.34*cos(5.1*x);
+            double back=smooth(-.012,.44,y);
+            pigment=dye(pigment,stripe,.93*back*smooth(.08,.38,diamond));
+            pigment=dye(pigment,cream,.68*back*(1.-smooth(.056,.337,fabs(diamond-.129))));
         } else {
             double line=smooth(.19,.84,u)*(1.-smooth(.85,1.,u));
             pigment=dye(pigment,gold,line*(1.-smooth(.05,.19,fabs(y-.424))));
             pigment=dye(pigment,stripe,line*smooth(.61,.93,cos(87.*u+4.*y)));
         }
         pigment=dye(pigment,cream,smooth(.25,.78,-y));
-        Vec p=points[j]+axes[j]*(w*x*(1.-.124*y))+tops[j]*(h*y*(1.+.21*x*x));
+        double ridge=smooth(.54,.99,y)*(.057+(snake?.019:.117*chest));
+        Vec p=points[j]+axes[j]*(w*x*(1.-.124*y))+tops[j]*(h*(y*(1.+.21*x*x)+ridge+.083*smooth(.79,1.,-y)));
         return Sample{p,pigment,-3.};
     },snake?.191:.252,snake?1.64:.977);
 
@@ -355,6 +397,12 @@ inline void reptile(const Sculpt& s,bool snake,Vec coat,double idle,double speed
         eye(s,at,unit(right*side+up*.39+front*.319),snake?.0064:.0072,stripe,gold,snake?.267:.873,blink,distant);
         if (!distant) {
             Vec nose=head(14,side*.91,.414);
+            // Arched supraocular scales frame the eye without blocking
+            // a blink. A warm lip separates the dark mask from the cheek.
+            const Joint brow[]={{head(5,side*.73,.62),0,0},
+                {head(7,side*.84,.56),.0027,.0022},{head(9,side*.89,.53),.003,.0027},
+                {head(11,side*.86,.48),.0021,.0016},{head(14,side*.78,.59),0,0}};
+            s.sweep(brow,up,dye(coat,stripe,.25),gold,6,-3.,.025,.081);
             Vec normal=unit(right*side+front*.71+up*.48);
             s.oval(nose-normal*.001,nose+normal*.0012,.0016,.0018,stripe,6,2,0.);
             const Joint mouth[]={{head(6,side*.944,-.33),0,0},

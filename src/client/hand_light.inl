@@ -39,10 +39,11 @@ HandLight torchGrip(Tailoring& model, const Visitor& peer, Vec wrist, Vec right,
         model.material=tag;
         auto band=profile.begin();
         model.sweep(dye,model.detail ? sides : 8,int(profile.size()),.164,[&](int j,double& y){
-            y=band[j].y*take;
+            const double height=band[j].y*take;
+            y=tag==8 ? intensity : height;
             double radius=band[j].width*take;
-            return [&,radius,y](double a,double b,double&,Vec&){
-                return core.at(radius*a,y,radius*b);
+            return [&,radius,height](double a,double b,double&,Vec&){
+                return core.at(radius*a,height,radius*b);
             };
         });
     };
@@ -54,11 +55,32 @@ HandLight torchGrip(Tailoring& model, const Visitor& peer, Vec wrist, Vec right,
         {.091,.035,0},{.093,.033,0},{.095,.035,0},{.102,.035,0},{.104,.032,0}});
     turn(brass,6,{{.104,.034,0},{.106,.035,0},{.112,.035,0},{.114,.034,0}});
     turn(brass,6,{{-.068,.021,0},{-.066,.0225,0},{-.064,.0225,0},{-.063,.021,0}});
-    turn({.47,.55,.57},6,{{.12,.028,0},{.112,.026,0},{.101,.011,0}});
-    turn(Vec{.26,.31,.32}+Vec{.736,.684,.66}*intensity,8,{{.12,.026,0},{.121,.017,0},{.122,.0001,0}});
+    // Recess a warm LED die inside a tapered reflector. Use the
+    // polished finish while off and light up the cup with the beam.
+    turn({.09,.117,.126},3,{{.12,.027,0},{.119,.025,0},{.116,.025,0}});
+    turn(Vec{.52,.615,.654}+Vec{.449,.341,.246}*intensity,8,
+        {{.117,.026,0},{.118,.0245,0},{.118,.023,0},{.115,.022,0},
+         {.112,.018,0},{.11,.012,0},{.11,.008,0},{.11,.006,0}});
+    turn(gunmetal,6,{{.11,.008,0},{.111,.0075,0},{.111,.0055,0}});
+    turn(Vec{.897,.767,.418}+Vec{.101,.227,.565}*intensity,8,
+        {{.11,.0057,0},{.112,.0045,0},{.113,.0001,0}});
+    if(model.detail) {
+        // Grippy turned elastomer sleeve, with shallow annular grooves.
+        turn(gunmetal*.69,3,{{-.051,.019,0},{-.046,.02,0},
+            {.037,.02,0},{.04,.019,0}});
+        for(int j=0;j<6;++j) {
+            double y=-.042+.0145*j;
+            turn(gunmetal,3,{{y,.0198,0},{y+.002,.021,0},
+                {y+.009,.021,0},{y+.01,.0198,0}},16);
+        }
+    }
     if (model.detail && take>.95) {
+        model.material=6;
+        model.form(hand.shifted(0,.02,.058),brass,
+            {{0,.01,.011},{.005,.011,.011},{.006,.008,.008}},16);
         model.material=3;
-        model.form(hand.shifted(0,.023,.052),gunmetal,{{0,.009,.009},{.004,.008,.008},{.005,.001,.001}},12);
+        model.form(hand.shifted(0,.024,.058),gunmetal,
+            {{0,.009,.009},{.004,.008,.008},{.005,.001,.001}},16);
     }
     return {core.at(0,.124,0),aim,intensity};
 }

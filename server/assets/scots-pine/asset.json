@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "scots-pine",
   "spawn": {
-    "biomes": ["forest", "alpine"],
+    "biomes": ["forest", "alpine", "snow"],
     "spawnrate": 1.2,
     "size": 1,
     "card": 0,

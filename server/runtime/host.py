@@ -295,7 +295,7 @@ def normalize_obj(data):
 last_use = {}
 
 
-def action(player, key, count, target, valid, x, y, z, material, underwater, glow=-1):
+def action(player, key, count, target, valid, x, y, z, material, underwater, glow=-1, restoring=False):
     event = dict(player=player, input=("left", "right", "use", "move")[key],
                  count=count, target=target, can_place=bool(valid), position=(x, y, z),
                  material=material, glow=glow, underwater=bool(underwater))
@@ -310,13 +310,16 @@ def action(player, key, count, target, valid, x, y, z, material, underwater, glo
             return "deny"
         config = pack.config
         now = time.monotonic()
-        if now - last_use.get(player, float("-inf")) < config["cooldown_ms"] / 1000:
+        # The server can replay one of this player's own deleted objects.
+        # Keep the pack's placement policy and leave the input timer alone.
+        if not restoring and now - last_use.get(player, float("-inf")) < config["cooldown_ms"] / 1000:
             return "deny"
         if key == 0 and count >= config["max_blocks"]:
-            return "deny"
+            return f"full {config['max_blocks']}"
         if key in (1, 3) and not config["allow_remove"]:
             return "deny"
         if key == 2 and not config["allow_finish"]:
             return "deny"
-        last_use[player] = now
+        if not restoring:
+            last_use[player] = now
     return requested if objects.allows(event, requested) else "deny"

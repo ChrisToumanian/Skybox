@@ -74,3 +74,6 @@ with path.open("wb") as stream:
     stream.writelines(vertices)
     stream.write(struct.pack("<%dH" % len(indices), *indices))
 print(path.name, len(vertices), "vertices", len(indices)//3, "triangles")
+if table:
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name("tabletop.py")))["cap"](path)
