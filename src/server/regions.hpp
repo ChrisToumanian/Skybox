@@ -53,7 +53,7 @@ public:
         if (kind < 19 || payload.size() < sizeof header) return false;
         std::memcpy(header, payload.data(), sizeof header);
         const auto count = header[4];
-        if (header[3]!=0x314d574f || count>16384 || header[0]<12+count*36 ||
+        if (header[3]!=0x314d574f || count>(kind==24 ? 65535u : 16384u) || header[0]<12+count*36 ||
             header[0]>payload.size()-12) return false;
         for (uint32_t i=0; i<count; ++i) {
             const auto finish = uint8_t(payload[sizeof header + i*36 + 32]);

@@ -472,6 +472,15 @@ vec3 coachwork(int id,vec3 n,vec3 ray,vec3 base,vec3 diffuse,vec3 key,float ligh
     float sheen=clamp(dot(r,sun),0.,1.);
     float lit=light*smoothstep(-.07,.22,dot(n,sun));
     float lobe=pow(sheen,14.)*lit;
+    // Baked trim. The alpha of its tone is a sheen, below full coverage.
+    if((id==67 || id==68) && coating.a>.002 && coating.a<.995) {
+        float gloss=coating.a;
+        vec3 sky=roadReflection(r,wet)*(1.-.39*cover);
+        float hot=pow(sheen,mix(9.,120.,gloss))*lit;
+        vec3 metal=mix(vec3(1.),base*1.5,step(.75,gloss));
+        return diffuse*(1.-.38*gloss*gloss)+sky*metal*gloss*(.035+.36*gloss*gloss+.34*rim)
+              +key*hot*gloss*(.10+.55*gloss)+vec3(.030,.037,.046)*rim;
+    }
     if(id==71) return rubberFinish(diffuse,rim,lobe)*(1.-.15*wet)+wet*vec3(.062,.079,.097)*rim;
     if(id==67) return diffuse+vec3(.044,.058,.073)*rim+key*.032*lobe;
     vec3 reflected=roadReflection(r,wet)*(1.-.39*cover);
@@ -666,7 +675,7 @@ vec3 cityLight(vec3 n,vec3 ray,vec3 base,float glass,float light,float cover,flo
         // Apply this to distant traffic as well as the close-up finish.
         // Timber and fabrics share the same picker but keep their colours.
         vec3 tint=vec3(1.);
-        if(coating.a>0.){
+        if(coating.a>.995){
             float peak=max(.01,max(base.r,max(base.g,base.b)));
             vec3 transmission=base/peak;
             float chroma=1.-min(transmission.r,min(transmission.g,transmission.b));

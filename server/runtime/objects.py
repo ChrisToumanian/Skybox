@@ -259,13 +259,16 @@ f 2 3 7 6
 
 def extents(mesh, kind):
     magic, nv, ni = struct.unpack_from("<4sII", mesh)
-    check(magic == b"OWM1" and 0 < nv <= 16384 and 0 < ni <= 49152 and ni % 3 == 0
+    # Vehicles may be denser and can carry a baked RGB tone above the finish.
+    car = kind == 24
+    check(magic == b"OWM1" and 0 < nv <= (65535 if car else 16384)
+          and 0 < ni <= (196608 if car else 49152) and ni % 3 == 0
           and len(mesh) == 12 + 36*nv + 2*ni, "invalid OWM1 mesh")
     bounds = [.01] * 3
     parts = set()
     for row in struct.iter_unpack("<8fI", mesh[12:12+36*nv]):
         check(max(map(abs, row[:3])) <= (6 if kind >= 19 else 1) and all(abs(t) < 1e6 for t in row[:-1])
-              and .5 < math.hypot(*row[3:6]) < 1.4 and row[-1] <= (65535 if kind >= 19 else 4), "invalid OWM1 vertex")
+              and .5 < math.hypot(*row[3:6]) < 1.4 and row[-1] <= (0xffffffff if car else 65535 if kind >= 19 else 4), "invalid OWM1 vertex")
         bounds = [max(a, abs(b)) for a, b in zip(bounds, row)]
         parts.add(row[-1])
     check(max(struct.unpack_from(f"<{ni}H", mesh, 12+36*nv)) < nv, "invalid mesh index")
@@ -351,7 +354,7 @@ def read(path):
         if kind in surfaces.values():
             mesh = cell_mesh
         else:
-            mesh = take(m["model"], mib, (".obj", ".owm"))
+            mesh = take(m["model"], (3 if kind == 24 else 1)*mib, (".obj", ".owm"))
             if m["model"].endswith(".obj"):
                 size = float(m.get("size", 1))
                 check(.1 <= size <= 2, "OBJ size must be 0.1 to 2 cells")

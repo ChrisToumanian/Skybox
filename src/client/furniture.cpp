@@ -25,6 +25,7 @@ namespace skybox {
 namespace {
 #include "city_lod.inl"
 #include "cockpit.inl"
+#include "vehicle_mesh.inl"
 #include "tower_shell.inl"
 using namespace gl;
 constexpr GLenum array2D = 0x8C1A, bgra = 0x80E1;
@@ -34,7 +35,9 @@ bool readModel(Mesh& mesh, const Asset& asset, std::istream& file, uint32_t leng
     if (!file.read(reinterpret_cast<char*>(header), sizeof header))
         return false;
     auto [magic, nv, ni] = header;
-    if (magic != 0x314d574f || !nv || nv > 16384 || !ni || ni % 3 || ni > 49152 ||
+    const bool car = asset.kind == 24;
+    if (magic != 0x314d574f || !nv || nv > (car ? 65535u : 16384u) || !ni || ni % 3 ||
+        ni > (car ? 196608u : 49152u) ||
         length != 12 + nv * 36 + ni * 2)
         return false;
     mesh.vertices.resize(nv);
@@ -45,12 +48,14 @@ bool readModel(Mesh& mesh, const Asset& asset, std::istream& file, uint32_t leng
         file.read(reinterpret_cast<char*>(&v.uv), 8);
         file.read(reinterpret_cast<char*>(&part), 4);
         const double limit = asset.kind>=19 ? 6. : 1.;
-        if (!file || part > (asset.kind>=19 ? 65535u : 4u) ||
+        if (!file || (!car && part > (asset.kind>=19 ? 65535u : 4u)) ||
             !(fabs(v.pos.x) <= limit && fabs(v.pos.y) <= limit && fabs(v.pos.z) <= limit &&
             Vec(v.normal).length2() > .24 && Vec(v.normal).length2() < 2 &&
             fabs(v.uv.x) < 1e6 && fabs(v.uv.y) < 1e6))
             return false;
-        if (asset.kind>=19) {
+        if (car && part>255) {
+            coach::unpack(v,part);
+        } else if (asset.kind>=19) {
             // The low byte selects a finish. The upper byte specifies the
             // protected moulding at both ends, in centimetres.
             v.material={4.6,double(part&255),0.};
@@ -189,7 +194,9 @@ bool Furniture::load(int slot, const std::string& bytes) {
     }
     if (assets[slot].kind>=19 && !assets[slot].city && assets[slot].kind!=22)
         easeJoinery(model->mesh);
-    if (assets[slot].kind>=13 && assets[slot].kind!=22)
+    model->baked = automobile(slot) && coach::baked(model->mesh);
+    // Baked coachwork is already welded with its authored normals.
+    if (assets[slot].kind>=13 && assets[slot].kind!=22 && !model->baked)
         blendModelSeams(model->mesh);
     if (!assets[slot].city && assets[slot].kind>=13 && assets[slot].kind!=22)
         shadeModel(model->mesh);
@@ -197,7 +204,8 @@ bool Furniture::load(int slot, const std::string& bytes) {
     // only when a parked car or tree crosses its distance threshold.
     if (assets[slot].city && (automobile(slot) || assets[slot].kind==22))
         model->distant = cityLod(model->mesh, assets[slot]);
-    if (automobile(slot)) model->steeringIndices=prepareSteering(model->mesh,slot);
+    if (automobile(slot)) model->steeringIndices=
+        model->baked ? coach::steering(model->mesh) : prepareSteering(model->mesh,slot);
     if (display(slot)) {
         const auto* data = bytes.data() + 12 + mesh;
         if (jpg < 2 || gif < 10 || memcmp(data, "\xff\xd8", 2) || memcmp(data + jpg, "GIF8", 4))
@@ -301,6 +309,16 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
         double y=dot(p,wheel.up);
         return p+wheel.up*(y*(wheelCos-1.)-p.x*wheelSin)+Vec{p.x*(wheelCos-1.)+y*wheelSin,0.,0.};
     };
+    if (models[slot]->baked) {
+        coach::add(into,chart,b,model,rollDistance,steering,doors,travel,turnWheel,wheelCenter,
+                   cockpitSpeed>=0.);
+        const auto shown=model.indices.size()-(cockpit?wheelCount:0);
+        const auto base=uint32_t(into.vertices.size()-model.vertices.size());
+        into.indices.reserve(into.indices.size()+shown);
+        for (size_t i=0;i<shown;++i) into.indices.push_back(base+model.indices[i]);
+        if (cockpit) addCockpit(into,chart,b,wheel,wheelAngle,cockpitSpeed);
+        return;
+    }
     uint32_t start = uint32_t(into.vertices.size());
     Vec s=b.stretch;
     auto resize=[&](const Vertex& v,double* derivative=nullptr){

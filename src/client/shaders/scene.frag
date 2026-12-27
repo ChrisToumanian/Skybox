@@ -1134,7 +1134,19 @@ void shadeScene(){
         }
     }
 
-    if(city && coating.a>0. && mat.z>1.5) albedo=coating.rgb;
+    if(city && coating.a>0. && mat.z>1.5){
+        // The interpolated copy of the paint carries baked shade and dust.
+        albedo=erosion.bgr;
+        if(abs(mat.y-68.)<.5){
+            // Sewn flutes across the seat inserts, up the back and along
+            // the cushion. Fade them out before they can alias.
+            float along=(uv.y>.835 ? uv.y : uv.z)/.0604;
+            float pixel=fwidth(along);
+            float groove=1.-smoothstep(.0,.17+pixel,.5-abs(fract(along)-.5));
+            float seam=groove*(1.-smoothstep(.25,.7,pixel));
+            albedo*=(1.-.46*seam)*(.95+.10*(1.-abs(2.*fract(along)-1.)));
+        }
+    }
     else if(coating.a>0.&&!(mat.x>2.5&&mat.x<3.5&&mat.y>3.5&&mat.y<5.5))albedo=mix(albedo,coating.rgb*(.44+.83*dot(albedo,vec3(.28,.56,.16))),.91);
     // Imported coats carry the original painted UVs. Tangent frames are
     // reconstructed from deformed positions so highlights follow the skin.

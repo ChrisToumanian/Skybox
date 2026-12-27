@@ -5,6 +5,9 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+namespace skybox { namespace {
+#include "../src/client/vehicle_mesh.inl"
+} }
 using namespace skybox::textures;
 
 // All maps repeat. The value change where the edges meet should be
@@ -100,8 +103,57 @@ static void checkSuspension() {
     }
     assets[25]={};
 }
+static void checkCoachwork() {
+    // Dense vehicle meshes carry a tone and transform tags on each vertex.
+    using namespace skybox;
+    const Asset prior=assets[25];
+    assets[25].kind=24;
+    assets[25].half={1.1,.93,2.16};
+    auto vertex=[](Vec p,float tag,float axle,uint32_t word) {
+        Vertex v{};
+        v.pos=p;
+        v.normal=Vec{0.,1.,0.};
+        v.uv={double(tag),double(axle),0.};
+        coach::unpack(v,word);
+        return v;
+    };
+    Mesh model;
+    model.vertices={vertex({.91,-.93,1.339},-20.407f,1.339f,72|0x202020u<<8),   // front left contact patch
+                    vertex({.91,-.523,1.339},60.f,1.339f,76|0x404040u<<8),      // axle beam
+                    vertex({.5,.2,1.339},61.f,1.339f,76|0x404040u<<8),          // spring seat on the body
+                    vertex({.876,0.,-.5},20.876f,.63f,70|0x800001u<<8),         // driver's door, half shaded
+                    vertex({0.,.3,0.},0.f,0.f,74|0x9c5a33u<<8)};
+    model.indices={0,1,2,3,4,0};
+    if (!coach::baked(model)) throw std::runtime_error("baked coachwork not recognised");
+    const Chart chart{};
+    Block car{1,{},{},1.,50};
+    const std::array<double,4> doors{.8,0.,0.,0.}, travel{0.,0.,0.,.1};
+    auto still=[](Vec p){return p;};
+    auto draw=[&](double roll,const std::array<double,4>* open,const std::array<double,4>* ride) {
+        Mesh out;
+        coach::add(out,chart,car,model,roll,0.,open,ride,still,{},false);
+        return out;
+    };
+    const auto rest=draw(0.,nullptr,nullptr), moving=draw(.407*3.14159265358979,&doors,&travel);
+    for (size_t i=0;i<model.vertices.size();++i)
+        if ((Vec(rest.vertices[i].pos)-Vec(model.vertices[i].pos)).length()>1.e-6)
+            throw std::runtime_error("vehicle moved at rest");
+    auto rise=[&](int i){return double(moving.vertices[i].pos.y-rest.vertices[i].pos.y);};
+    if (fabs(rise(0)-.914)>1.e-4 || fabs(rise(1)-.1)>1.e-5 || fabs(rise(2))>1.e-6 || rise(4)!=0. ||
+        moving.vertices[3].pos.x<1.4f)
+        throw std::runtime_error("wheel, axle, spring or door follows the wrong part");
+    if ((rest.vertices[3].paint>>24)==255 || (rest.vertices[4].paint&0xffffff)!=0x9c5a33)
+        throw std::runtime_error("factory tones lost");
+    car.paint=3;
+    const auto red=draw(0.,nullptr,nullptr);
+    const uint32_t shaded=red.vertices[3].paint;
+    if ((shaded>>24)!=255 || abs(int((shaded>>16)&255)-0xbc/2)>2 || red.vertices[4].paint!=rest.vertices[4].paint)
+        throw std::runtime_error("paint must colour only the enamel");
+    assets[25]=prior;
+}
 int main() {
     try {
+        checkCoachwork();
         checkModelShade();
         checkSuspension();
         for (int input : {-1,1}) for (double travel : {-.1,.1}) {

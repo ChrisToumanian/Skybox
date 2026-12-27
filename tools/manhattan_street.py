@@ -1,5 +1,6 @@
 """Avenue traffic and street furniture. Metres, Y up, vehicle noses at +Z."""
 from math import cos, sin, tau
+from pathlib import Path
 from venice_mesh import Mesh, cross, dot, sub
 
 
@@ -1104,8 +1105,22 @@ def _vehicle(mesh):
     return mesh
 
 
+class Prebuilt:
+    """A model exported from its own authoring scripts, see tools/<folder>/export.py.
+
+    The packs are built without Blender, so the exported mesh is checked in.
+    """
+    def __init__(self, folder):
+        self.data = (Path(__file__).resolve().parent/folder/'model.owm').read_bytes()
+
+    def bake(self, weld=True):
+        return self.data
+
+    def icon(self):
+        raise ValueError('Add a thumbnail for this model to server/previews')
+
+
 def pieces():
-    from manhattan_trail import trail
     from manhattan_suv import rover
     yield 'taxi','Yellow Cab',_vehicle(_car('taxi'))
     yield 'sedan','Midnight Sedan',_vehicle(_car('sedan'))
@@ -1113,5 +1128,5 @@ def pieces():
     yield 'bus','Crosstown Bus',_vehicle(_bus())
     yield 'signal','Traffic Signal',_signal()
     yield 'lamp','Avenue Lamp',_lamp()
-    yield 'jeep','Trail 4x4',_vehicle(trail())
+    yield 'jeep','Trail 4x4',Prebuilt('trail_4x4')
     yield 'rover','Midnight SUV',_vehicle(rover())

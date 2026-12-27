@@ -11,7 +11,7 @@ class Furniture {
         size_t steeringIndices=0;
         size_t authoredIndices=0;
         Vec emitter{};
-        bool fixture=false;
+        bool fixture=false, baked=false;
         GLuint maps[2]{};
         std::vector<Vec> light;
         std::vector<double> ends;
