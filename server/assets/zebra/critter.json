@@ -1,0 +1,17 @@
+{
+  "model": "zebra",
+  "biomes": [
+    "savanna"
+  ],
+  "spawnrate": 0.21,
+  "temperament": "shy",
+  "hopSpeed": 1.35,
+  "runSpeed": 11.5,
+  "fleeDistance": 11,
+  "roamRadius": 46,
+  "runChance": 0.095,
+  "size": 1,
+  "coats": {
+    "savanna": "EFE8D6"
+  }
+}

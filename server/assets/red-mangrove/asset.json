@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.red-mangrove",
+  "name": "Red Mangrove",
+  "kind": "foliage",
+  "species": "red-mangrove",
+  "spawn": {
+    "biomes": ["mangrove"],
+    "spawnrate": 4.7,
+    "size": 0.89,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.22,
+  "height": 5.6,
+  "icon": "icon.png"
+}

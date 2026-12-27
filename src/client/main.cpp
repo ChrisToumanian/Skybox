@@ -207,7 +207,7 @@ class Game {
     double desktopPitch=0.;
     bool presenting=false,turnHeld=false;
     AvatarRig rig;
-    bool motionCapable=false;
+    bool motionCapable=false, styleCapable=false;
     std::array<bool,materialCount> grabbable{};
     double nextMotion=0.;
     double snapYaw=0.;
@@ -474,6 +474,7 @@ class Game {
         v.name=sessionName;
         v.outfit=ui.outfit;
         v.wardrobe=ui.wardrobe;
+        v.look=ui.look;
         v.movement=walking;
         updateSwimPose(v,b.velocity,!boatId && !ui.flying && b.swimming(planet),dt);
     }
@@ -648,6 +649,9 @@ class Game {
                 if (format == "wardrobe") {
                     uint32_t choice;
                     if (row >> choice && choice <= wardrobeMask) ui.wardrobe = choice;
+                } else if (format == "appearance") {
+                    Appearance saved;
+                    if (row >> saved.bodyType >> saved.skinTone >> saved.hairColor && saved.valid()) ui.look=saved;
                 } else if (format == "openxr") {
                     VrOptions stored;
                     bool enabled;
@@ -698,6 +702,7 @@ class Game {
         file << "\nactions5";
         for (auto item : ui.shortcuts) file << ' ' << item;
         file << "\nwardrobe " << ui.wardrobe;
+        file << "\nappearance " << ui.look.bodyType << ' ' << ui.look.skinTone << ' ' << ui.look.hairColor;
         file << "\nopenxr " << preferVR << ' ' << vrOptions.leftHanded << ' '
              << vrOptions.turnDegrees << ' ' << vrOptions.smoothing;
         file << "\naudio " << std::quoted(audioDevices[0]) << ' ' << std::quoted(audioDevices[1]);
@@ -757,6 +762,7 @@ class Game {
         auto bindings = ui.bindings;
         int outfit = ui.outfit;
         auto wardrobe = ui.wardrobe;
+        auto look = ui.look;
         int aa = ui.aa;
         bool showTags = ui.showTags;
         auto player = ui.player;
@@ -772,6 +778,7 @@ class Game {
         ui.hasFlashlight = flashlight;
         ui.outfit = outfit;
         ui.wardrobe = wardrobe;
+        ui.look = look;
         ui.bindings = bindings;
         ui.aa = aa;
         ui.address = address;
@@ -956,6 +963,8 @@ class Game {
                 !(fabs(foot.length() - planet.radius) < 500 && fabs(east.length() - 1) < .001 &&
                   fabs(dot(unit(foot), east)) < .001))
                 return false;
+            planet.climate=false;
+            if (data>>std::ws && !data.eof() && !(data>>planet.climate)) return false;
             renderer->newGarden();
             planet.terrain.reset();
             ui.terrainReady=false;
@@ -1058,6 +1067,12 @@ class Game {
             ui.canSnap=ui.voiceAvailable && bool(data >> capability) && capability=="SNAP";
             grabbable={};
             motionCapable=ui.canSnap && bool(data>>capability) && capability=="XRPOSE";
+            planet.climate=false;
+            styleCapable=false;
+            if (motionCapable && data>>capability && capability=="CLIMATE") {
+                if (!(data>>planet.climate)) return false;
+                styleCapable=bool(data>>capability) && capability=="STYLE";
+            }
             ui.gridSnap = ui.canSnap && preferSnap;
             planet.foliageRules.clear();
             bearing.reset();
@@ -1218,8 +1233,8 @@ class Game {
                 return false;
             data >> std::ws;
             if (!data.eof()) {
-                int gear;
-                if (!(data >> gear) || !readGear(gear,other)) return false;
+                int64_t gear;
+                if (!(data >> gear) || !readGear(gear,other,styleCapable)) return false;
             }
             // A snapshot can already be in flight when we opt in.
             if (ui.canShareLight && data >> other.lightOn >> other.posture &&
@@ -1249,6 +1264,7 @@ class Game {
                 player.shown.name = other.name;
                 player.shown.outfit = other.outfit;
                 player.shown.wardrobe = other.wardrobe;
+                player.shown.look = other.look;
                 const double received = now(), interval = received - player.received;
                 Vec displacement = other.foot - player.target.foot;
                 if (displacement.length2() > (mount ? 100. : 9.) || interval > .4)
@@ -1394,8 +1410,10 @@ class Game {
         } else if (wildCapable && key=="GROWTH") {
             FoliageRule r;
             if (!(data>>r.species>>r.biomes>>r.spawnrate>>r.size>>r.color>>r.card) ||
-                !(((r.species>=0 && r.species<16) || (r.species>=34 && r.species<=41)) &&
-                  r.biomes>=1 && r.biomes<=511 && r.spawnrate>=0 && r.spawnrate<=(r.species<16 ? 100 : 2000) &&
+                !(((r.species>=0 && r.species<16) || (r.species>=34 && r.species<=41) ||
+                   (r.species>=44 && r.species<=53)) &&
+                  r.biomes>=1 && r.biomes<=habitatBits && r.spawnrate>=0 &&
+                  r.spawnrate<=((r.species<16 || (r.species>=44 && r.species<=50)) ? 100 : 2000) &&
                   r.size>=.25 && r.size<=3. && r.color<=0xffffff && r.card>=0 && r.card<8 &&
                   planet.foliageRules.size()<materialCount)) return false;
             if (!(data>>r.silhouette) || !r.assignLayer(planet.foliageRules.size())) return false;
@@ -1467,7 +1485,7 @@ class Game {
             view.wildlife=&wildlife;
             if (ui.voiceAvailable) net->sendLine("VOICE ON");
             if (motionCapable) net->sendLine("XRPOSE ON");
-            if (wildCapable) net->sendLine("WATCHWILD FISH");
+            if (wildCapable) net->sendLine("WATCHWILD FISH BIOMES");
             if (canUndo) net->sendLine("WATCHPLANTS");
             if (ui.spawnCapable) net->sendLine("WATCHSPAWN");
             if (ui.travelCapable) net->sendLine("WATCHTP");
@@ -2029,6 +2047,7 @@ class Game {
         shown.self.foot = shown.body.foot;
         shown.self.outfit = ui.outfit;
         shown.self.wardrobe = ui.wardrobe;
+        shown.self.look = ui.look;
         // Draw each hull at the same interpolated pose as its passenger.
         // Never feed presentation interpolation back into prediction.
         std::vector<std::pair<Block*,Block>> poses;
@@ -2819,7 +2838,10 @@ class Game {
             ReleaseCapture();
     }
     void shareOutfit() {
-        if (ui.canWear) net->sendLine("WEAR", ui.outfit, ui.wardrobe);
+        if (!ui.canWear) return;
+        if (styleCapable)
+            net->sendLine("WEAR", ui.outfit, ui.wardrobe, ui.look.bodyType, ui.look.skinTone, ui.look.hairColor);
+        else net->sendLine("WEAR", ui.outfit, ui.wardrobe);
     }
     void setFlashlight(bool on) {
         if (boatId || ui.flash == on || (on && !ui.hasFlashlight)) return;
@@ -3145,13 +3167,9 @@ class Game {
             }
         }
         if (id == OpenWorld) return openWorld();
-        if (ui.scene() && id == MenuButton) {
-            if (presenting) {
-                if (ui.floatingSettings) return settings(false);
-                return openSettings();
-            }
-            saveEdit();
-            return panel(Page::Paused);
+        if (ui.scene() && ui.vrActive && id == MenuButton) {
+            if (ui.floatingSettings) return settings(false);
+            return openSettings();
         }
         if (!ui.inVehicle && ui.scene() && id == BackpackButton) return togglePanel(false);
         if (ui.page == Page::Play && isAction(id)) {
@@ -3200,6 +3218,14 @@ class Game {
         }
         if (ui.gear()) {
             if (id == PlayerClose) return togglePanel(true);
+            if (id >= TypeChoice && id < HairChoice+8) {
+                if (id < SkinChoice) ui.look.bodyType=1+id-TypeChoice;
+                else if (id < HairChoice) ui.look.skinTone=id-SkinChoice;
+                else ui.look.hairColor=id-HairChoice;
+                shareOutfit();
+                if (!saveProfile()) reportFailure("Could not save the player profile.");
+                return;
+            }
             if (isGarment(id)) {
                 int item = firstClothing + id - Garment;
                 setEquipped(id, holds(ui, item) ? -1 : item);
@@ -3903,7 +3929,8 @@ class Game {
                 if (!n) return 0;
                 if (overDock(ui, win.w, win.h, ui.mx, ui.my) || (vrDispatch && ui.catalog())) {
                     if (ui.catalog() && !isHand(ui.hover) && !isGarment(ui.hover) && ui.hover != Accessory &&
-                        ui.hover != PlayerBody && ui.hover != PlayerClose) {
+                        ui.hover != PlayerBody && ui.hover != PlayerClose &&
+                        !(ui.hover>=TypeChoice && ui.hover<HairChoice+8)) {
                         ui.scroll = std::clamp(ui.scroll - n, 0, ui.overflow());
                         pointer(ui.mx, ui.my);
                     }
@@ -4123,7 +4150,7 @@ class Game {
             });
         };
         waitFor(localModelsReady,20.);
-        if (!fs::exists(folder/"tour.probe") && !fs::exists(folder/"landscape.probe")) {
+        if (!fs::exists(folder/"tour.probe") && !fs::exists(folder/"landscape.probe") && !fs::exists(folder/"biomes.probe")) {
             fullCatalogProbe=true;
             waitFor([&]() { return previewsReady && assets[tv].ready && assets[litTable].ready &&
                 std::all_of(assets.begin()+tv,assets.end(),[](const auto& a){return !a.bytes || a.ready;}); },20.);
@@ -4166,6 +4193,7 @@ class Game {
             dispatch(WM_LBUTTONDOWN, 0, xy);
             dispatch(WM_LBUTTONUP, 0, xy);
         };
+#include "biome-probe.inl"
 #include "landscape-probe.inl"
 #include "tour-probe.inl"
         if (fs::exists(folder/"drive.probe")) {
@@ -4754,9 +4782,11 @@ class Game {
         // alpha-tested picking, server validation and the GPU index update.
         setBuilding(true);
         bool pruned=false;
-        for (int i=0;i<18 && !pruned;++i) {
-            view.yaw=i*.39;
-            view.pitch=-.57;
+        // The meadow destination and growth masks vary with the generation.
+        // Search several distances instead of a single ring around the player.
+        for (int i=0;i<144 && !pruned;++i) {
+            view.yaw=(i%36)*.174532925 + (i/36)*.047;
+            view.pitch=-.38-.15*(i/36);
             updateCamera(1.);
             int x=win.w/2, y=win.h/2;
             pointer(x,y);
@@ -4777,7 +4807,13 @@ class Game {
             capture("after-clearing");
             pruned=true;
         }
-        if (!pruned) throw std::runtime_error("Could not click a wild plant");
+        if (!pruned) {
+            const auto site=sample(planet,unit(view.body.foot));
+            report<<"No plant found in "<<habitatNames[int(habitatOf(site))]<<" at "<<site.height
+                  <<" m with "<<planet.foliageRules.size()<<" recipes"<<std::endl;
+            capture("empty-meadow");
+            throw std::runtime_error("Could not click a wild plant");
+        }
         report << "PASS: right-click cleared a meadow plant in Build mode" << std::endl;
         setBuilding(false);
         view.yaw = 3.62;
@@ -5076,7 +5112,7 @@ class Game {
         pointer(win.w/2,win.h/2);
         capture("functional");
         mouseClick(FoliageTab);
-        if (ui.items()!=44 || ui.overflow()!=5 || ui.buildRow(0)>=0)
+        if (ui.items()!=54 || ui.overflow()!=6 || ui.buildRow(0)>=0)
             throw std::runtime_error("Wrong foliage assortment");
         pointer(win.w/2,win.h/2);
         capture("foliage");
@@ -5163,8 +5199,12 @@ class Game {
         keyDown(VK_TAB);
         dispatch(WM_RBUTTONDOWN,0,locate(ActionSlot+9));
         if (ui.shortcuts[9]) throw std::runtime_error("Clear action");
-        mouseClick(MenuButton);
-        if (ui.page != Page::Paused || ui.toolsOpen) throw std::runtime_error("Settings gear");
+        for (int y=win.h-4; y>=win.h*3/4; y-=8)
+            for (int x=4; x<win.w; x+=8)
+                if (hitButton(win.w,win.h,x,y,ui)==MenuButton)
+                    throw std::runtime_error("Desktop settings hotbar target");
+        keyDown(VK_ESCAPE);
+        if (ui.page != Page::Paused || ui.toolsOpen) throw std::runtime_error("Desktop pause menu");
         keyDown(VK_ESCAPE);
         report << "PASS: persistent bars, backpack, Player, shortcuts, gear and Escape" << std::endl;
         loadProfile();
@@ -6376,6 +6416,18 @@ class Game {
             shot("quarter",2.47,0.,9.6);
             shot("profile",1.58,.04,9.6);
             shot("back",-.26,0.,9.6);
+            if (fs::exists(folder/"styles.plan")) {
+                ui.look={1,4,1};
+                shot("short-front",3.14159,0.,9.6);
+                shot("short-quarter",2.47,0.,9.6);
+                shot("short-back",-.26,0.,9.6);
+                ui.outfit|=1;
+                shot("short-hat",2.89,-.02,11.5);
+                ui.outfit=126;
+                ui.look={2,6,4};
+                shot("long-quarter",2.47,0.,9.6);
+                return;
+            }
             shot("uphill",2.29,.52,17.92);
             shot("dusk",3.52,.04,17.6);
             ui.outfit|=1;
@@ -6895,6 +6947,7 @@ public:
         }
         if (hidden && argc==4 && (fs::exists(fs::path(argv[3])/"drive.probe") ||
                                  fs::exists(fs::path(argv[3])/"landscape.probe") ||
+                                 fs::exists(fs::path(argv[3])/"biomes.probe") ||
                                  fs::exists(fs::path(argv[3])/"tour.probe"))) {
             win.w=1600;
             win.h=900;

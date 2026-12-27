@@ -52,7 +52,7 @@ struct WildlifeView {
         if (key=="WILD_TYPE") {
             Model m;
             unsigned count;
-            if (id!=models.size() || id>=32 || !(in>>m.ears>>m.tail>>count) ||
+            if (id!=models.size() || id>=64 || !(in>>m.ears>>m.tail>>count) ||
                 !(m.ears>=.25 && m.ears<=3 && m.tail>=.25 && m.tail<=3 && count<=16)) return false;
             m.parts.resize(count);
             for (auto& p:m.parts)
@@ -61,7 +61,7 @@ struct WildlifeView {
                       p.halfSize.x>0 && p.halfSize.y>0 && p.halfSize.z>0 && p.color<=0xffffff &&
                       p.bone>=0 && p.bone<=3)) return false;
             if (in>>std::ws && !in.eof() && (!(in>>m.kind) || m.kind<0 ||
-                m.kind>=aquatic::first+aquatic::count || (m.kind && count))) return false;
+                m.kind>=aquatic::modelCount || (m.kind && count))) return false;
             models.push_back(std::move(m));
             return true;
         }
@@ -79,7 +79,7 @@ struct WildlifeView {
             if (!planet.ocean || !(in>>a.bend) || !(a.bend.length2()<=1. &&
                 (a.to-a.from).length2()<9. && a.from.length()<planet.radius && a.to.length()<planet.radius &&
                 a.from.length()>planet.radius-65. && a.to.length()>planet.radius-65.)) return false;
-        } else if (kind>=9) {
+        } else if (aquatic::bird(kind)) {
             if (!(in>>a.lift) || !(a.lift>=0. && a.lift<=24.)) return false;
             a.groundBird=a.to.length2()>1. &&
                 a.to.length()-planet.radius-sample(planet,unit(a.to)).height<.16;

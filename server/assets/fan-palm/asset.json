@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "fan-palm",
   "spawn": {
-    "biomes": ["coast", "island", "jungle"],
+    "biomes": ["coast", "island", "jungle", "rainforest"],
     "spawnrate": 2.1,
     "size": 1,
     "card": 2,

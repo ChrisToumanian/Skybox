@@ -153,18 +153,20 @@ def update_admin(username, grant):
             temporary.unlink(missing_ok=True)
 
 
-def world(name_only=False):
+def world(name_only=False, permissions_only=False):
     schema = dict(seed=(int, 0, 4294967295), radius_m=(int, 4000, 500000),
                   port=(int, 1, 65535), bind=(str, 0, 0), max_players=(int, 1, 64),
                   walk_mps=(float, .5, 12), sprint_mps=(float, 1, 20))
     schema.update(world_name=(str,0,0), ocean=(bool,0,1), day_minutes=(float,0,1440), start_hour=(float,0,24),
                   weather=(int,0,5), avatars=(bool,0,1),
-                  allow_flight=(bool,0,1), allow_teleport=(bool,0,1))
+                  allow_flight=(bool,0,1), allow_teleport=(bool,0,1), climate=(bool,0,1))
     config = settings(root.parent / "world.yaml", schema,
                       dict(world_name="", bind="0.0.0.0", ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
-                           allow_flight=False, allow_teleport=False))
+                           allow_flight=False, allow_teleport=False, climate=False))
     if name_only:
         return config["world_name"]
+    if permissions_only:
+        return f"{int(config['allow_flight'])} {int(config['allow_teleport'])}"
     del schema["world_name"]
     if config["walk_mps"] > config["sprint_mps"]:
         raise ValueError("sprint_mps must be at least walk_mps")
@@ -173,7 +175,7 @@ def world(name_only=False):
 
 def permissions():
     try:
-        return " ".join(world().split()[-2:])
+        return world(permissions_only=True)
     except (OSError, ValueError, KeyError):
         return "0 0"
 

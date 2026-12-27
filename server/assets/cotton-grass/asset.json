@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.cotton-grass",
+  "name": "Cotton Grass",
+  "kind": "foliage",
+  "species": "cotton-grass",
+  "spawn": {
+    "biomes": ["tundra"],
+    "spawnrate": 161,
+    "size": 0.92,
+    "card": 7,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.18,
+  "height": 0.5,
+  "icon": "icon.png"
+}

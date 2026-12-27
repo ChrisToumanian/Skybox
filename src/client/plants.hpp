@@ -30,8 +30,24 @@ void joshua(Mesh&, Vec base, double height, uint32_t seed, double distance);
 enum class TreeForm {
     Aspen, Coastal, Oak, Joshua, Coconut, Conifer,
     Mesquite, UmbrellaThorn, Pandanus, FanPalm, WeepingCedar, ScotsPine, Larch,
-    Birch, Cottonwood, RedMaple, Empty
+    Birch, Cottonwood, RedMaple,
+    BlackSpruce, Saxaul, Olive, Acacia, Kapok, Mangrove, TreeFern, Empty
 };
+// Pack IDs 16..43 are reserved for older shrubs, grasses and sea plants.
+// Only tree forms are dense indices into the crown table.
+constexpr TreeForm treeFromPack(int species) {
+    if (species>=0 && species<16) return TreeForm(species);
+    if (species>=44 && species<=50) return TreeForm(int(TreeForm::BlackSpruce)+species-44);
+    return TreeForm::Empty;
+}
+inline constexpr int cottonGrass=51, featherGrass=52, mossCampion=53;
+inline double grassLod(uint32_t seed) {
+    return 31.+18.*(hash32(seed^0x2d7fab51u)/4294967296.);
+}
+inline constexpr bool grassPack(int species) {
+    return (species>=34 && species<=41) || (species>=cottonGrass && species<=mossCampion);
+}
+double treeHeight(TreeForm form,double nominal);
 TreeForm chooseTree(const Sample&, double patch, double grove, double sizeRoll, uint32_t seed);
 void growTree(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm, double season);
 void treeCards(Mesh&, Vec base, double height, uint32_t seed, TreeForm, double season, int card);

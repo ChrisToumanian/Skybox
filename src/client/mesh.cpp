@@ -1,4 +1,5 @@
 #include "plants.hpp"
+#include "ground_cover.hpp"
 #include "scenery.hpp"
 #include <array>
 
@@ -15,6 +16,8 @@ namespace {
 struct Point {
     Vec pos;
     double wash, rock, height, heat, moisture, dune;
+    Float3 pigment{};
+    float snow = -1.f;
 };
 
 // Drain a whole continuous patch before emitting its triangles. At each
@@ -71,7 +74,40 @@ void erode(const Point* grid, int stride, int size, float step, Inside inside, R
 Point ground(const Planet& p, const Chart& chart, double x, double z) {
     Vec n = unit(chart.toWorld({x, 0, z}));
     Sample s = sample(p, n);
-    return {chart.toLocal(n * (p.radius + s.height)), s.wash, s.rock, s.height, s.heat, s.moisture, s.dune};
+    Point point{chart.toLocal(n * (p.radius + s.height)), s.wash, s.rock, s.height, s.heat, s.moisture, s.dune};
+    if (s.latitude >= 0.) {
+        const auto cover = groundCover::surfaceAt(s);
+        point.pigment = cover.color;
+        point.snow = float(cover.snow);
+    }
+    return point;
+}
+
+// Each integer through 2^24 is exactly representable in a vertex float.
+// Decode at the vertex stage so the GPU interpolates the pigments, never
+// the IDs. Negative U marks the new format. The erosion bytes stay intact.
+Float3 groundCoords(const Point& p) {
+    if (p.snow < 0.f) return {p.height, p.heat, p.moisture};
+    auto pack = [](Vec v) {
+        auto byte = [](double x) { return int(std::clamp(x,0.,1.)*255.+.5); };
+        return byte(v.x) | (byte(v.y)<<8) | (byte(v.z)<<16);
+    };
+    return {p.height, -1.-pack(p.pigment), double(pack({p.heat,p.moisture,p.snow}))};
+}
+
+// At each transition borrow the coarser ring's material as well as
+// height. Otherwise a thin seam appears crossing the snow line at speed.
+void stitch(Point& v, const Point& a, const Point& b) {
+    v.pos = (a.pos+b.pos)*.5;
+    v.height = (a.height+b.height)*.5;
+    if (v.snow < 0.f) return;
+    v.pigment = (Vec(a.pigment)+Vec(b.pigment))*.5;
+    v.snow = (a.snow+b.snow)*.5f;
+    v.wash = (a.wash+b.wash)*.5;
+    v.rock = (a.rock+b.rock)*.5;
+    v.heat = (a.heat+b.heat)*.5;
+    v.moisture = (a.moisture+b.moisture)*.5;
+    v.dune = (a.dune+b.dune)*.5;
 }
 
 constexpr int N = 64;
@@ -163,14 +199,14 @@ constexpr double grassRange=104.;
 // Select once per planet-fixed cell, before deciding which mesh will draw it.
 // Use independent rolls for occupancy, species and size. Overfull habitats
 // saturate at one plant per cell without starving the later packs.
-const FoliageRule* speciesAt(const Planet& p,const Sample& site,Vec n,bool trees,
+const FoliageRule* speciesAt(const Planet& p,Habitat site,Vec n,bool trees,
                             double grid,double patch,uint32_t seed) {
     if (p.foliageRules.empty()) return nullptr;
-    int habitat=biomeMask(site);
+    int habitat=1<<int(site);
     auto matches=[&](const FoliageRule& rule) {
         return (rule.biomes&habitat) && rule.spawnrate>0. &&
-               (trees ? rule.species>=0 && rule.species<int(plants::TreeForm::Empty)
-                      : rule.species>=34 && rule.species<=41);
+               (trees ? plants::treeFromPack(rule.species)!=plants::TreeForm::Empty
+                      : plants::grassPack(rule.species));
     };
     double rate=0.;
     for (const auto& rule:p.foliageRules) if (matches(rule)) rate+=rule.spawnrate;
@@ -257,10 +293,15 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             auto s = sample(p, n);
             if (s.dune >= .5) return; // open sand, also clear in the collision model
             Vec at = chart.toLocal(n * (p.radius + s.height));
+            // The new habitats already account for latitude, snow line and
+            // elevation. Applying the old altitude cap would strip the
+            // cloud forest and erase even the small polar cushion flowers.
+            const auto habitat=type>=2 && s.height>=0. ? habitatOf(s) : Habitat::Coast;
+            const bool regional=s.latitude>=0. && habitat!=Habitat::Alpine && habitat!=Habitat::Snow;
             // Wind packs snow into the spaces between the larger rocks.
             // Only tiny decoration is hidden. Boulder contacts remain intact.
             if (s.heat < .35 && s.height > 38.+143.*s.heat) {
-                if (type==2 || type==4) return;
+                if (!regional && (type==2 || type==4)) return;
                 if (type==0 && r<.957) return;
             }
             // Objects on a steep slope can float above the coarser rings
@@ -281,13 +322,13 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 // cut across every valley at a single elevation.
                 bool cold=s.heat<.375;
                 double above=s.height-(42.+169.*s.heat);
-                if (s.height < .66 || fade < .08 || (s.heat<.16 && above< -13.) ||
-                    (cold ? above>65. : s.height>110.))
+                if (s.height < (habitat==Habitat::Mangrove?.16:.66) || fade < .08 ||
+                    (!regional && ((s.heat<.16 && above< -13.) || (cold ? above>65. : s.height>110.))))
                     return;
                 double h = (6.1 + 7 * r) * smooth(.0, .37, fade);
                 double grove = noise(pt / 39, p.seed + 361);
-                double cover=0.;
-                if (cold && (above>-15. || s.height>62.)) {
+                double cover=habitat==Habitat::Taiga ? groundCover::snow(s) : 0.;
+                if (!regional && cold && (above>-15. || s.height>62.)) {
                     double shelter=.58*patch+.42*grove;
                     double exposure=smooth(8.,53.,above-24.*shelter);
                     if (s.rock>.48 || hash32(rng.n^0xfa422b77u)/4294967296.
@@ -296,11 +337,11 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     cover=smooth(-13.,28.,above)*(1.-smooth(.302,.414,s.heat));
                 }
                 using plants::TreeForm;
-                auto rule=speciesAt(p,s,n,true,grid,.58*patch+.42*grove,rng.n);
+                auto rule=speciesAt(p,habitat,n,true,grid,.58*patch+.42*grove,rng.n);
                 if (!rule && !p.foliageRules.empty()) return;
-                auto form = rule ? TreeForm(rule->species) : plants::chooseTree(s, patch, grove, r, rng.n);
+                auto form = rule ? plants::treeFromPack(rule->species) : plants::chooseTree(s, patch, grove, r, rng.n);
                 if (form == TreeForm::Empty) return;
-                if (s.heat<.16 && above<=0. && form!=TreeForm::Conifer &&
+                if (!regional && s.heat<.16 && above<=0. && form!=TreeForm::Conifer &&
                     form!=TreeForm::WeepingCedar && form!=TreeForm::ScotsPine) return;
                 if (rule) h*=rule->size;
                 if (perch) {
@@ -322,7 +363,8 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 }
                 bool wooded = form == TreeForm::Conifer || form == TreeForm::WeepingCedar ||
                               form == TreeForm::ScotsPine || form == TreeForm::Larch ||
-                              form == TreeForm::Birch || form == TreeForm::Aspen;
+                              form == TreeForm::Birch || form == TreeForm::Aspen ||
+                              form == TreeForm::BlackSpruce;
                 plant(0,at,[&]{
                     double season=noise(pt / 72, p.seed + 586);
                     // Stagger the transition across a grove. Keep the same
@@ -410,12 +452,13 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                             plants::grass(m,at,h,rng.n,d,field,s.moisture,true,kelp ? 42 : 43);
                         return;
                     }
-                    if (s.height<=1.5 || s.height>=108. || s.heat<=.18) return;
+                    const double bank=habitat==Habitat::Mangrove?.24:1.5;
+                    if (s.height<=bank || (!regional && (s.height>=108. || s.heat<=.18))) return;
                     double tuft=(.406+.175*r)*(.79+.41*smooth(-.52,.42,field));
-                    auto rule=speciesAt(p,s,n,false,grid,field,rng.n);
+                    auto rule=speciesAt(p,habitat,n,false,grid,field,rng.n);
                     if (rule) {
                         if (rule->species==34) tuft=.242+.205*r;
-                        tuft*=rule->size*smooth(1.5,2.9,s.height);
+                        tuft*=rule->size*smooth(bank,bank+1.4,s.height);
                     } else if (!p.foliageRules.empty()) return;
                     else if (s.heat>.4 && s.moisture<.28 && s.height>2 && s.height<95 &&
                              field>.05 && s.rock<.36 && r<.236) {
@@ -429,7 +472,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     plants::grass(m,at,tuft*fade,rng.n,d,field,s.moisture,false,
                                   rule ? rule->species : -1,rule ? rule->card : 3);
                     if (rule) {
-                        double lod=31.+18.*(hash32(rng.n^0x2d7fab51u)/4294967296.);
+                        double lod=plants::grassLod(rng.n);
                         finishLeaves(m,first,*rule,d>lod);
                     }
                     if (d>=35.) return;
@@ -442,13 +485,17 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     for (size_t k=first; k<m.vertices.size(); ++k) {
                         auto& blade=m.vertices[k];
                         Vec delta=Vec(blade.pos)-at;
-                        if (blade.material.x<18 || blade.material.x>=plants::SedgeBlade)
+                        // Whole cushions follow the tangent so their small
+                        // flowers stay seated on the domed surface.
+                        if (rule && rule->species==plants::mossCampion)
+                            blade.pos.y+=float(dx*delta.x+dz*delta.z);
+                        else if (blade.material.x<18 || blade.material.x>=plants::SedgeBlade)
                             blade.pos.y+=float((dx*delta.x+dz*delta.z)*(1.-blade.uv.y));
                     }
                 }, s.height<0. ? 3.2 : 1.6);
             } else if (type == 2) {
                 plant(0,at,[&]{
-                    if (p.ocean && (s.height < .55 || s.height > 94))
+                    if (habitat==Habitat::Polar || (p.ocean && (s.height < .55 || (!regional && s.height > 94))))
                         return;
                     bool island = s.heat > .71 && s.moisture > .32 && s.height > 1.7 && s.height < 22;
                     // Low alpine scrub follows the moraine below the snowline.
@@ -460,8 +507,17 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         (!alpine && s.rock > .48) || fade < .04)
                         return;
                     double size = (.32 + .76 * r * r) * fade;
+                    if (habitat==Habitat::Tundra || habitat==Habitat::ColdDesert) size*=.52;
                     if (!query && d < 31.)
                         contact(m, center, at, .32 + .61 * size, .243);
+                    if (habitat==Habitat::Steppe || habitat==Habitat::ColdDesert || habitat==Habitat::Tundra)
+                        return plants::shrub(m,at,size,rng.n,d,.31,32);
+                    if (habitat==Habitat::Savanna || habitat==Habitat::Mediterranean)
+                        return plants::shrub(m,at,size,rng.n,d,.4,r<.28 ? 33 : 32);
+                    if (habitat==Habitat::CloudForest || habitat==Habitat::Rainforest || habitat==Habitat::Mangrove) {
+                        if (plants::groundPlant(m,at,size*1.35,rng.n,d,s,patch)) return;
+                        return plants::shrub(m,at,size*1.73,rng.n,d,.85);
+                    }
                     if (plants::groundPlant(m,at,size,rng.n,d,s,patch)) return;
                     if (s.heat<.33)
                         plants::shrub(m,at,size*(alpine ? 1.13 : .82),rng.n,d,.72);
@@ -476,7 +532,8 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     contact(m, center, at, w * 1.46 + .14, .387);
                 Frame axes = northFrame(n);
                 double mineral = std::max(s.moisture,1.-smooth(.29,.394,s.heat));
-                double snow = (1.-smooth(.30,.39,s.heat))*smooth(47.,94.,s.height-155.*s.heat);
+                double snow = s.latitude>=0. ? groundCover::snow(s) :
+                    (1.-smooth(.30,.39,s.heat))*smooth(47.,94.,s.height-155.*s.heat);
                 auto stone = [&](Vec center, double radius) {
                     if (radius<1.e-5) return;
                     // The contact mesh keeps its split planes. A worn normal
@@ -555,15 +612,9 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                 }
                 auto v = point(i, j);
                 if (std::abs(i) == extent && j % 2)
-                    v.pos = (point(i, j - 1).pos + point(i, j + 1).pos) * .5;
+                    stitch(v,point(i,j-1),point(i,j+1));
                 if (std::abs(j) == extent && i % 2)
-                    v.pos = (point(i - 1, j).pos + point(i + 1, j).pos) * .5;
-                // The outer edge borrows the coarse mesh's height too, so
-                // bedding meets across changes in resolution.
-                if (std::abs(i) == extent && j % 2)
-                    v.height = (point(i, j - 1).height + point(i, j + 1).height) * .5;
-                if (std::abs(j) == extent && i % 2)
-                    v.height = (point(i - 1, j).height + point(i + 1, j).height) * .5;
+                    stitch(v,point(i-1,j),point(i+1,j));
                 // Use both pairs of diagonals for a filtered normal. This avoids
                 // pinching at the crests of closely spaced sandstone shelves.
                 Vec z = point(i, j + 1).pos - point(i, j - 1).pos,
@@ -571,7 +622,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                 Vec along = point(i + 1, j + 1).pos - point(i - 1, j - 1).pos;
                 Vec across = point(i + 1, j - 1).pos - point(i - 1, j + 1).pos;
                 Vec n = unit(cross(z * 2 + along - across, x * 2 + along + across));
-                mesh.vertices.push_back({v.pos, n, {.25*v.dune, v.wash, v.rock}, {v.height, v.heat, v.moisture}});
+                mesh.vertices.push_back({v.pos, n, {.25*v.dune, v.wash, v.rock}, groundCoords(v)});
                 if (weathered) {
                     auto& c = runoff[(j+extent)*size+i+extent];
                     double border = std::min(extent-std::max(abs(i),abs(j)),
@@ -628,6 +679,7 @@ WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared) {
     if (!perch.root.id) return {};
 
     plants::growTree(scratch,{},perch.height,perch.seed,0.,perch.form,perch.season);
+    perch.height=plants::treeHeight(perch.form,perch.height);
     // Favor an exposed upper bough. Broadleaf limbs often end inside dense
     // foliage, so allow the solid crown surface too. Never stand on the
     // transparent corners of a wind-animated leaf card.

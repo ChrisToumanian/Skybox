@@ -3,6 +3,7 @@
 uniform sampler2D leaves;
 in vec3 pos,norm,mat,uv;
 in vec3 erosion;
+in vec4 groundTint;
 uniform vec3 sandU,sandV;
 uniform float sandAir;
 flat in vec4 coating;
@@ -297,14 +298,17 @@ vec3 sandstone(inout vec3 n,float dist){
     vec3 albedo=mix(sand,red,stone);
     float grassland=0.,coast=0.;
     if(radius>0.){
+        bool regional=groundTint.r>0.;
         float green=smoothstep(.29,.565,uv.z+.18*(rough-.5))*(1.-smoothstep(.32,.68,1.-n.y));
-        vec3 meadow=mix(vec3(.216,.394,.204),vec3(.691,.676,.309),smoothstep(.22,.78,wav));
         float litter=layer(st*2.18+rough*1.7);
-        vec3 floorTint=mix(vec3(.11,.222,.166),vec3(.489,.522,.207),.79*wav+.57*(litter-.5));
-        floorTint=mix(floorTint,vec3(.389,.274,.153),smoothstep(.49,.79,.56*rough+.44*wav+.25*(litter-.5)));
-        meadow=mix(meadow,floorTint,smoothstep(.62,.95,uv.z));
-        meadow*=(.775+.42*litter+.079*(texture(groundMap,st*.91).b-.5));
-        albedo=mix(albedo,meadow*(.82+.35*rough),green);
+        if(!regional){
+            vec3 meadow=mix(vec3(.216,.394,.204),vec3(.691,.676,.309),smoothstep(.22,.78,wav));
+            vec3 floorTint=mix(vec3(.11,.222,.166),vec3(.489,.522,.207),.79*wav+.57*(litter-.5));
+            floorTint=mix(floorTint,vec3(.389,.274,.153),smoothstep(.49,.79,.56*rough+.44*wav+.25*(litter-.5)));
+            meadow=mix(meadow,floorTint,smoothstep(.62,.95,uv.z));
+            meadow*=(.775+.42*litter+.079*(texture(groundMap,st*.91).b-.5));
+            albedo=mix(albedo,meadow*(.82+.35*rough),green);
+        }
         // Snow settles on benches and in lee gullies. Cut back to bedrock
         // along the exposed ribs. Use the shape of the ground before the
         // detail normal is applied, so the mask remains stable at a distance.
@@ -333,6 +337,14 @@ vec3 sandstone(inout vec3 n,float dist){
                     *smoothstep(.75-.132*high,.85-.134*high,retention);
         snow=max(snow,smoothstep(277.,353.,height)*smoothstep(.483,.712,retention));
         snowCover=snow*cold;
+        if(regional){
+            // Runnels hold small remnants of snow in the heath, then join
+            // into continuous banks. Keep the ridges wind-scoured.
+            float pack=groundTint.a;
+            float drift=.84*(wav-.5)+1.42*(rough-.5)+.42*(litter-.5)+.51*erosion.x;
+            snowCover=smoothstep(.105,.824,pack+2.4*pack*(1.-pack)*drift)
+                *smoothstep(.78-.21*pack,.93-.18*pack,retention);
+        }
         float striae=smoothstep(.26,.68,facets.b+.18*(grain.b-.51));
         vec3 slate=mix(vec3(.265,.287,.321),vec3(.45,.424,.383),wav);
         slate=mix(slate,mix(vec3(.144,.167,.193),vec3(.401,.39,.365),striae),.82*cliff);
@@ -345,11 +357,43 @@ vec3 sandstone(inout vec3 n,float dist){
         n=normalize(mix(n,bedNormal,.955*snowCover));
         if(snowCover>.001 && dist<80.)
             powder*=snowDrifts(n,wind,rough,wav,dist);
-        albedo=mix(albedo,mix(slate,powder,snow),cold);
-        coast=1.-smoothstep(.72,4.6,uv.x+rough*.69);
-        grassland=green*(1.-cold)*(1.-coast);
         vec3 beach=mix(vec3(.635,.498,.367),vec3(.989,.871,.696),.14+.52*wav+.33*rough);
         float wet=1.-smoothstep(.04,.57,uv.x+.32*(rough-.5)+.13*(litter-.5));
+        if(regional){
+            // Reuse the filtered fields from the rock pass. Broad clumps of
+            // moss or straw break into fine litter at the edge of bare soil.
+            float upland=smoothstep(72.+uv.y*151.,148.+uv.y*151.,uv.x);
+            float marsh=smoothstep(.69,.81,uv.y)*smoothstep(.45,.62,uv.z)*(1.-smoothstep(3.,6.,uv.x));
+            float clumps=.48*wav+.36*rough+.16*litter+.16*(litter-.5)+.095*erosion.y;
+            float living=green*(1.-upland)*(1.-marsh);
+            float heath=(1.-smoothstep(.15,.28,uv.y))*(1.-upland);
+            float humid=smoothstep(.45,.735,uv.z);
+            vec3 cover=groundTint.rgb*(.75+.21*wav+.26*litter+.13*(rough-.5));
+            vec3 grass=mix(vec3(.797,.658,.292),vec3(.278,.452,.134),humid);
+            grass=mix(grass,vec3(.55,.522,.29),heath);
+            cover=mix(cover,grass,(.49*living+.18*heath)*smoothstep(.53,.762,clumps));
+            // Warm red earth in the scrub, peat in wet forests and dark
+            // tidal silt in the footprint of mangrove roots.
+            vec3 earth=mix(vec3(.476,.236,.114),vec3(.229,.142,.084),humid);
+            earth=mix(earth,vec3(.274,.211,.165),cold);
+            cover=mix(cover,earth,(1.-smoothstep(.23,.456,clumps))*.61*living);
+            cover*=1.-.31*marsh*smoothstep(.36,.68,rough+.29*erosion.x);
+            float shale=max(max(cold,upland),.86*humid);
+            float chalkBelt=(1.-shale)*smoothstep(.242,.39,uv.z);
+            vec3 bed=mix(red,slate,shale);
+            bed=mix(bed,vec3(.70,.612,.495)*(.8+.4*striae),.58*chalkBelt);
+            float rockFace=max(cliff,stone*(1.-.79*living));
+            albedo=mix(cover,bed,rockFace);
+            albedo=mix(albedo,powder,snowCover);
+            coast=(1.-smoothstep(-.41,1.68,uv.x+.38*(rough-.5)))*(1.-snowCover);
+            grassland=living*(1.-coast)*(1.-snowCover);
+            beach=mix(beach,vec3(.419,.461,.486)*(.74+.53*litter),cold);
+            beach=mix(beach,vec3(.269,.243,.169)*(.63+.69*rough),marsh);
+        }else{
+            albedo=mix(albedo,mix(slate,powder,snow),cold);
+            coast=1.-smoothstep(.72,4.6,uv.x+rough*.69);
+            grassland=green*(1.-cold)*(1.-coast);
+        }
         beach*=1.-wet*vec3(.344,.324,.271);
         albedo=mix(albedo,beach,coast);
         if(uv.x<0.){
@@ -680,6 +724,7 @@ void shadeScene(){
             // Keep triangle derivatives out of snow retention and the cold
             // rock blend. A single flat normal here imprints every diagonal.
             float exposed=radius>0. ? smoothstep(.302,.414,uv.y) : 1.;
+            if(groundTint.r>0.) exposed*=.66*(1.-groundTint.a);
             n=normalize(mix(n,face,exposed*(.032+.431*smoothstep(.03,.45,1.-n.y))));
             albedo=sandstone(n,d);
         } else albedo=vec3(0.);
@@ -1093,10 +1138,10 @@ void shadeScene(){
     else if(coating.a>0.&&!(mat.x>2.5&&mat.x<3.5&&mat.y>3.5&&mat.y<5.5))albedo=mix(albedo,coating.rgb*(.44+.83*dot(albedo,vec3(.28,.56,.16))),.91);
     // Imported coats carry the original painted UVs. Tangent frames are
     // reconstructed from deformed positions so highlights follow the skin.
-    bool swimmer=mat.x>=5. && mat.x<6. && uv.z< -19.5;
+    bool swimmer=mat.x>=5. && mat.x<6. && uv.z< -29.5;
     bool pelt=mat.x>=5. && mat.x<6. && uv.z< -9.5 && !swimmer;
     if(swimmer){
-        float fishLayer=floor(-uv.z-19.5);
+        float fishLayer=floor(-uv.z-29.5);
         albedo*=texture(fishMaps,vec3(uv.xy,fishLayer)).rgb;
         // The upper atlas island runs from snout to tail. Scallop the
         // trailing edge of each scale and let the flank catch skylight.
@@ -1121,7 +1166,7 @@ void shadeScene(){
         vec3 paint=texture(coatMaps,vec3(uv.xy,layerIndex)).rgb;
         // Restore the doe's warm guard hairs where the baked source had
         // blue lighting and sharp overlapping patches across the withers.
-        float withers=layerIndex>9.5 ? smoothstep(-.092,.019,paint.b-paint.r)
+        float withers=abs(layerIndex-10.)<.5 ? smoothstep(-.092,.019,paint.b-paint.r)
                        *smoothstep(.067,.195,paint.b) : 0.;
         paint=mix(paint,vec3(.497,.35,.248)*(.49+.81*paint.g),withers);
         vec3 tint=albedo/(.23+dot(albedo,vec3(.27,.53,.20)));
@@ -1146,7 +1191,8 @@ void shadeScene(){
         float lip=smoothstep(.61,.74,lock)*(1.-smoothstep(.74,.81,lock));
         // Longer, coarser guard hairs on bears, wolves and foxes. A doe
         // or a cougar has a smoother coat with much less separation.
-        float shag=layerIndex<3. || abs(layerIndex-6.)<.5 ? 1. : .37;
+        float shag=layerIndex<3. || abs(layerIndex-6.)<.5 ||
+                   (layerIndex>11.5 && layerIndex<16.5) || layerIndex>27.5 ? 1. : .37;
         float mark=(.082*blade+.077*(undercoat-.5)+.039*lip)*flank*shag;
         vec2 brushPixel=fwidth(brush);
         float lockFit=1.-smoothstep(.27,.92,max(brushPixel.x*19.,brushPixel.y*26.));
@@ -1173,7 +1219,7 @@ void shadeScene(){
             albedo=mix(vec3(value),albedo,.86)*vec3(.89,.90,.98);
             float plume=(1.-smoothstep(.34,.435,coatAt.z))*smoothstep(.18,.55,coatAt.y);
             albedo+=vec3(.132,.087,.039)*plume*(.61+.67*blade*lockFit);
-        }else{
+        }else if(layerIndex<10.5){
             float bib=smoothstep(.582,.618,coatAt.z)*(1.-smoothstep(.67,.78,coatAt.y));
             albedo=mix(albedo,vec3(.695,.55,.392),bib*.54);
             float scruff=smoothstep(.462,.54,coatAt.z)*(1.-smoothstep(.597,.618,coatAt.z));
@@ -1181,6 +1227,48 @@ void shadeScene(){
             vec3 neck=vec3(.433,.289,.194)*(.94+.14*undercoat);
             albedo=mix(albedo,neck,.92*scruff);
             withers=max(withers,scruff);
+        }else if(layerIndex<12.5 || layerIndex>29.5){
+            // Pearl guard hairs on the fox and warmer ivory on the bear.
+            vec3 frost=layerIndex<12.5 ? vec3(.86,.925,.981) : vec3(.991,.908,.793);
+            float shoulder=smoothstep(.42,.79,coatAt.y+.037*blade*lockFit);
+            albedo=mix(albedo,frost*(.78+.155*shoulder+.065*undercoat),smoothstep(.18,.79,value)*.58);
+        }else if(layerIndex<14.5){
+            // Pale socks and a richer saddle, preserving the rack.
+            float socks=1.-smoothstep(.182,.315,coatAt.y);
+            albedo=mix(albedo,vec3(.36,.251,.185)*(.85+.21*undercoat),socks*.42);
+            albedo*=vec3(1.078,.98,.92);
+        }else if(layerIndex<16.5){
+            albedo*=vec3(1.104,.998,.906)*(1.-.117*(1.-smoothstep(.28,.58,coatAt.y)));
+        }else if(layerIndex<18.5){
+            float bib=(1.-smoothstep(.385,.492,coatAt.y))*(1.-smoothstep(.62,.715,coatAt.z));
+            albedo+=vec3(.118,.12,.122)*bib;
+        }else if(layerIndex<20.5){
+            float mane=smoothstep(.61,.84,coatAt.y+.061*blade*lockFit);
+            albedo+=vec3(.086,.063,.036)*mane*flank;
+        }else if(layerIndex<22.5){
+            // Continue the zebra's facial striping across the unpainted
+            // barrel and hocks, filtering tightly spaced lines at distance.
+            float z=(coatAt.z-.5)*3.067;
+            float y=coatAt.y;
+            float saddle=smoothstep(-.34,.11,z);
+            float rib=.023*sin(7.*y+3.4*z)+.016*saddle*sin(13.*z+6.*y);
+            float croup=.096*sin(y*4.64-.77)+.037*coatAt.x;
+            float stripe=(z+mix(croup,rib,saddle))*112.+1.46*undercoat;
+            float legStripe=(y+.08*z+.036*coatAt.x)*144.+1.24*undercoat;
+            float wide=mix(.12,.87,smoothstep(.014,.44,fwidth(stripe)));
+            float body=mix(.51,smoothstep(-wide,wide,sin(stripe)),1.-smoothstep(.91,3.9,fwidth(stripe)));
+            float legs=mix(.55,smoothstep(-.41,.41,sin(legStripe)),1.-smoothstep(.84,3.4,fwidth(legStripe)));
+            float ink=mix(legs,body,smoothstep(.271,.41,y));
+            vec3 bands=mix(vec3(.13,.114,.122),vec3(.82,.798,.735),ink)*(.94+.096*undercoat);
+            float coverage=smoothstep(-.471,-.389,z)*(1.-smoothstep(.61,.741,y))*smoothstep(.066,.127,y);
+            albedo=mix(albedo,bands,coverage);
+        }else if(layerIndex<26.5){
+            // Sharpen the cats' rosettes and tear marks while retaining the
+            // pale underside of each muzzle.
+            albedo=max(vec3(.034),(albedo-.31)*1.225+.31);
+            if(layerIndex<24.5) albedo*=vec3(1.086,.995,.916);
+        }else{
+            albedo*=vec3(1.026,.924,.841);
         }
         albedo*=1.+mark*vec3(.84,1.,1.16)*lockFit;
         albedo+=vec3(.026,.015,.005)*smoothstep(.39,.86,coatAt.y)*flank;
@@ -1378,7 +1466,7 @@ void shadeScene(){
                 // The detailed scale pattern lives in the painted coat.
                 // Let a broad, pearly reflection travel across the flank
                 // as it flexes. Rays have a softer, less reflective hide.
-                float sheen=uv.z< -28.5 ? .27 : 1.;
+                float sheen=uv.z< -38.5 ? .27 : 1.;
                 float pearl=smoothstep(.16,.72,dot(reflect(ray,n),sun));
                 vec3 blue=mix(vec3(.12,.27,.32),vec3(.81,.93,.99),pearl);
                 finish+=sheen*(blue*(.076*nap+.077*edge)+tint*.22*pow(glint,36.)*light);

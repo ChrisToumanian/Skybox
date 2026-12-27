@@ -265,7 +265,7 @@ std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules) {
                 pixels[k]=255;
                 // Lift the tips, leaving clear pixels black in both channels
                 // for the same coverage-weighted filtering as native leaves.
-                if (r.species>=34) {
+                if (grassPack(r.species)) {
                     pixels[k+1]=uint8_t(98+3*y+(hash32(y*32+x)&31));
                 } else {
                     // Colour the silhouette itself. Read the three taps in
@@ -274,9 +274,9 @@ std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules) {
                     int above=k+2*textureSize;
                     int shade=(pixels[above-2]+pixels[above]+pixels[above+2])/255;
                     double spread=fabs(x-15.5);
-                    auto form=TreeForm(r.species);
+                    auto form=treeFromPack(r.species);
                     bool tiers=form==TreeForm::Conifer || form==TreeForm::WeepingCedar ||
-                               form==TreeForm::Larch;
+                               form==TreeForm::Larch || form==TreeForm::BlackSpruce;
                     double pad=tiers ? sin(1.83*y+.58*spread+.71*sin(.94*x))
                                      : sin(.85*y+1.46*sin(.72*x+.47*y))*cos(1.42*x-.35*y);
                     double green=112.+y*1.35+spread*1.82-14.*shade

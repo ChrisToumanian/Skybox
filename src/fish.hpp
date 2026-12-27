@@ -12,6 +12,10 @@ inline constexpr Model models[]={
     {"mahi",.97}, {"ray",1.5}
 };
 inline constexpr int count=int(std::size(models));
+inline constexpr int firstLand=first+count;
+inline constexpr int modelCount=firstLand+10;
+inline bool bird(int kind) { return kind>=9 && kind<first; }
+inline bool landMammal(int kind) { return kind>=firstLand && kind<modelCount; }
 inline bool fish(int kind) { return kind>=first && kind<first+count; }
 inline int habitat(const Sample& water) {
     // The land classifier treats every warm submerged location as coast.

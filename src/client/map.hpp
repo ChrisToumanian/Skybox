@@ -1,5 +1,6 @@
 #pragma once
 #include "environment.hpp"
+#include "ground_cover.hpp"
 #include <atomic>
 #include <future>
 #include <thread>
@@ -108,9 +109,11 @@ inline RegionImage make(const Planet& planet, double cx, double cy, double zoom,
         return data[std::clamp(y, 0, height - 1) * width + column].height;
     };
     auto blend = [](Vec a, Vec b, double f) { return a + (b - a) * f; };
+    const double northStep=planet.radius*pi/(height*zoom);
     std::vector<uint32_t> pixels(width * height);
     for (int y = 0; y < height; ++y) {
         if (obsolete()) return {};
+        const double eastStep=northStep*std::max(.12,std::abs(sin((cy+((y+.5)/height-.5)/zoom)*pi)));
         for (int x = 0; x < width; ++x) {
             auto s = data[y * width + x];
             double h = s.height;
@@ -119,6 +122,20 @@ inline RegionImage make(const Planet& planet, double cx, double cy, double zoom,
                 color = blend({66, 137, 146}, {30, 64, 91}, smooth(.5, 64., -h));
                 color = blend(color, {137, 196, 189}, .78 * smooth(-6., 0., h));
                 if (s.river>0) color=blend(color,{44,134,166},s.river);
+                if (s.latitude>=0.)
+                    color=blend(color,{77,119,157},.56*(1.-smooth(.11,.33,s.heat)));
+            } else if (s.latitude>=0.) {
+                // Use the canopy of the same habitat mix as the ground. Hill
+                // shading uses metres per pixel to stay visible when zoomed in.
+                const auto land=groundCover::surfaceAt<true>(s);
+                const double dx=(at(x+1,y)-at(x-1,y))/(2.*eastStep);
+                const double dy=(at(x,y+1)-at(x,y-1))/(2.*northStep);
+                const double cliffs=smooth(.25,.96,dx*dx+dy*dy);
+                color=blend(land.color,{136,132,128},.45*cliffs);
+                color=blend(color,{231,241,245},land.snow*(1.-.63*cliffs));
+                const double relief=tanh((.8*dx+dy)*2.3);
+                color=color*(1.+.21*relief);
+                if (relief<0.) color.z-=7.*relief;
             } else {
                 color = blend({213, 159, 106}, {231, 198, 147}, .88 - .56 * s.rock);
                 color = blend(color, {161, 177, 107}, smooth(.29, .52, s.moisture));

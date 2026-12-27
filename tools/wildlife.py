@@ -24,7 +24,7 @@ def smooth(a,b,x):
     t=min(1,max(0,(x-a)/(b-a)))
     return t*t*(3-2*t)
 
-def save(path, mesh, bounds, rig):
+def save(path, mesh, bounds, rig,weights=None):
     _,_,height,split,shoulder,neck,tail=rig
     miny,maxy,minz,maxz=bounds
     scale=height/(maxy-miny)
@@ -47,6 +47,8 @@ def save(path, mesh, bounds, rig):
             if few:
                 tailWeight=smooth(.58,.32,p)*smooth(.06,.45,h)
             head=smooth(neck-.095,neck+.104,p)*smooth(.34,.64,h)
+            if weights is not None:
+                head,tailWeight=weights(rig[0],x/(maxy-miny),h,p,head,tailWeight)
             leg=smooth(shoulder+.059,shoulder-.252,h)*(1-tailWeight)
             leg*=smooth(.01,.13,abs(x)/(maxy-miny)+.11*smooth(.36,.19,h))
             fore=smooth(split-.075,split+.075,p)
@@ -90,7 +92,7 @@ def shape(mesh,rig,bounds):
     mesh.update()
 
 
-def convert(root,rig):
+def convert(root,rig,sculpt=None,weights=None):
     folder,slug,*_=rig
     out=Path(__file__).resolve().parents[1]/'server'/'assets'/folder
     src=root/(slug+'.glb')
@@ -117,7 +119,13 @@ def convert(root,rig):
     ys=[v.co.z for v in mesh.vertices]
     zs=[-v.co.y for v in mesh.vertices]
     bounds=min(ys),max(ys),min(zs),max(zs)
-    shape(mesh,rig,bounds)
+    if sculpt is None:
+        shape(mesh,rig,bounds)
+    else:
+        sculpt(mesh,rig,bounds)
+        ys=[v.co.z for v in mesh.vertices]
+        zs=[-v.co.y for v in mesh.vertices]
+        bounds=min(ys),max(ys),min(zs),max(zs)
     mod=obj.modifiers.new('Silhouette','DECIMATE')
     mod.use_collapse_triangulate=True
     for name,count in [('body',10900),('middle',2480),('far',584)]:
@@ -126,7 +134,7 @@ def convert(root,rig):
         proxy=obj.evaluated_get(graph)
         lod=proxy.to_mesh()
         print(slug,name,len(lod.polygons))
-        save(out/(name+'.owm'),lod,bounds,rig)
+        save(out/(name+'.owm'),lod,bounds,rig,weights)
         proxy.to_mesh_clear()
 
 if __name__=='__main__':

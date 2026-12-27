@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.saiga-antelope",
+  "name": "Saiga Antelope",
+  "kind": "critter",
+  "config": "critter.json"
+}

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.kapok",
+  "name": "Kapok",
+  "kind": "foliage",
+  "species": "kapok",
+  "spawn": {
+    "biomes": ["rainforest"],
+    "spawnrate": 3.55,
+    "size": 1.22,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.42,
+  "height": 10,
+  "icon": "icon.png"
+}

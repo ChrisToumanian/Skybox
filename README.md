@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.14.3 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.15.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.14.3-windows-x64.zip">Download for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.15.0-windows-x64.zip">Download stable 0.15.0 for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.14.3-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.14.3`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.15.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.15.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. For the local server, enter `127.0.0.1:25565` and press **Enter**. Next time, the address field shows the last server you successfully joined, including any custom port. A failed attempt leaves the saved address intact.
@@ -120,7 +120,7 @@ Use **Settings → VR** to switch pointer hands, change the snap angle, adjust p
 | Left grip + left stick click | Toggle flight if the server permits it. |
 | Left grip + B | Pause while seated in a vehicle. |
 
-Map, Settings, backpack and equipment can stay open together. Hold the trigger on the grab handle above a window or hotbar to move it. Windows stay where you place them. The vehicle bar travels with your seat. Use B for the pause menu. Recenter to bring open panels back in front of you. The pointer stays active when the bar is hidden. Empty Play slots offer Map, Fly or Land (when permitted), Gear, Build, Chat and Center without changing your desktop shortcuts.
+Map, Settings, backpack and equipment can stay open together. Hold the trigger on the grab handle above a window or hotbar to move it. Windows stay where you place them. The vehicle bar travels with your seat. Use B for the pause menu or the gear on the VR hotbar for Settings. Recenter to bring open panels back in front of you. The pointer stays active when the bar is hidden. Empty Play slots offer Map, Fly or Land (when permitted), Gear, Build, Chat and Center without changing your desktop shortcuts.
 
 Point at a text field for the on-screen keyboard. To build, open the backpack, select a piece and point past the panels at a surface. Pull the right trigger once to place it. The backpack can stay open. X toggles it. Choose a tool, select the object and drag a handle to edit it. You can also select a size field to type a measurement. In the map, pull the trigger on a destination to travel, or hold and drag to pan.
 
@@ -200,7 +200,7 @@ To change a show, unpack its `.skypack` and edit `asset.json`. Objects with `kin
 
 ## Object packs
 
-Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **239 free items**. The 32 waterfront pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
+Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **259 free items**. The 32 waterfront pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
 
 For a collection such as the Jungle Foliage Starter Pack, extract the outer ZIP first. Drop each **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Leave the individual `.skypack` files intact. In **E**, look under **Building**, **Decorations**, **Foliage** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
 
@@ -234,7 +234,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.14.3\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.15.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -242,28 +242,41 @@ After the first build, run the packer from the repository.
 - Include an `icon.png` in the pack and reference it from `icon` in the manifest. Use a square PNG up to 128 × 128 and 16 KiB. The bundled icons are 128 × 128 renders of the in-game models with transparent backgrounds. The Blocks manifest has six entries in `icons`, one for each material or prop. Replacing an icon updates connected inventories.
 - For **TVs**, supply a JPEG `texture` and an animated GIF `screen`. For OBJ TVs, use `usemtl screen` and UV coordinates on the screen faces. The client follows GIF frame delays and uses the screen colors to illuminate nearby surfaces. Keep animations within 256 frames and 18 million pixels across the frames.
 - An optional `script.py` declares `interact(event)`. The server reads simple equality tests on `input`, `underwater`, `glow` and `can_place` with literal returns of `default`, `deny` or `toggle_glow`. No imports, file access or calls are supported in downloaded scripts. The server still enforces reach, collisions and build permissions.
-- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A world has 248 object IDs beyond the eight reserved slots. The bundled packs use 208 of those, leaving 40 for new items in a fresh world. Removing a pack keeps its ID reserved for existing saves. A server supports four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
+- Use a unique lowercase ID, a display name of up to 20 characters, and flat filenames. Each pack can contain up to 18 files and 12 MiB expanded. A world has 248 object IDs beyond the eight reserved slots. The bundled packs use 218 of those, leaving 30 for new items in a fresh world. Removing a pack keeps its ID reserved for existing saves. A server supports four TV types and 32 MiB of active visual data. The server logs invalid packs and skips them.
 - Renaming a file preserves its identity. Removing a pack hides the inventory item and leaves a placeholder for placed objects. Restoring that ID brings the visuals back. Keep `worlds/<world name>/data/asset-ids.json` with your saves.
 
 </details>
 
 ### Wildlife and wild plants
 
-Watch a deer lower its head to forage or a rabbit twitch its ears. Birds make longer flights between trees, land on branches and sometimes walk and peck on the ground. You can hear nearby calls and wingbeats from the direction of the animal. Rabbits wear different coats across all nine biomes.
+Watch a deer lower its head to forage or a rabbit twitch its ears. Birds make longer flights between trees, land on branches and sometimes walk and peck on the ground. You can hear nearby calls and wingbeats from the direction of the animal. Rabbits wear different coats across the original nine land habitats.
 
 Dive near the shore to look for schools of small fish. They turn together, scatter when a swimmer approaches and gradually regroup. Larger fish and rays appear less often and swim alone. The server chooses the paths, so nearby players see the same animals move. A fish needs room between the seabed and the surface to spawn.
 
-The six imported mammals and ten fish use three levels of mesh detail. The client includes the meshes and maps under `engine/assets/wildlife` so it can show them even if its local server has a different pack selection. Editing `critter.json` changes behavior and coat tints on the server. Replacing the built-in geometry requires rebuilding the client. The offline tools are `tools/wildlife.py` for mammals and `tools/fish.py` for fish.
+The sixteen imported mammals and ten fish use three levels of mesh detail. The client includes the meshes and maps under `engine/assets/wildlife` so it can show them even if its local server has a different pack selection. Editing `critter.json` changes behavior and coat tints on the server. Replacing the built-in geometry requires rebuilding the client. The offline tools are `tools/wildlife.py` and `tools/biome_animals.py` for mammals and `tools/fish.py` for fish.
 
 Each species has its own pack. Open `assets/Rabbits.skypack` as a ZIP and edit `critter.json`. Change `spawnrate` from **0.5** to **0.25** to halve the rabbit population target, or use **0** to disable rabbits. Replace the archive in `assets/` with both JSON files at its root. The server picks up the change while players are connected.
 
-For animals and plants, `spawnrate` sets a target per **1,000 m²** of suitable habitat. Slopes, water, plant cover and population limits affect the actual count. Fish use **schools** as the unit, with one fish per school for solitary species. A server accepts up to 32 critter packs. They use no backpack slots.
+For animals and plants, `spawnrate` sets a target per **1,000 m²** of suitable habitat. Slopes, water, plant cover and population limits affect the actual count. Fish use **schools** as the unit, with one fish per school for solitary species. A server accepts up to 64 critter packs. They use no backpack slots.
 
-Choose one or more distinct names for `biomes` from `coast`, `desert`, `meadow`, `forest`, `island`, `alpine`, `dunes`, `snow` and `jungle` for land animals and birds.
+Use habitat keys in `biomes`. The original keys are `coast`, `desert`, `meadow`, `forest`, `island`, `alpine`, `dunes`, `snow` and `jungle`. On climate worlds you can also use the ten keys below. Each row pairs two independent packs. A plant's `asset.json` controls where it grows. Its animal's `critter.json` controls where it roams.
+
+| Habitat key | Plant | Animal model | Animals per 1,000 m² |
+| --- | --- | --- | ---: |
+| `tundra` | Cotton grass | `arctic-fox` | 0.16 |
+| `taiga` | Black spruce | `moose` | 0.085 |
+| `cold-desert` | Saxaul | `bactrian-camel` | 0.088 |
+| `steppe` | Feather grass | `saiga-antelope` | 0.19 |
+| `mediterranean` | Olive tree | `wild-boar` | 0.16 |
+| `savanna` | Umbrella acacia | `zebra` | 0.21 |
+| `rainforest` | Kapok | `jaguar` | 0.068 |
+| `mangrove` | Red mangrove | `fishing-cat` | 0.13 |
+| `cloud-forest` | Tree fern | `red-panda` | 0.15 |
+| `polar` | Moss campion | `polar-bear` | 0.08 |
 
 | Built-in model | Default rate | Habitat |
 | --- | ---: | --- |
-| `rabbit` | 0.5 | All biomes |
+| `rabbit` | 0.5 | Original nine land habitats |
 | `squirrel` | 0.26 | Forest, meadow, alpine, jungle |
 | `lizard` | 0.18 | Coast, desert, dunes, island, jungle |
 | `snake` | 0.10 | Desert, dunes, island, forest, jungle, meadow |
@@ -272,10 +285,10 @@ Choose one or more distinct names for `biomes` from `coast`, `desert`, `meadow`,
 | `wolf` | 0.011 | Meadow, forest, alpine, snow |
 | `bear` | 0.006 | Meadow, forest, alpine, snow |
 | `cougar` (mountain lion) | 0.004 | Forest, desert, alpine, meadow |
-| `songbird` | 0.60 | Desert, meadow, forest, alpine, snow, dunes |
-| `gull` | 0.55 | Coast, island |
-| `parrot` | 0.55 | Jungle, island |
-| `raptor` | 0.025 | All biomes |
+| `songbird` | 0.60 | Desert, meadow, forest, alpine, snow, dunes, taiga, cold desert, steppe, Mediterranean, savanna |
+| `gull` | 0.55 | Coast, island, tundra, mangrove, polar |
+| `parrot` | 0.55 | Jungle, island, rainforest, cloud forest |
+| `raptor` | 0.025 | All except polar |
 
 Fish use four water habitats. Choose `alpine` for cold water, `coast` for temperate water, `island` for warm water or `jungle` for warm water in humid regions.
 
@@ -443,23 +456,23 @@ The side facing you at placement reflects the sky. Look out through the glass fr
 | --- | --- |
 | ![Six-column inventory](https://www.zipfx.net/images/skybox/guide/workshop.jpg) | ![Player view and the jacket color picker](https://www.zipfx.net/images/skybox/guide/player.jpg) |
 
-Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Open both windows to drag equipment between them. The first tab, [**Inventory**](https://www.zipfx.net/images/skybox/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Foliage**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
+Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Choose **Type 1** for the male explorer with short hair or **Type 2** for the female explorer with long hair. Choose **Skin** and **Hair** independently. Your selections save to your profile and are visible to nearby players on a compatible server. Open both windows to drag equipment between them. The first tab, [**Inventory**](https://www.zipfx.net/images/skybox/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Foliage**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
 
 Hover over an item to enlarge its preview. Click a customizable item to expand its tile and reveal a 3×3 grid of colors. Dark empty squares are unused. Click elsewhere to dismiss the card. Pick a swatch before placement or use **Paint** to change an object later. Wood Plank has named stains. Each piece of clothing and the backpack has eight color choices. Open **P** alongside **E** to preview an outfit, then click a swatch to wear that color. Your profile remembers clothing colors when you take an item off, and other players see your outfit.
 
 | Play | Menu |
 | --- | --- |
-| ![Ten actions with the gear and backpack buttons](https://www.zipfx.net/images/skybox/guide/actions.jpg) | ![Centered menu showing Environment for an admin](https://www.zipfx.net/images/skybox/guide/paused.jpg) |
+| ![Ten actions and the backpack button](https://www.zipfx.net/images/skybox/guide/actions.jpg) | ![Centered menu showing Environment for an admin](https://www.zipfx.net/images/skybox/guide/paused.jpg) |
 
 **Tab** switches between the two bars. In Play, the flashlight starts in slot **1**. Drag an item from the backpack or an equipped slot to assign an action. Click an action or press its number to use it. **0** activates slot **10**. Drag between actions to swap them or right-click to clear one. A building shortcut takes you straight into Build. The backpack button displays its current key.
 
-The gear or **Esc** opens a centered menu with Settings, Environment for admins, Disconnect and Quit. The **×** or **Esc** returns you to the same mode. Switching windows releases the mouse and movement keys and leaves your panels as they were.
+Press **Esc** on desktop or **B** in VR to open a centered menu with Settings, Environment for admins, Disconnect and Quit. The **×** or **Esc** returns you to the same mode. Switching windows releases the mouse and movement keys and leaves your panels as they were.
 
 - **Building** includes Concrete, Travertine, Wood Plank and white Glazed Tile. Ten individual packs add Fired Brick, Fieldstone, Sandstone, White Marble, Slate Tile, Parquet Oak, Hammered Copper, Weathered Bronze, Terrazzo and Shoji Panel. Press **R** for an alternate finish. Click to place the material where you point.
 - **Decorations** holds the pier light, ceramic pot, CRT TV, lit table and downloaded props. They face you, follow the point under the mouse and sit slightly below the soil.
 - For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. In third-person Play, stand within three metres and move the pointer over the TV. Left-click when the power icon appears. The picture, light and receiver hiss switch together for everyone. The server saves the power state. The bundled CRT plays animated static and its directional hiss fades out over ten metres. **R** in Build also switches TV power or toggles the table’s glow. The renderer shares eight nearby light sources among TVs, tables and pier lights.
-- [**Foliage**](https://www.zipfx.net/images/skybox/guide/foliage.jpg) has 44 kinds of trees, shrubs, flowers, grasses and aquatic plants. Pick a plant and left-click to place it. You can move, rotate or scale it like any other placed object.
+- [**Foliage**](https://www.zipfx.net/images/skybox/guide/foliage.jpg) has 54 kinds of trees, shrubs, flowers, grasses and aquatic plants. Pick a plant and left-click to place it. You can move, rotate or scale it like any other placed object.
 - To clear a building site, enter third-person Build mode with **Tab** and right-click a wild plant within seven metres. Everyone sees it disappear. It stays gone when you leave the area or restart the server. Dragging with the right button still turns the camera. Hosts can disable removal using `allow_remove: false` in the Blocks pack.
 - **Functional** includes the [Rustic Bench](https://www.zipfx.net/images/skybox/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the chair icon appears, left-click to sit. You can click seats from up to 2.65 m away horizontally. Start walking to stand up and walk away.
 - **Equipment** holds the backpack and flashlight. Drag the pack off **Back** to stow it without changing your jacket. **E** still opens your inventory. Equip the flashlight in **Accessory** and press **F** to draw or put it away. The beam follows the lamp in your hand.
@@ -522,6 +535,10 @@ In the middle seat of a canoe, use **RT** to paddle forward, **LT** to reverse a
 ## Sky and ground
 
 New ocean planets start from five to nine continental cores. Their coastlines may split or merge. Small islands form along the shelves. River channels follow drainage basins to the sea and use the same swimmable water level as the ocean. The default 45 km radius gives a circumference of about 283 km (176 miles).
+
+New installations enable `climate: true` in `world.yaml`. Both the server and clients need the climate build to explore a new climate planet together. Latitude influences temperature, with tropical lowlands at the equator and tundra or ice toward the poles. Rainfall, coastal exposure and mountain ranges break up these belts. Climb a high ridge to see lowland vegetation give way to alpine rock and snow.
+
+Existing saves keep their terrain. To try this generation from an older installation, enable `ocean: true` and `climate: true` and choose an unused world name or seed. A config without the climate key defaults to legacy generation.
 
 The sun follows one planet-wide orbit. Local solar time depends on longitude. Stars turn across the night sky with a faint Milky Way, an occasional meteor and one bright amber planet. Wispy cirrus, low cloud banks and taller clouds follow local conditions. Rain turns to [drifting snow](https://www.zipfx.net/images/skybox/guide/snow.jpg) across the snowline, including during storms. Lightning touches the ground or sea. Thunder arrives after the sound has crossed the distance to your character at 343 metres per second.
 
@@ -589,7 +606,7 @@ admins:
 
 Names are case-sensitive. The server checks for changes every second. Admins see **Fly** enabled in **Settings → Key bindings**. Press **Y** to toggle flight. Use **WASD** to fly, **Space** to rise and **Shift** to descend. Admins can always fly and teleport. To choose your own coordinates, press **M**, click an unmarked spot, then click **Teleport** next to the pointer. Dragging still pans. The server chooses a landing above the ground or at the sea surface.
 
-Open **Esc → Environment** or use the gear beside either bar. **Set Spawn** saves your position for new arrivals on this planet and moves the house marker for everyone. Returning players keep their saved positions. If the spawn is blocked, the server chooses an open site.
+Open **Esc → Environment** on desktop or **B → Environment** in VR. **Set Spawn** saves your position for new arrivals on this planet and moves the house marker for everyone. Returning players keep their saved positions. If the spawn is blocked, the server chooses an open site.
 
 **Public destinations** are available to everyone, even with `allow_teleport: false`. Press **M** and click the **Spawn** house or any named marker to travel immediately. You can also click the name if two pins are close together. An admin can stand at a destination, face the desired direction and type `/set tp Desert Lookout`. The marker appears for connected players and stays with that planet after a restart. Names are case-insensitive and can contain up to 32 characters including spaces. A planet can have 32 named destinations plus Spawn.
 
@@ -679,7 +696,7 @@ Stop both applications and keep a backup before upgrading. Extract the new build
 - From 0.8.0, update both executables and `engine/shaders` together. Keep the existing `worlds`, packs, profiles and YAML files. Make a backup before upgrading.
 - From 0.7.0, update the server and all clients together. Keep the new bundled packs and copy your settings, custom packs, profiles and saved worlds into the fresh folder. Keep any existing Manhattan or Venice save separate from the two included examples. To host the city instead of your previous planet, set `world_name: "Manhattan"` in `world.yaml` with the default seed and radius.
 - From 0.6.0 or 0.5.0, update the server and all clients together. Use the new bundled packs to get the revised models. Keep your own world folders, settings, profiles and custom packs. If you already have a world called Venice, keep it separate from the example. Never merge the two data folders.
-- From 0.4.0, update both the client and server. Copy your settings, profiles, `worlds` and custom packs to the new folder. Keep the new `CRT-TV.skypack` for the static screen and the 44 included foliage packs in `assets` to make them available in the backpack.
+- From 0.4.0, update both the client and server. Copy your settings, profiles, `worlds` and custom packs to the new folder. Keep the new `CRT-TV.skypack` for the static screen and the 54 included foliage packs in `assets` to make them available in the backpack.
 - From 0.3.0, copy `world.yaml`, `admins.yaml`, `world/data`, profiles and custom assets. Merge any edits to the old standalone `blocks.yaml` into the file inside `assets/Blocks.skypack`.
 - From 0.2.6 or 0.2.7, use `Server/world/data` and `Client/world/profile.txt` as the source. For earlier versions use `Server/data` and `Client/profile.txt`. Copy the world and admin settings from the server folder.
 - Preserve both YAML files, `assets`, `worlds`, profiles, photos and logs. A first launch with a blank world name copies older `world/data` saves into the named world. Keep the originals until you have verified the result. Rename older custom asset archives to use `.skypack`. The client can recreate its cache.
@@ -696,16 +713,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.14.3`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.15.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.3 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.14.3 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.14.3 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.14.3 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.14.3 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.15.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.15.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.15.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.15.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.15.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.14.3"
+$package = ".\dist\Skybox-0.15.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package

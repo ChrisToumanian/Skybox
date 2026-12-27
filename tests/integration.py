@@ -24,6 +24,12 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.styling = self.world[-1] == "STYLE"
+        if self.styling:
+            self.world.pop()
+        self.climate = self.world[-2:] == ["CLIMATE", "1"]
+        if self.world[-2] == "CLIMATE":
+            del self.world[-2:]
         self.motion_capable = self.world[-1] == "XRPOSE"
         if self.motion_capable:
             self.world.pop()
@@ -483,11 +489,19 @@ def check(source, path):
         a.send("PING")
         a.read("PONG")
         expect_visitor(a, b.world[-1], str((1 << 28) - 1), "0", "0")
+        assert a.styling and b.styling
+        a.send(f"WEAR 126 {colors} 1 7 6")
+        # Historical two-field receiver sees the exact same wardrobe.
+        expect_visitor(b, "Scout", packed, "1", "0")
+        b.send("WEAR 127 2097151 2 3 1")
+        expect_visitor(b, "Scout", str((111 << 28) | int(packed)), "1", "0")
+        expect_visitor(a, b.world[-1], str((22 << 28) | ((1 << 28)-1)), "0", "0")
         a.send("FLASH 0\nWEAR 38")
         expect_visitor(b, "Scout", "38", "0", "0")
         # Reject out-of-range visibility, reserved bits, signed indices
         # and trailing values without affecting the two connected players.
-        for invalid in ("128 0", "38 2097152", "38 -1", "38 1 2"):
+        for invalid in ("128 0", "38 2097152", "38 -1", "38 1 2", "38 0 0 0 0",
+                        "38 0 3 0 2", "38 0 1 -1 2", "38 0 1 0 8", "38 0 1 0 0 0"):
             with contextlib.closing(Client(port)) as bad:
                 bad.send(f"WEAR {invalid}\nPING")
                 while line := bad.stream.readline():

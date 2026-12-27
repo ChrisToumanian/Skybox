@@ -21,10 +21,15 @@ constexpr int outfitMask = (1 << outfitBits) - 1;
 inline uint32_t visitorGear(int outfit, uint32_t wardrobe) {
     return uint32_t(outfit) | (wardrobe << outfitBits);
 }
-inline bool readGear(int gear, Visitor& visitor) {
-    if (gear < 0 || (uint32_t(gear) >> outfitBits) > wardrobeMask) return false;
-    visitor.outfit = gear & outfitMask;
-    visitor.wardrobe = uint32_t(gear) >> outfitBits;
+// Opted-in receivers get an additional seven bits above wardrobe. A packet
+// queued before the handshake still decodes as the original explorer.
+constexpr unsigned appearanceShift = outfitBits + 21;
+inline bool readGear(int64_t gear, Visitor& visitor, bool styled=false) {
+    if (gear < 0 || (gear >> (appearanceShift + (styled ? 7 : 0)))) return false;
+    const int code = int(gear >> appearanceShift);
+    visitor.look = {2-(code & 1), (code>>1)&7, (code>>4)&7};
+    visitor.outfit = int(gear & outfitMask);
+    visitor.wardrobe = (uint32_t(gear) >> outfitBits) & wardrobeMask;
     return true;
 }
 // Public destination labels are not player IDs or file names. Keep their

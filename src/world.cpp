@@ -246,8 +246,37 @@ static Sample seededSample(const Planet& planet, Vec n) {
         double regional=.46+.66*f(q,scale,78)+.24*f(q,scale*.35,79)+.27*smooth(.80,.97,heat);
         humidity=std::clamp(.24*humidity+.76*regional,0.,1.);
     }
+    // Climate is sampled on the sphere (no UV wrap or singular polar grid).
+    // The wet equatorial belt gives way to subtropical highs, then to a
+    // maritime temperate zone. Large regional anomalies allow dry tropics.
+    const bool climate=planet.climate && planet.continents;
+    double belt=0., maritime=0.;
+    if (climate) {
+        const double lat=fabs(n.y);
+        const double regional=std::clamp(planet.radius*.103,1200.,12600.);
+        const double weather=.085*f(q,regional,301)+.052*f(q,880.,302);
+        const double zone=std::clamp(lat+weather,0.,1.);
+        heat=std::clamp(1.-lat*sqrt(lat)+weather*(1.-.7*lat)+.021*f(q,260.,303),0.,1.);
+        maritime=1.-smooth(.035,.36,coast);
+        const double equator=1.-smooth(.06,.38,zone);
+        const double dry=smooth(.16,.41,zone)*(1.-smooth(.48,.70,zone));
+        const double rainfall=.474+.21*equator-.177*dry+.12*maritime;
+        const double background=.71*f(q,regional,78)+.24*f(q,regional*.35,79);
+        // Broad, oblique orogenic belts cut across climate zones. Damp
+        // inland winds lose moisture past a divide, opening rain shadows.
+        const double rangeNoise=f(p,regional*.78,310)+.26*f(q,regional*.29,311);
+        belt=(1.-smooth(.035,.335,fabs(rangeNoise)))*smooth(-.27,.42,f(p,regional,312));
+        const double lee=smooth(.03,.19,rangeNoise)*(1.-smooth(.25,.56,rangeNoise));
+        humidity=std::clamp(rainfall+background+.14*f(q,760.,45)+.062*f(q,203.,46)
+                         -.158*lee*(1.-maritime)+.085*belt,0.,1.);
+    }
     double grass = smooth(.30, .59, humidity);
     double cold = 1. - smooth(.12, .39, heat);
+    // Polar plains should not all be mountain ranges. Where ranges do
+    // form, widen their high shoulders instead of stretching every slope.
+    const double orogen=climate ? std::max(belt,(1.-smooth(.185,.42,heat))*
+        (.13+.78*smooth(-.28,.36,f(p,2340.,313)))) : 0.;
+    if (climate) cold=orogen;
     double rolling = 7 + floorH * .23 + 8 * f(q, 123, 47) + 3 * f(r, 51, 48) + drift;
     double ridged = 1. - fabs(f(r, 204, 49));
     double mountain = 47 + ridged * ridged * 105 + 35 * f(q, 365, 50) + h * .47 + drift;
@@ -270,14 +299,15 @@ static Sample seededSample(const Planet& planet, Vec n) {
         auto turn=[](Vec v) {
             return Vec{.8*v.y+.6*v.z,-.8*v.x+.36*v.y-.48*v.z,-.6*v.x-.48*v.y+.64*v.z};
         };
-        double alpine=1.-smooth(.27,.397,heat);
+        double alpine=climate ? orogen : 1.-smooth(.27,.397,heat);
         double basin=desert+strata;
         if (alpine>0.) {
             // A long alpine divide intersects shorter tributary ridges. A
             // rounded cross section near the valley floor gives way to a
             // much sharper arete. Keep the large folds independent of the
             // fine domain warp so the ridges read from several km away.
-            Vec crust=p*.72+q*.28;
+            const double spread=climate ? 1.52 : 1.;
+            Vec crust=(p*.72+q*.28)/spread;
             Vec ridgePoint=turn(crust);
             Vec slope;
             double trunk=noiseSlope(crust/621.,planet.seed+170*19531,&slope)+.148*f(ridgePoint,242,171);
@@ -285,15 +315,16 @@ static Sample seededSample(const Planet& planet, Vec n) {
             slope=turn(slope/sqrt(.043+slope.length2()));
             double spine=std::max(0.,1.044-sqrt(trunk*trunk+.0021)*1.12);
             double side=std::max(0.,1.-fabs(f(ridgePoint,295,172))*1.08);
-            double uplift=std::clamp(.57+.5*f(p,1320,173)+.205*f(ridgePoint,406,174),.15,1.);
+            double uplift=std::clamp((climate?.665:.57)+.5*f(p,1320*spread,173)+.205*f(ridgePoint,406,174),.15,1.);
             double edge=spine*spine;
             double divide=edge*(.83+.31*side)+side*side*(.31-.18*edge);
             double bowl=smooth(.16,.805,divide);
             double base=11.+30.*uplift+191.*divide*uplift;
+            if (climate) base+=uplift*(31.*bowl+55.*divide);
             // Extending the same ridge into a smaller fold produces high
             // horns at intersections, and moraines that run out in the basin.
             double weight=(.069+.956*bowl)*(.74+.39*uplift);
-            double wavelength=171., amplitude=66.;
+            double wavelength=171.*spread, amplitude=climate ? 76. : 66.;
             ridgePoint=turn(p*.52+r*.48);
             for (int k=0;k<5;++k) {
                 double axis=f(ridgePoint,wavelength,175+k);
@@ -319,7 +350,9 @@ static Sample seededSample(const Planet& planet, Vec n) {
             double chute=1.-smooth(.002,.29,std::abs(spur));
             base+=bowl*(2.37*f(p,25,185)-3.91*chute);
             // Leave enough clearance below the server's flight ceiling.
-            if (base>288.) base=288.+87.*(base-288.)/(87.+base-288.);
+            if (climate) {
+                if (base>310.) base=310.+54.*(base-310.)/(54.+base-310.);
+            } else if (base>288.) base=288.+87.*(base-288.)/(87.+base-288.);
             mountain=base+drift*(.25+.42*bowl);
         }
         if (grass<1. && alpine<1. && rock>.035) {
@@ -353,11 +386,13 @@ static Sample seededSample(const Planet& planet, Vec n) {
     if (planet.continents && coast>.19 && heat>.415 && humidity<.45 && height>9.) {
         const double span=std::min(1480.,planet.radius*.14);
         const double erg=-f(p,span,222)-.28*f(p,span*.37,201);
-        dune=smooth(.03,.335,erg)*smooth(.415,.575,heat)*(1.-smooth(.289,.45,humidity))
+        dune=smooth(.03,.335,erg)*(climate ? smooth(.54,.705,heat)*(1.-smooth(.11,.55,orogen)) : smooth(.415,.575,heat))*(1.-smooth(.289,.45,humidity))
              *smooth(.19,.31,coast)*smooth(9.,27.,height);
         if (dune>0.) height=mix(height,duneField(n,p,planet),dune);
     }
-    return {height, wash*inland*(1.-dune), rock*inland*(1.-grass)*(1.-dune), heat, humidity, river, dune};
+    if (climate) heat=std::max(0.,heat-.00117*std::max(0.,height-65.));
+    return {height, wash*inland*(1.-dune), rock*inland*(1.-grass)*(1.-dune), heat, humidity, river, dune,
+            climate ? fabs(n.y) : -1., maritime};
 }
 Sample sample(const Planet& planet, Vec n) {
     Sample result = seededSample(planet,n);
@@ -1042,6 +1077,11 @@ Body destination(const Planet& p, Region region, uint32_t variant) {
             if (s.height < 7)
                 score -= 6;
         }
+        // Latitude and rainfall can turn yesterday's meadow candidate into
+        // a steppe. Prefer the named habitat on the new generation, keeping
+        // the best terrain fallback if this seed has no matching patches.
+        if (p.climate && int(region)<=int(Region::Alpine) && habitatOf(s)==Habitat(int(region)))
+            score+=64.;
         if (score > top) {
             best = {frame, foot};
             top = score;

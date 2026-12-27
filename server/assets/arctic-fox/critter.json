@@ -1,0 +1,17 @@
+{
+  "model": "arctic-fox",
+  "biomes": [
+    "tundra"
+  ],
+  "spawnrate": 0.16,
+  "temperament": "shy",
+  "hopSpeed": 1.42,
+  "runSpeed": 7.2,
+  "fleeDistance": 9,
+  "roamRadius": 21,
+  "runChance": 0.12,
+  "size": 1,
+  "coats": {
+    "tundra": "EEEBE1"
+  }
+}

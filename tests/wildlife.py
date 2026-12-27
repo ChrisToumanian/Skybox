@@ -11,18 +11,18 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driving import sync
-from integration import host
+from integration import Client, host
 
 
 class Observer:
-    def __init__(self, peer):
+    def __init__(self, peer, biomes=False):
         assert peer.wild_capable
         self.peer = peer
         self.models = {}
         self.live = {}
         self.flights = set()
         self.round_trips = set()
-        peer.send("WATCHWILD")
+        peer.send("WATCHWILD FISH BIOMES" if biomes else "WATCHWILD")
 
     def poll(self):
         for row in sync(self.peer):
@@ -37,8 +37,9 @@ class Observer:
             elif row[0] == "WILD_DROP":
                 self.live.pop(row[1], None)
             elif row[0] == "WILD":
-                bird = self.models[row[2]] >= 9
-                assert len(row) == (15 if bird else 14), row
+                kind = self.models[row[2]]
+                bird = 9 <= kind < 13
+                assert len(row) == (15 if bird else 17 if 13 <= kind < 23 else 14), row
                 assert 0 <= int(row[3]) <= 0xffffff and all(map(math.isfinite, map(float, row[4:]))), row
                 previous = self.live.get(row[1])
                 if previous:
@@ -76,7 +77,7 @@ def check(a, b):
     for peer in a, b:
         peer.send("GO Meadow")
         peer.read("ARRIVE")
-    first, second = Observer(a), Observer(b)
+    first, second = Observer(a, True), Observer(b, True)
 
     def wait_for(predicate, label, timeout=5.):
         until = time.monotonic() + timeout
@@ -93,14 +94,14 @@ def check(a, b):
         return first.live and first.live == second.live
 
     wait_for(same_animals, "common meadow population")
-    assert first.models == second.models and sorted(first.models.values()) == list(range(13))
+    assert first.models == second.models and sorted(first.models.values()) == list(range(33))
     counts = Counter(first.models[row[2]] for row in first.live.values())
     rabbits = counts[0]
-    birds = sum(n for kind, n in counts.items() if kind >= 9)
+    birds = sum(n for kind, n in counts.items() if 9 <= kind < 13)
     # Seeded meadow. Compare an ordinary population against the former
     # stress density (~130 rabbits in the 36 m ground spawn radius).
     assert rabbits <= 10 and 0 < birds <= 20 and len(first.live) <= 32, counts
-    print(f"PASS: 13 species, both players saw {len(first.live)} animals including "
+    print(f"PASS: 33 species, both players saw {len(first.live)} animals including "
           f"{rabbits} rabbits and {birds} birds at packaged densities")
     wait_for(lambda: first.flights & second.flights, "shared takeoff", 14.)
     wait_for(lambda: first.round_trips & second.round_trips, "shared landing and departure", 32.)
@@ -132,6 +133,17 @@ def run(stage):
         (path/"admins.yaml").write_text("admins: []\n")
         with host(path, port, "Watcher") as peers:
             check(*peers)
+            legacy = Client(port, "Legacy")
+            try:
+                observer = Observer(legacy)
+                until = time.monotonic() + 5.
+                while len(observer.models) < 13 and time.monotonic() < until:
+                    observer.poll()
+                    time.sleep(.08)
+                assert sorted(observer.models.values()) == list(range(13))
+                print("PASS: original WATCHWILD still announces 13 compatible models")
+            finally:
+                legacy.close()
 
 
 if __name__ == "__main__":

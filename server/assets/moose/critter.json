@@ -1,0 +1,17 @@
+{
+  "model": "moose",
+  "biomes": [
+    "taiga"
+  ],
+  "spawnrate": 0.085,
+  "temperament": "neutral",
+  "hopSpeed": 1.13,
+  "runSpeed": 8.6,
+  "fleeDistance": 7,
+  "roamRadius": 37,
+  "runChance": 0.045,
+  "size": 1,
+  "coats": {
+    "taiga": "765544"
+  }
+}

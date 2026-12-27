@@ -1,0 +1,17 @@
+{
+  "model": "jaguar",
+  "biomes": [
+    "rainforest"
+  ],
+  "spawnrate": 0.068,
+  "temperament": "neutral",
+  "hopSpeed": 1.23,
+  "runSpeed": 10.9,
+  "fleeDistance": 5,
+  "roamRadius": 34,
+  "runChance": 0.059,
+  "size": 1,
+  "coats": {
+    "rainforest": "D29454"
+  }
+}

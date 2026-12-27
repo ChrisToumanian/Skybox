@@ -158,6 +158,7 @@ struct Ui::Brand {
     }
     int pictured = -1;
     uint32_t picturedWardrobe = 0;
+    Appearance picturedLook;
     int cardItem = 0, cardX = 0, cardY = 0;
     uint64_t cardOpened = 0;
     std::unique_ptr<Bitmap> portrait;
@@ -171,13 +172,14 @@ struct Ui::Brand {
 
     // The equipment panel is a cached GDI+ overlay. Project the actual
     // traveler into it once per change of clothes, with fixed studio light.
-    Bitmap* dressingRoom(int outfit, uint32_t wardrobe) {
-        if (pictured == outfit && picturedWardrobe == wardrobe) return portrait.get();
+    Bitmap* dressingRoom(int outfit, uint32_t wardrobe, Appearance look) {
+        if (pictured == outfit && picturedWardrobe == wardrobe && picturedLook.code()==look.code()) return portrait.get();
         Visitor player;
         player.foot = {0,1,0};
         player.forward = unit({.265,0,1});
         player.outfit = outfit;
         player.wardrobe = wardrobe;
+        player.look = look;
         player.movement = 0;
         Mesh mesh;
         traveler(mesh, Chart{Frame{},player.foot}, player);
@@ -226,6 +228,7 @@ struct Ui::Brand {
         image->UnlockBits(&data);
         pictured=outfit;
         picturedWardrobe=wardrobe;
+        picturedLook=look;
         portrait=std::move(image);
         return portrait.get();
     }
@@ -308,10 +311,14 @@ struct Layout {
                     std::clamp(y,6.f,max(6.f,H-paletteSide-6)),paletteSide,paletteSide};
         }
         if (a.gear()) {
-            float x = 24, y = (H - 409) * .5f;
+            float x = 24, y = (H - 535) * .5f;
             if (id == PlayerClose) return {x+319, y+12, 34, 34};
             if (id == PlayerBody)
-                return {x, y, 364, 409};
+                return {x, y, 364, 535};
+            if (id>=TypeChoice && id<SkinChoice)
+                return {x+101+124*(id-TypeChoice),y+409,120,32};
+            if (id>=SkinChoice && id<HairChoice+8)
+                return {x+100+31*((id-SkinChoice)%8),y+(id<HairChoice ? 447 : 483),30,32};
             // Back and Accessory line up with the outer columns. Both
             // hand slots remain centered below the full-height portrait.
             if (id == Garment + garmentCount - 1)
@@ -333,10 +340,13 @@ struct Layout {
             if (a.utilityWidth()) {
                 const float utility = left + width + 8;
                 if (id == UtilityBody) return {utility,barTop,float(a.utilityWidth()-8),42};
+                const float backpack = utility + 4 + (a.vrActive ? 42 : 0);
                 if (id == MicToggle && a.voiceAvailable)
-                    return {utility + (a.inVehicle ? 1 : 88),barTop+4,40,34};
-                if (id == MenuButton || id == BackpackButton)
-                    return {utility + (id == MenuButton ? 4 : 46),barTop+4,40,34};
+                    return {a.inVehicle ? utility + 1 : backpack + 42,barTop+4,40,34};
+                if (!a.inVehicle && id == BackpackButton)
+                    return {backpack,barTop+4,40,34};
+                if (!a.inVehicle && a.vrActive && id == MenuButton)
+                    return {utility+4,barTop+4,40,34};
             }
             if (!tools) {
                 if (id == BarBody) return {left,H-56,width,42};
@@ -1044,7 +1054,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.14.3", W - L - 36, H - 43, 13, ivory,
+        label("0.15.0", W - L - 89, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1246,6 +1256,7 @@ struct Paint : Layout {
         if (a.inVehicle) return;
         for (int id : {MenuButton, BackpackButton}) {
             auto r = rect(id,a);
+            if (r.IsEmptyArea()) continue;
             bool pack = id==BackpackButton, active = pack && a.catalog(), over = id==a.hover;
             box(r,5,active ? 0xff514339 : over ? 0xff464450 : 0x10ffffff,active ? accent : 0);
             float x = r.X+20, y = r.Y+17;
@@ -1528,11 +1539,34 @@ struct Paint : Layout {
     void wear(const UiState& a) {
         auto body = rect(PlayerBody, a);
         panel(body,a,"Player",PlayerClose);
+        line(body.X+18,body.Y+399,body.X+346,body.Y+399,0x21ffffff,1.f);
+        label("Body",body.X+20,body.Y+425,14,muted);
+        label("Skin",body.X+20,body.Y+463,14,muted);
+        label("Hair",body.X+20,body.Y+499,14,muted);
+        for (int i=0;i<2;i++) {
+            const int id=TypeChoice+i;
+            const auto r=rect(id,a);
+            bool chosen=a.look.bodyType==i+1;
+            box(r,7,chosen ? 0xfff4ca93 : a.hover==id ? 0xff424756 : 0xff191a23);
+            label(i ? "Type 2" : "Type 1",r.X+60,r.Y+16,14,chosen ? dark : ivory,L"Segoe UI Semibold",true);
+        }
+        for (int id=SkinChoice;id<HairChoice+8;id++) {
+            bool hair=id>=HairChoice;
+            const int i=id-(hair ? HairChoice : SkinChoice);
+            const auto r=rect(id,a);
+            const float x=r.X+15, y=r.Y+16;
+            const Vec c=hair ? hairPalette[i] : skinPalette[i];
+            if ((hair ? a.look.hairColor : a.look.skinTone)==i)
+                circle(x,y,14,ivory);
+            else if (a.hover==id) circle(x,y,14,0x8cffffff);
+            circle(x,y,12,dark);
+            circle(x,y,10.5f,Color(255,BYTE(c.x*255),BYTE(c.y*255),BYTE(c.z*255)).GetValue());
+        }
         const float center = body.X + 182;
         SolidBrush shadow(Color(0x890e101a));
         g.FillEllipse(&shadow, center-43, body.Y+280, 86.f, 14.f);
         if (art) {
-            if (auto* model=art->dressingRoom(a.outfit,a.wardrobe)) {
+            if (auto* model=art->dressingRoom(a.outfit,a.wardrobe,a.look)) {
                 auto mode=g.GetInterpolationMode();
                 g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
                 g.DrawImage(model, RectF(center-66,body.Y+66,132,228));
@@ -2399,7 +2433,7 @@ void changeTime(UiState& a, int w, int h, int x) {
 void Ui::prepareMap(const Planet& p) {
     if ((pendingMap.valid() || !atlas.pixels.empty()) && mapPlanet.seed == p.seed &&
         mapPlanet.radius == p.radius && mapPlanet.ocean == p.ocean && mapPlanet.continents == p.continents &&
-        mapPlanet.terrain == p.terrain)
+        mapPlanet.climate == p.climate && mapPlanet.terrain == p.terrain)
         return;
     vrMapKey.clear();
     atlas = {};
@@ -2493,6 +2527,8 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
     }
     if (dock && a.gear() && (!a.space.active || a.space.target==Pane::Gear)) {
         if (hit(PlayerClose)) return PlayerClose;
+        for (int id=TypeChoice;id<HairChoice+8;id++)
+            if (hit(id)) return id;
         for (int id : {int(Accessory), int(Hand), Hand + 1})
             if (hit(id))
                 return id;
@@ -2702,7 +2738,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         frame = int(min<uint64_t>(5,(now-brand->cardOpened)/16));
     }
     brand->cardItem=card;
-    key << '|' << a.wardrobe << '|' << card << '|' << a.variantX << '|' << a.variantY << '|' << frame << '|';
+    key << '|' << a.wardrobe << '|' << a.look.code() << '|' << card << '|' << a.variantX << '|' << a.variantY << '|' << frame << '|';
     if (a.catalog()) {
         for (size_t i=0; i<a.finishes.size(); ++i)
             if (a.finishes[i]) key << i << '=' << a.finishes[i] << ',';

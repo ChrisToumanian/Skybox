@@ -1,6 +1,6 @@
 {
   "model": "songbird",
-  "biomes": ["desert", "meadow", "forest", "alpine", "snow", "dunes"],
+  "biomes": ["desert", "meadow", "forest", "alpine", "snow", "dunes", "taiga", "cold-desert", "steppe", "mediterranean", "savanna"],
   "spawnrate": 0.6,
   "temperament": "shy",
   "hopSpeed": 0.8,
@@ -15,6 +15,11 @@
     "forest": "C9573A",
     "alpine": "647994",
     "snow": "DEE6EC",
-    "dunes": "CFAD78"
+    "dunes": "CFAD78",
+    "taiga": "B35146",
+    "cold-desert": "B9946B",
+    "steppe": "BC8A56",
+    "mediterranean": "508DA9",
+    "savanna": "E7AF38"
   }
 }

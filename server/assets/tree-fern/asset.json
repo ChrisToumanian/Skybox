@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.tree-fern",
+  "name": "Tree Fern",
+  "kind": "foliage",
+  "species": "tree-fern",
+  "spawn": {
+    "biomes": ["cloud-forest"],
+    "spawnrate": 4.6,
+    "size": 1.17,
+    "card": 5,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.18,
+  "height": 4.69,
+  "icon": "icon.png"
+}

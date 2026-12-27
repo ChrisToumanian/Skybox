@@ -501,6 +501,7 @@ void rosette(Mesh& m, Vec base, double h, Dice rng, double distance, int variant
     }
 }
 #include "ground_flora.inl"
+#include "climate_ground.inl"
 } // namespace
 
 GroundKind groundKind(const Sample& site, uint32_t seed, double patch) {
@@ -511,6 +512,11 @@ GroundKind groundKind(const Sample& site, uint32_t seed, double patch) {
         return GroundKind::Original;
     const double local = .36 + .37 * std::clamp(patch, -.32, .95);
     const bool first = hash32(seed ^ 0xb21898d3u) / 4294967296. < local;
+    if (site.latitude>=0.) {
+        auto h=habitatOf(site);
+        if (h==Habitat::CloudForest || h==Habitat::Rainforest || h==Habitat::Mangrove)
+            return first ? GroundKind::Heliconia : GroundKind::SpiderLily;
+    }
     if (site.heat < .33)
         return first ? GroundKind::Gentian : GroundKind::Paintbrush;
     if (site.moisture < .32)
@@ -683,6 +689,8 @@ static void seaweed(Mesh& m, Vec base, double h, Dice rng, double dist, bool tal
 
 void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch, double moisture,
            bool sea, int variant, int card) {
+    if (variant>=cottonGrass && variant<=mossCampion)
+        return climateGround(m,base,h,seed,dist,patch,variant,card);
     Dice rng{seed};
     if (sea) {
         bool tall = variant >= 0 ? variant == 42 : rng.roll() > .56;
@@ -795,20 +803,23 @@ bool specimen(Mesh& out, const std::string& species, double height, double dista
         "heliconia", "spider-lily", "fir-sapling", "prickly-pear", "yucca", "agave",
         "wood-fern", "leafy-shrub", "sagebrush", "flowering-brush", "desert-grass", "meadow-grass",
         "sedge", "wild-oats", "buttercups", "white-daisies", "poppies", "violet-meadow",
-        "kelp", "seagrass"
+        "kelp", "seagrass",
+        "black-spruce", "saxaul", "olive-tree", "umbrella-acacia", "kapok",
+        "red-mangrove", "tree-fern", "cotton-grass", "feather-grass", "moss-campion"
     };
     auto found = std::find(std::begin(names),std::end(names),species);
     if (found == std::end(names) || !(height>=.02 && height<=10.)) return false;
     int k = int(found - names);
-    static_assert(int(TreeForm::Empty)==16 && int(GroundKind::SpiderLily)==10);
+    static_assert(int(TreeForm::BlackSpruce)==16 && int(GroundKind::SpiderLily)==10 &&
+                  std::size(names)==mossCampion+1);
     uint32_t seed = hash32(7331u+k);
     auto grow = [&](double d) {
-        if (k < 16) growTree(out,{},8.,seed,d,TreeForm(k),.34);
+        if (treeFromPack(k)!=TreeForm::Empty) growTree(out,{},8.,seed,d,treeFromPack(k),.34);
         else if (k < 26) GroundFlora{out,{},.65,seed,d}.grow(GroundKind(k-15));
         else if (k == 26) growTree(out,{},2.3,seed,d,TreeForm::Conifer,0.);
         else if (k <= 33) shrub(out,{},.62,seed,d,(k==30||k==31) ? .76 : .22,k);
         else grass(out,{},.52,seed,d,k==41 ? .41 : k==40 ? .26 : .07,
-                   k==34 ? .17 : k==36 ? .78 : .46,k>=42,k);
+                   k==34 ? .17 : k==36 ? .78 : .46,k==42 || k==43,k);
     };
     grow(0.);
     double top=0.;

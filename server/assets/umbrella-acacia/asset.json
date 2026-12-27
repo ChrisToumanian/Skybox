@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.umbrella-acacia",
+  "name": "Umbrella Acacia",
+  "kind": "foliage",
+  "species": "umbrella-acacia",
+  "spawn": {
+    "biomes": ["savanna"],
+    "spawnrate": 1.08,
+    "size": 1.1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.32,
+  "height": 7.3,
+  "icon": "icon.png"
+}

@@ -87,6 +87,7 @@ struct Planet {
     Vec tile{1, 1, 1};
     std::vector<FoliageRule> foliageRules;
     std::shared_ptr<const TerrainLayer> terrain;
+    bool climate = false; // New worlds opt in. Older saves retain their exact height function.
 };
 // Existing copies (including landscape workers) retain the previous surface.
 bool applyTerrain(Planet&, const TerrainEdit&);
@@ -96,19 +97,76 @@ inline double hourAt(const Planet& p, double seconds) {
 struct Sample {
     double height, wash, rock;
     double heat = 0, moisture = 0, river = 0, dune = 0;
+    double latitude = -1; // Absolute sine of latitude. Negative on classic maps.
+    double maritime = 0; // Coastal exposure, independent of local elevation.
 };
-// Same order as the biome list in the pack reader. Each surface belongs
-// to one habitat, so wet tropical coast and dry upland never double-spawn.
-inline int biomeMask(const Sample& s) {
-    if (s.dune >= .5) return 1<<6;
-    if (s.heat < .375 && s.height > 42.+169.*s.heat) return 1<<7;
-    if (s.heat < .33 || s.height>115.) return 1<<5;
-    if (s.height<3.) return 1<<0;
-    if (s.heat>.71 && s.moisture>.32 && s.height<22.) return 1<<4;
-    if (s.moisture<.31 && s.heat>.40) return 1<<1;
-    if (s.heat>.68 && s.moisture>.58) return 1<<8;
-    return s.moisture>.55 ? 1<<3 : 1<<2;
+// Ordinals are stable pack bits. The same ecotones drive the map, ground
+// material and wildlife. Placement consumes just the dominant habitat.
+enum class Habitat { Coast, Desert, Meadow, Forest, Island, Alpine, Dunes, Snow, Jungle,
+    Tundra, Taiga, ColdDesert, Steppe, Mediterranean, Savanna, Rainforest, Mangrove, CloudForest, Polar, Count };
+constexpr int habitatCount=int(Habitat::Count);
+constexpr int habitatBits=(1<<habitatCount)-1;
+inline constexpr const char* habitatNames[]={"Coast","Desert","Meadow","Forest","Island","Alpine","Dunes","Snow","Jungle",
+    "Tundra","Taiga","Cold Desert","Steppe","Mediterranean","Savanna","Rainforest","Mangrove","Cloud Forest","Polar"};
+static_assert(std::size(habitatNames)==habitatCount);
+
+inline Habitat classicHabitat(const Sample& s) {
+    if (s.dune >= .5) return Habitat::Dunes;
+    if (s.heat < .375 && s.height > 42.+169.*s.heat) return Habitat::Snow;
+    if (s.heat < .33 || s.height>115.) return Habitat::Alpine;
+    if (s.height<3.) return Habitat::Coast;
+    if (s.heat>.71 && s.moisture>.32 && s.height<22.) return Habitat::Island;
+    if (s.moisture<.31 && s.heat>.40) return Habitat::Desert;
+    if (s.heat>.68 && s.moisture>.58) return Habitat::Jungle;
+    return s.moisture>.55 ? Habitat::Forest : Habitat::Meadow;
 }
+template<class Fn> inline void visitHabitats(const Sample& s,Fn emit) {
+    using H=Habitat;
+    if (s.latitude<0.) { emit(classicHabitat(s),1.); return; }
+    // Hand the remaining fraction of a patch to each successive layer.
+    // Narrow coastal and mountain habitats sit on top of regional belts.
+    const double t=s.heat, h=s.height, m=s.moisture;
+    double left=1.;
+    auto cover=[&](H id,double amount) {
+        if (amount>0.) { emit(id,left*amount); left*=1.-amount; }
+        return left<=0.;
+    };
+    if (cover(H::Dunes,smooth(.33,.67,s.dune))) return;
+    const double latitude=s.latitude;
+    if (cover(H::Polar,smooth(.90,.97,latitude)*(1.-smooth(.075,.146,t)))) return;
+    if (cover(H::Snow,smooth(128.+t*178.,174.+t*178.,h))) return;
+    if (cover(H::Alpine,smooth(90.+t*156.,137.+t*156.,h))) return;
+    if (cover(H::Tundra,1.-smooth(.162,.222,t))) return;
+    if (cover(H::Mangrove,smooth(.70,.80,t)*smooth(.46,.62,m)*
+        (1.-smooth(3.1,6.,h))*std::max(s.maritime,s.river))) return;
+    if (cover(H::Coast,1.-smooth(1.8,3.9,h))) return;
+    if (cover(H::ColdDesert,(1.-smooth(.245,.335,m))*(1.-smooth(.43,.55,t)))) return;
+    if (cover(H::Taiga,1.-smooth(.30,.38,t))) return;
+    const double steppe=(1.-smooth(.365,.46,m))*(1.-smooth(.51,.67,t));
+    if (cover(H::Steppe,steppe)) return;
+    if (cover(H::Desert,1.-smooth(.245,.34,m))) return;
+    if (cover(H::Mediterranean,smooth(.42,.54,t)*(1.-smooth(.67,.75,t))*
+        (1.-smooth(.50,.64,m))*(.24+.76*s.maritime))) return;
+    if (cover(H::CloudForest,smooth(.54,.66,t)*smooth(.58,.73,m)*smooth(86.,124.,h))) return;
+    if (cover(H::Island,smooth(.68,.77,t)*smooth(.36,.55,m)*(1.-smooth(14.,26.,h))*s.maritime)) return;
+    const double tropical=smooth(.63,.745,t);
+    if (tropical>0.) {
+        const double wet=smooth(.525,.65,m), lush=smooth(.69,.78,m);
+        const double share=left*tropical;
+        if (wet<1.) emit(H::Savanna,share*(1.-wet));
+        if (wet>0. && lush<1.) emit(H::Jungle,share*wet*(1.-lush));
+        if (lush>0.) emit(H::Rainforest,share*wet*lush);
+        left*=1.-tropical;
+    }
+    if (left>0. && !cover(H::Forest,smooth(.48,.60,m))) emit(H::Meadow,left);
+}
+inline Habitat habitatOf(const Sample& s) {
+    Habitat strongest=Habitat::Coast;
+    double best=-1.;
+    visitHabitats(s,[&](Habitat h,double w){ if (w>best) {best=w; strongest=h;} });
+    return strongest;
+}
+inline int biomeMask(const Sample& s) { return 1<<int(habitatOf(s)); }
 // Prevailing downwind tangent, shared by the ridges and surface ripples.
 inline Vec duneWind(Vec n) {
     Vec east=unit(Vec{-n.z,0,n.x});
@@ -358,7 +416,24 @@ struct AvatarMotion {
     Vec offset, waistRight;
     std::array<HandMotion,2> hands;
 };
+// Index zero preserves the original explorer for existing profiles and peers.
+inline constexpr Vec skinPalette[8] = {
+    {.936,.696,.542},{.998,.825,.716},{.865,.596,.424},{.772,.532,.354},
+    {.671,.417,.273},{.556,.324,.215},{.433,.252,.179},{.318,.191,.153}
+};
+inline constexpr Vec hairPalette[8] = {
+    {.272,.147,.109},{.108,.086,.098},{.405,.244,.165},{.626,.262,.132},
+    {.772,.552,.314},{.914,.796,.551},{.423,.401,.405},{.828,.822,.804}
+};
+struct Appearance {
+    int bodyType=2, skinTone=0, hairColor=0;
+    bool valid() const {
+        return (bodyType==1 || bodyType==2) && skinTone>=0 && skinTone<8 && hairColor>=0 && hairColor<8;
+    }
+    unsigned code() const { return unsigned((bodyType==1) | (skinTone<<1) | (hairColor<<4)); }
+};
 struct Visitor {
+    Appearance look;
     AvatarMotion tracking;
     bool ownEyes=false;
     Vec eyeAnchor{};

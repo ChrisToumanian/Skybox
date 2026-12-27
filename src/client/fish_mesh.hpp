@@ -79,7 +79,7 @@ inline void drawFish(Mesh& mesh,int kind,Vec center,Vec forward,Vec up,Vec coat,
                 }
             }
         }
-        *out++={center+rotate(p)*size,rotate(n),pigment,{v.u,v.v,-20.-index}};
+        *out++={center+rotate(p)*size,rotate(n),pigment,{v.u,v.v,-30.-index}};
     }
     auto offset=mesh.indices.size();
     mesh.indices.resize(offset+art->triangles.size());

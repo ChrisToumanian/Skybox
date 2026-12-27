@@ -225,6 +225,7 @@ void fan(Mesh& m, Vec center, Vec axis, double size, uint32_t key, double distan
         }
     }
 }
+#include "climate_trees.inl"
 } // namespace
 
 void joshua(Mesh& m, Vec base, double h, uint32_t seed, double dist) {
@@ -724,8 +725,19 @@ static const CrownShape crowns[] = {
     {.942, .31, .29, Brush, {.49,.621,.187}},  // Birch
     {1.113,.42, .34, Brush, {.344,.526,.143}}, // Cottonwood
     {.815, .37, .23, Brush, {.811,.178,.071}}, // Maple
+    {1.,   .163,.14, Spruce,{.141,.304,.233}}, // Black spruce
+    {.32,  .72, .13, Meadow,{.438,.513,.211}}, // Saxaul
+    {.55,  .665,.31, Brush, {.352,.491,.297}}, // Olive
+    {.71,  .928,.53, Brush, {.429,.528,.134}}, // Umbrella acacia
+    {1.33, .48, .524,Brush, {.179,.401,.132}}, // Kapok
+    {.63,  .668,.35, Brush, {.114,.376,.166}}, // Red mangrove
+    {.43,  .63, .38, Fern,  {.185,.489,.171}}, // Tree fern
 };
 static_assert(std::size(crowns)==int(TreeForm::Empty));
+
+double treeHeight(TreeForm form,double nominal) {
+    return form==TreeForm::Empty ? 0. : crowns[int(form)].scale*nominal;
+}
 
 void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double season, int card) {
     if (form==TreeForm::Empty) return;
@@ -733,6 +745,20 @@ void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double
     h*=shape.scale;
     Dice rng{seed};
     double spin=tau*rng.roll(), width=h*shape.radius*rng.range(.9,1.11);
+    // Climate packs ship complete silhouettes rendered from each species,
+    // including the stilt roots, so their cards extend to the ground.
+    if (form>=TreeForm::BlackSpruce && card>=0) {
+        auto first=m.vertices.size();
+        for (int i=0;i<3;++i)
+            leaf(m,Species(Spruce+card),shape.tint*rng.range(.95,1.1),
+                 base-up*(h*.065),base+up*h,radial(spin+i*tau/6.)*width,{},.038);
+        for (size_t i=first;i<m.vertices.size();++i) {
+            auto& v=m.vertices[i];
+            Vec delta=Vec(v.pos)-base;
+            v.normal=unit({delta.x,.2*h+delta.y*.56,delta.z});
+        }
+        return;
+    }
     bool palm=shape.tile==Frond, needle=shape.tile==Spruce || shape.tile==Fir;
     Vec lean=radial(spin)*(h*rng.range(.018,form==TreeForm::Coconut ? .31 : .096));
     double bare=shape.bare;
@@ -827,6 +853,13 @@ void growTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm 
     case TreeForm::UmbrellaThorn:
     case TreeForm::Cottonwood:
     case TreeForm::RedMaple: return spreading(m, base, h, seed, dist, form, season);
+    case TreeForm::BlackSpruce: return blackSpruce(m,base,h,seed,dist);
+    case TreeForm::Saxaul: return saxaul(m,base,h,seed,dist);
+    case TreeForm::Olive:
+    case TreeForm::Acacia:
+    case TreeForm::Kapok:
+    case TreeForm::Mangrove: return broadClimateTree(m,base,h,seed,dist,form);
+    case TreeForm::TreeFern: return treeFern(m,base,h,seed,dist);
     case TreeForm::Empty: return;
     }
 }

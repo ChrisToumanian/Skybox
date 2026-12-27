@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "cottonwood",
   "spawn": {
-    "biomes": ["coast", "forest"],
+    "biomes": ["coast", "forest", "mediterranean"],
     "spawnrate": 0.9,
     "size": 1,
     "card": 4,

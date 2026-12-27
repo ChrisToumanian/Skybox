@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "birch",
   "spawn": {
-    "biomes": ["meadow", "forest", "alpine"],
+    "biomes": ["meadow", "forest", "alpine", "taiga"],
     "spawnrate": 0.7,
     "size": 1,
     "card": 4,

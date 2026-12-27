@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.saxaul",
+  "name": "Saxaul",
+  "kind": "foliage",
+  "species": "saxaul",
+  "spawn": {
+    "biomes": ["cold-desert"],
+    "spawnrate": 1.55,
+    "size": 0.84,
+    "card": 3,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.13,
+  "height": 2.8,
+  "icon": "icon.png"
+}

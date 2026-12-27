@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "sedge",
   "spawn": {
-    "biomes": ["coast", "forest", "island", "jungle"],
+    "biomes": ["coast", "forest", "island", "jungle", "mangrove", "cloud-forest", "rainforest", "taiga"],
     "spawnrate": 220,
     "size": 1,
     "card": 7,

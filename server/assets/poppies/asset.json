@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "poppies",
   "spawn": {
-    "biomes": ["meadow"],
+    "biomes": ["meadow", "mediterranean"],
     "spawnrate": 160,
     "size": 1,
     "card": 3,

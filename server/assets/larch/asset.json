@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "larch",
   "spawn": {
-    "biomes": ["forest", "alpine"],
+    "biomes": ["forest", "alpine", "taiga"],
     "spawnrate": 0.8,
     "size": 1,
     "card": 1,

@@ -1,6 +1,6 @@
 {
   "model": "parrot",
-  "biomes": ["jungle", "island"],
+  "biomes": ["jungle", "island", "rainforest", "cloud-forest"],
   "spawnrate": 0.55,
   "temperament": "shy",
   "hopSpeed": 0.9,
@@ -11,6 +11,8 @@
   "size": 1,
   "coats": {
     "jungle": "299FBE",
-    "island": "DE553D"
+    "island": "DE553D",
+    "rainforest": "C9382D",
+    "cloud-forest": "2C9F70"
   }
 }

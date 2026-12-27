@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Skybox VERSION 0.14.3 LANGUAGES CXX)
+project(Skybox VERSION 0.15.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The first build targets 64-bit Windows.")
 endif()
@@ -50,6 +50,9 @@ enable_testing()
 add_executable(WorldTests tests/world_tests.cpp)
 target_link_libraries(WorldTests PRIVATE world)
 add_test(NAME WorldTests COMMAND WorldTests)
+add_executable(BiomeTests tests/biome_tests.cpp)
+target_link_libraries(BiomeTests PRIVATE world)
+add_test(NAME BiomeTests COMMAND BiomeTests)
 add_executable(RegionTests tests/region_tests.cpp)
 target_link_libraries(RegionTests PRIVATE world)
 add_test(NAME RegionTests COMMAND RegionTests)
@@ -83,6 +86,8 @@ install(DIRECTORY src/client/assets/gear DESTINATION engine/assets)
 # Native wildlife models are also available to clients joining a remote world
 # whose local server packs have been removed. Both use the same source art.
 foreach(species bears wolves mountain-lions foxes squirrels deer
+                arctic-fox moose bactrian-camel saiga-antelope wild-boar
+                zebra jaguar fishing-cat red-panda polar-bear
                 sardine anchovy mackerel snapper butterflyfish tang grouper barracuda mahi ray)
   install(DIRECTORY server/assets/${species} DESTINATION engine/assets/wildlife
           FILES_MATCHING PATTERN "*.owm" PATTERN "*.jpg" PATTERN "coat.png")

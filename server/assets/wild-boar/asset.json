@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.wild-boar",
+  "name": "Wild Boar",
+  "kind": "critter",
+  "config": "critter.json"
+}

@@ -1,0 +1,17 @@
+{
+  "model": "saiga-antelope",
+  "biomes": [
+    "steppe"
+  ],
+  "spawnrate": 0.19,
+  "temperament": "shy",
+  "hopSpeed": 1.62,
+  "runSpeed": 12.8,
+  "fleeDistance": 13,
+  "roamRadius": 40,
+  "runChance": 0.11,
+  "size": 1,
+  "coats": {
+    "steppe": "D1A46D"
+  }
+}

@@ -86,6 +86,46 @@ static void groundFloraCheck() {
     }
 }
 
+static void climateFloraCheck() {
+    using namespace plants;
+    constexpr const char* available[]={
+        "black-spruce","saxaul","olive-tree","umbrella-acacia","kapok",
+        "red-mangrove","tree-fern","cotton-grass","feather-grass","moss-campion"
+    };
+    for (int id=0;id<=mossCampion;++id) {
+        require((treeFromPack(id)!=TreeForm::Empty)==(id<16 || (id>=44 && id<=50)),
+                "plant ID collides with another tree");
+        require(grassPack(id)==((id>=34 && id<=41) || id>=51),"grass pack ID collision");
+    }
+    for (const auto* name:available) {
+        Mesh close,distant;
+        require(specimen(close,name,1.,0.) && specimen(distant,name,1.,90.),"missing climate plant");
+        require(distant.vertices.size()*2<close.vertices.size(),"missing specimen LOD");
+        double high=-1.;
+        for (auto index:close.indices) {
+            require(index<close.vertices.size(),"climate plant index");
+            const auto& v=close.vertices[index];
+            require(Vec(v.normal).length2()>.98 && Vec(v.pos).length()<4.,"bad plant normal or bounds");
+            high=std::max(high,double(v.pos.y));
+        }
+        require(fabs(high-.5)<.00001,"inventory height changed");
+    }
+    for (int id=cottonGrass;id<=mossCampion;++id) {
+        for (uint32_t seed=0;seed<24;++seed) {
+            auto grow=[&](double d){
+                Mesh out;
+                grass(out,{},.41,seed,d,.17,.68,false,id,3);
+                return out;
+            };
+            auto near=grow(3.), medium=grow(grassLod(seed)-.01), far=grow(grassLod(seed)+.01);
+            require(near.vertices.size()>medium.vertices.size() && medium.vertices.size()>4,
+                    "ground cover thinned too early");
+            require(far.indices.size()==6 && int(far.vertices.front().material.x)==Meadow,
+                    "ground cover did not resolve to one pack card");
+        }
+    }
+}
+
 static void seaweedCheck() {
     for (auto species:{"kelp","seagrass"}) {
         Mesh nearPlant, farPlant;
@@ -167,7 +207,8 @@ static void groveCheck() {
             });
     }
     for (size_t i = 0; i < seen.size(); ++i) {
-        require(seen[i] > 0, "unreachable tree species");
+        if (i<size_t(TreeForm::BlackSpruce)) require(seen[i] > 0, "unreachable tree species");
+        else require(plants::treeFromPack(int(i)+28)==TreeForm(i), "unreachable climate tree");
         auto form = TreeForm(i);
         Mesh cards;
         plants::treeCards(cards,{},9.,231,form,.23,4);
@@ -477,6 +518,7 @@ int main(int argc, char** argv) {
             require(n > 500 && n < 120000, "missing foliage cutout");
         landscapeCheck();
         groundFloraCheck();
+        climateFloraCheck();
         seaweedCheck();
         auto a = garden(4), b = garden(4), farMesh = garden(96);
         require(a.vertices.size() == b.vertices.size() && a.indices == b.indices,

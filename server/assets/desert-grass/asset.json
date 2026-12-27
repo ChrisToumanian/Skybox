@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "desert-grass",
   "spawn": {
-    "biomes": ["desert"],
+    "biomes": ["desert", "cold-desert", "savanna", "steppe"],
     "spawnrate": 110,
     "size": 1,
     "card": 7,

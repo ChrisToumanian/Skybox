@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.black-spruce",
+  "name": "Black Spruce",
+  "kind": "foliage",
+  "species": "black-spruce",
+  "spawn": {
+    "biomes": ["taiga"],
+    "spawnrate": 5.3,
+    "size": 1.07,
+    "card": 0,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.17,
+  "height": 9.6,
+  "icon": "icon.png"
+}

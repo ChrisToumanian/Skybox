@@ -24,15 +24,20 @@ foliage = """
     heliconia spider-lily fir-sapling prickly-pear yucca agave wood-fern leafy-shrub
     sagebrush flowering-brush desert-grass meadow-grass sedge wild-oats buttercups white-daisies
     poppies violet-meadow kelp seagrass
+    black-spruce saxaul olive-tree umbrella-acacia kapok red-mangrove tree-fern
+    cotton-grass feather-grass moss-campion
 """.split()
 # Bit order shared with biomeMask in world.hpp.
-biomes = "coast desert meadow forest island alpine dunes snow jungle".split()
+biomes = ("coast desert meadow forest island alpine dunes snow jungle tundra taiga cold-desert "
+          "steppe mediterranean savanna rainforest mangrove cloud-forest polar").split()
 # Stable numeric model IDs in WILD_TYPE. A custom model uses the part
 # list with model 0, leaving the native rabbit as the legacy default.
 fish_models = ("sardine", "anchovy", "mackerel", "snapper", "butterflyfish", "tang",
                "grouper", "barracuda", "mahi", "ray")
 critter_models = ("rabbit", "bear", "wolf", "cougar", "fox", "squirrel", "deer",
-                  "snake", "lizard", "songbird", "raptor", "gull", "parrot") + fish_models
+                  "snake", "lizard", "songbird", "raptor", "gull", "parrot") + fish_models + (
+    "arctic-fox", "moose", "bactrian-camel", "saiga-antelope", "wild-boar", "zebra",
+    "jaguar", "fishing-cat", "red-panda", "polar-bear")
 limit = 256
 show_roles = ("spot", "beam", "strobe", "laser", "uplight", "floor", "neon", "mirror", "fog",
               "panel", "screen", "sign", "pad", "bear", "console", "camera")
@@ -77,11 +82,12 @@ def rgb(value):
 def growth_rule(species, spawn, take):
     """Only tree and grass recipes participate in the wild scatter pass."""
     index = foliage.index(species)
-    check(index < 16 or 34 <= index <= 41, "spawn requires a tree or grass species")
+    tree = index < 16 or 44 <= index <= 50
+    check(tree or 34 <= index <= 41 or 51 <= index <= 53, "spawn requires a tree or grass species")
     check(isinstance(spawn, dict) and spawn.keys() <= {"biomes", "spawnrate", "size", "color", "card", "silhouette"},
           "invalid spawn settings")
     mask = biome_mask(spawn.get("biomes"))
-    rate = number(spawn.get("spawnrate"), "spawnrate", 0, 100 if index < 16 else 2000)
+    rate = number(spawn.get("spawnrate"), "spawnrate", 0, 100 if tree else 2000)
     size = number(spawn.get("size", 1), "size", .25, 3)
     card = spawn.get("card", 3)
     check(type(card) is int and 0 <= card <= 7, "card must be an integer from 0 to 7")
@@ -405,7 +411,7 @@ def scan():
             check(obj.key not in wildlife, "duplicate critter id")
             if obj.kind == -1:
                 check(obj.key not in mapping, "critter id already assigned to a material")
-                check(len(wildlife) < 32, "too many critter packs")
+                check(len(wildlife) < 64, "too many critter packs")
                 wildlife[obj.key] = obj.spec
                 continue
             row = mapping.get(obj.key)

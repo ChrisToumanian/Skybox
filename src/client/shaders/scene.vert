@@ -14,10 +14,22 @@ uniform float aspect,scale;
 uniform vec3 principal;
 out vec3 pos,norm,mat,uv;
 out vec3 erosion;
+out vec4 groundTint;
+// See groundCoords in mesh.cpp. Unpack before interpolation across a patch.
+vec3 groundChannels(float value){
+    uint b=uint(value);
+    return vec3(uvec3(b,b>>8u,b>>16u)&uvec3(255u))/255.;
+}
 void main(){
     coating=paint.bgra;
     erosion=paint.rgb;
     pos=plantPosition(position,material.x,coords.z,phase,weather);norm=normal;mat=material;uv=coords;
+    groundTint=vec4(0.);
+    if(material.x<.5 && coords.y<-.5){
+        vec3 fields=groundChannels(coords.z);
+        uv.yz=fields.xy;
+        groundTint=vec4(groundChannels(-coords.y-1.),fields.z);
+    }
     vec3 delta=pos-eye;
     float depth=dot(delta,front);
     gl_Position=vec4(dot(delta,rightDir)/(aspect*scale),dot(delta,upDir)/scale,

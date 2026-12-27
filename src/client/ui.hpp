@@ -97,6 +97,7 @@ enum Button {
     PaletteBody,
     PlayerBody,
     VariantBody, VariantSwatch = 130,
+    TypeChoice = 140, SkinChoice = 142, HairChoice = 150,
     Item = 260,
     Teleport = 210,
     WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
@@ -232,7 +233,11 @@ struct UiState {
     std::array<int,2> selectedDevice{};
     int dropdown=-1, deviceScroll=0;
     std::string audioIssue;
-    int utilityWidth() const { return (inVehicle ? 0 : 98)+(voiceAvailable ? (inVehicle ? 50 : 42) : 0); }
+    int utilityWidth() const {
+        if (inVehicle) return voiceAvailable ? 50 : 0;
+        // Gap and padding, then backpack, optional VR settings and microphone.
+        return 14 + 42 * (1 + int(vrActive) + int(voiceAvailable));
+    }
     void scrollAudio(int amount) {
         if (dropdown>=0) deviceScroll=std::clamp(deviceScroll+amount,0,
             std::max(0,int(devices[dropdown].size())-4));
@@ -314,6 +319,7 @@ struct UiState {
     int rows() const { return (items() + columns - 1) / columns; }
     int overflow() const { return std::max(0, rows() - visibleRows); }
     Button category = InventoryTab;
+    Appearance look;
     int outfit = 126; // Hat belongs in the backpack until equipped.
     bool flash = false, hasFlashlight = true, canWear = false, canShareLight = false;
     bool attached = false;

@@ -1,6 +1,6 @@
 // --gallery <folder> with a wild.plan marker. Frame the actual, posed
 // wildlife meshes for the store and use the same poses for the field shots.
-if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan")) {
+if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::exists(folder/"habitats.plan")) {
     const bool school=fs::exists(folder/"school.plan");
     struct Subject {
         unsigned coat;
@@ -30,6 +30,17 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan")) {
         if (aquatic::fish(kind)) {
             double heading=(kind%2 ? 1.22 : -1.19);
             drawFish(mesh,kind,{},{sin(heading),0.,cos(heading)},{0.,1.,0.},{1.,1.,1.},.27,idleTime,1.,0.);
+            return;
+        }
+        if (aquatic::landMammal(kind)) {
+            constexpr unsigned shades[]={0xeeebe1,0x765544,0xcea16d,0xd1a46d,0x67483b,
+                                         0xefe8d6,0xd29454,0xac9777,0xd86d42,0xf6ebcf};
+            const unsigned c=shades[kind-aquatic::firstLand];
+            const Vec coat=Vec{double(c>>16),double(c>>8&255),double(c&255)}/255.;
+            const double yaw=motionStudy ? (phase<3 ? 1.16 : 2.23) :
+                             kind==31 ? -1.1 : (kind%2 ? .984 : -.893);
+            drawMammal(mesh,kind,{},{sin(yaw),0.,cos(yaw)},{0.,1.,0.},coat,
+                       .5,motionStudy?3.4:0.,idleTime+.12*phase,level==1,1.,level==2?96.:0.);
             return;
         }
         const auto& s=species[kind];
@@ -100,6 +111,26 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan")) {
     view.lens=.174/viewScale;
     view.cameraOffset=site.world({0,.94-1.68,3.});
     renderer->reset(planet,view.body,blocks);
+    if (fs::exists(folder/"habitats.plan")) {
+        const bool store=!motionStudy && fs::exists(folder/"store.plan");
+        if (store) { win.w=1024; win.h=576; }
+        for (int kind=aquatic::firstLand;kind<aquatic::modelCount;++kind) {
+            Mesh mesh;
+            if (motionStudy) {
+                for (level=0;level<3;++level) for (phase=0;phase<6;++phase)
+                    frameAnimal(mesh,kind,.17,.026,.052,(phase-2.5)/3.,(1.-level)*2./3.);
+            } else frameAnimal(mesh,kind,.16,.153*win.w/win.h,.153);
+            view.studioGear=&mesh;
+            capture(std::string(motionStudy?"motion-":"model-")+std::to_string(kind));
+            if (store) {
+                view.studioMask=true;
+                capture("mask-"+std::to_string(kind));
+                view.studioMask=false;
+            }
+            view.studioGear=nullptr;
+        }
+        return;
+    }
     if (fs::exists(folder/"forage.plan")) {
         // Compare toe contact and bill clearance at a fixed scale across
         // a walk, two pecks and a stationary branch pose.

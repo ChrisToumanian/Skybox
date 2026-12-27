@@ -65,7 +65,8 @@ def check_materials(a, b, packs):
         expected.update(kit)
     expected["venice.portal"] = 25
     kinds = {"door": 25, "architecture": 19, "decor": 21, "planter": 22, "parasol": 23}
-    starters = {"cabin": 15, "villa": 16, "desert": 14, "entrances": 4}
+    starters = {"cabin": 15, "villa": 16, "desert": 14, "entrances": 4, "brutalist": 14, "show": 25}
+    roles = "spot beam strobe laser uplight floor neon mirror fog panel screen sign pad bear console camera".split()
     for asset in packs.glob("*.skypack"):
         if asset.name.startswith("bad-"):
             continue
@@ -73,11 +74,12 @@ def check_materials(a, b, packs):
             manifest = json.loads(z.read("asset.json"))
         key = manifest["id"]
         if key.partition(".")[0] in starters:
-            expected[key] = kinds[manifest["kind"]]
+            expected[key] = (26 + roles.index(manifest["role"]) if manifest["kind"] == "show"
+                             else kinds[manifest["kind"]])
     for prefix, count in starters.items():
         assert sum(key.startswith(prefix + ".") for key in expected) == count
-    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 44 + len(expected)
-    collection = [r for r in a.assets.values() if 19 <= int(r[2]) <= 25]
+    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 54 + len(expected)
+    collection = [r for r in a.assets.values() if 19 <= int(r[2]) < 26+len(roles)]
     assert len(collection) == len(expected)
     received = {}
     for row in collection:
@@ -94,11 +96,11 @@ def check_materials(a, b, packs):
     assert sum(r[2]=="25" for r in collection) == 8
     print("PASS: canal, city, starter and entrance assets with matching manifests and icons")
     seeds = {fetch(a, r) for r in a.assets.values() if r[2]=="18"}
-    assert len(seeds) == 44
+    assert len(seeds) == 54
     for species in seeds:
         with zipfile.ZipFile(packs/(species.title()+".skypack")) as z:
             assert json.loads(z.read("asset.json"))["species"] == species
-    print("PASS: 44 unique, downloadable foliage recipes")
+    print("PASS: 54 unique, downloadable foliage recipes")
     structural = [r for r in a.assets.values() if 14 <= int(r[2]) <= 17]
     assert sorted(int(r[2]) for r in structural)==[14,15,16,17,17,17,17]
     for r in structural:
@@ -172,8 +174,8 @@ def check_free_build(a, b):
             lift = float(rail[4]) * 123.5
             tall = action(f"EDIT {side[1]} {' '.join(side[2:11])} 0 {lift} 0 0 0 {look} 0 -1 1 1 1 1 124.5 1")
             assert list(map(float, tall[14:])) == [1.,124.5,1.]
-            # Its large bounding sphere must not permit a distant sideways edit.
-            action(f"EDIT {tall[1]} {' '.join(tall[2:11])} 25 0 0 0 0 {look} 0 -1 1 124.5 1 1 124.5 1", "NOTE")
+            # The long rail must still respect the 500 ft (152.4 m) edit radius.
+            action(f"EDIT {tall[1]} {' '.join(tall[2:11])} 165 0 0 0 0 {look} 0 -1 1 124.5 1 1 124.5 1", "NOTE")
         assert action(f"ACT 1 {look} {rail[1]}", "DELETE")[1] == side[1]
     assert action(f"ACT 1 {a.aim_at(base)} {deck[1]}", "DELETE")[1] == base[1]
     print("PASS: free and joined rails, paint presets, long anchored edits, reach and replication")

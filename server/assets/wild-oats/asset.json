@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "wild-oats",
   "spawn": {
-    "biomes": ["coast", "meadow", "forest", "island", "alpine"],
+    "biomes": ["coast", "meadow", "forest", "island", "alpine", "savanna", "steppe"],
     "spawnrate": 125,
     "size": 1,
     "card": 6,

@@ -11,6 +11,9 @@ walk_mps: 4.4
 sprint_mps: 6.4
 # New world generation uses an independent save. False restores 0.1 terrain.
 ocean: true
+# Latitude, regional rainfall and larger mountain ranges for new ocean worlds.
+# Existing saves keep their original terrain. Use a new seed to explore the new biomes.
+climate: true
 # 0 freezes the clock at start_hour. Weather 0 auto, 1 clear, 2 rain,
 # 3 thunder, 4 fog, 5 dust.
 day_minutes: 45

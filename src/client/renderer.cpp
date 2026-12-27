@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "doors.hpp"
 #include "forms.hpp"
+#include "ground_cover.hpp"
 #include "plants.hpp"
 #include "textures.hpp"
 #include "wheels.hpp"
@@ -24,10 +25,8 @@ void texture(int i, GLuint tex) {
 double snowAt(const Planet& planet, Vec foot) {
     if (!planet.ocean) return 0.;
     const Sample ground = sample(planet, unit(foot));
-    const double cold = 1. - smooth(.302, .414, ground.heat);
-    const double meltLine = 42. + 169. * ground.heat;
-    const double cover = cold * smooth(meltLine - 13., meltLine + 28., ground.height);
-    return smooth(.05, .50, cover);
+    const double cover = groundCover::snow(ground);
+    return ground.latitude >= 0. ? smooth(.10,.66,cover) : smooth(.05,.50,cover);
 }
 void detailTexture(GLuint& id, int slot, GLenum format, const std::vector<uint8_t>& pixels) {
     glGenTextures(1, &id);
@@ -1035,7 +1034,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                 if (a.lift>0.) pos=pos+unit(pos)*(a.lift*4.*t*(1.-t));
                 Vec foot=chart.toLocal(pos);
                 Bounds box;
-                box.include(foot,(!species.parts.empty() ? 4. : species.kind ? 2.5 : .55)*a.size);
+                box.include(foot,(!species.parts.empty() ? 4. : aquatic::landMammal(species.kind) ?
+                                  3.26 : species.kind ? 2.5 : .55)*a.size);
                 if (!camera.sees(box)) continue;
                 Vec vertical=unit(pos);
                 auto basis=northFrame(vertical);
@@ -1052,9 +1052,11 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                     castWild=true;
                     mobileSpan=std::max(mobileSpan,distance2<16. ? 6. : 12.);
                 }
-                if (range2<11.*11. && species.kind<7) {
-                    static constexpr double radius[]={.24,1.28,.86,.97,.59,.148,.78};
-                    const double span=radius[species.kind]*a.size;
+                if (range2<11.*11. && (species.kind<7 || aquatic::landMammal(species.kind))) {
+                    static constexpr double radius[]={.24,1.28,.86,.97,.59,.148,.78,
+                        .401,1.34,1.46,.56,.743,1.08,.81,.434,.376,1.32};
+                    static_assert(std::size(radius)==1+std::size(wildlifeArt::species));
+                    const double span=radius[species.kind==0 ? 0 : wildlifeArt::indexOf(species.kind)+1]*a.size;
                     const int slot=padCount<6 ? padCount++ : int(std::max_element(pads.begin(),pads.end(),
                         [](const auto& a,const auto& b){return a.d<b.d;})-pads.begin());
                     if (pads[slot].d==0. || range2<pads[slot].d)
@@ -1069,7 +1071,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                         up=unit(up-forward*dot(up,forward));
                     }
                     drawFish(avatars,species.kind,foot,forward,up,color(a.coat),speed,idle,a.size,sqrt(range2));
-                } else if (species.kind>=7) {
+                } else if (species.kind>=7 && species.kind<aquatic::first) {
                     double flight=a.lift>0. ? smooth(0.,.12,t)*(1.-smooth(.82,1.,t)) : 0.;
                     drawFauna(avatars,species.kind,foot,forward,up,color(a.coat),t,speed,idle,distant,a.size,flight,a.groundBird && (!a.lift || t>=1.));
                 } else if (species.kind) {

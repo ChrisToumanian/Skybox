@@ -11,7 +11,7 @@ void require(bool ok,const char* message) {
 struct Watcher {
     Channel net;
     Body body;
-    bool ready=true,watchesWild=false,watchesFish=true,sync=false;
+    bool ready=true,watchesWild=false,watchesFish=true,watchesBiomes=false,sync=false;
     double wildNext=0.;
     Vec wildCenter{};
     std::unordered_map<unsigned,unsigned> seenWild;
@@ -19,7 +19,7 @@ struct Watcher {
 std::string school(int kind,double rate,double alert) {
     std::ostringstream data;
     data<<"305 "<<rate<<" 1 .5 2.5 "<<alert<<" 8 0 0";
-    for (int i=0;i<9;++i) data<<" 16777215";
+    for (int i=0;i<habitatCount;++i) data<<" 16777215";
     data<<" 1 1 0 "<<kind<<" | 4 4 .64 4.6";
     return data.str();
 }

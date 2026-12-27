@@ -122,7 +122,7 @@ struct BuildUndo {
 };
 struct Peer {
     Channel net;
-    bool watchesPlants = false, watchesWild = false, watchesFish = false;
+    bool watchesPlants = false, watchesWild = false, watchesFish = false, watchesBiomes = false;
     Vec wildCenter{};
     double wildNext=0.;
     std::unordered_map<unsigned,unsigned> seenWild;
@@ -153,7 +153,8 @@ struct Peer {
     double voiceCredit = 6.;
     int outfit = 126;
     uint32_t wardrobe = 0;
-    bool wearCapable = false, wardrobeCapable = false;
+    bool wearCapable = false, wardrobeCapable = false, styleCapable = false;
+    Appearance look;
     bool flashCapable = false, flash = false;
     bool swimCapable = false;
     bool dunesSent = false;
@@ -663,9 +664,11 @@ class Server {
     Wildlife wildlife;
     void sendGrowth(Peer& p) {
         p.net.sendLine("GROWTH_RESET");
-        for (auto& r:world.planet.foliageRules)
-            p.net.sendLine("GROWTH",r.species,r.biomes,r.spawnrate,r.size,r.color,r.card,
+        for (auto& r:world.planet.foliageRules) {
+            if (!p.watchesBiomes && (r.species>=44 || !(r.biomes&511))) continue;
+            p.net.sendLine("GROWTH",r.species,p.watchesBiomes ? r.biomes : (r.biomes&511),r.spawnrate,r.size,r.color,r.card,
                            r.silhouette.empty() ? "-" : r.silhouette.c_str());
+        }
         p.net.sendLine("GROWTH_END");
     }
     void refreshAssets() {
@@ -840,7 +843,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -1354,6 +1357,7 @@ class Server {
         try {
             auto settings = world.planet;
             settings.seed = next;
+            settings.climate = cfg.planet.climate;
             WorldState candidate(settings);
             candidate.load(cfg);
             std::map<uint32_t, Body> arrivals;
@@ -1397,7 +1401,7 @@ class Server {
                 peer.stride = peer.yaw = peer.pitch = peer.idle = 0;
                 peer.credit = 15;
                 peer.lastTravel = {};
-                peer.net.sendLine("PLANET", transition, next, peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name));
+                peer.net.sendLine("PLANET", transition, next, peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name), world.planet.climate);
                 snapshot(peer);
             }
             console.log(actor.label + " switched to seed " + std::to_string(next));
@@ -1721,6 +1725,7 @@ class Server {
             if (!p.watchesWild) {
                 std::string capability;
                 p.watchesFish=bool(s>>capability) && capability=="FISH";
+                p.watchesBiomes=p.watchesFish && bool(s>>capability) && capability=="BIOMES";
                 wildlife.subscribe(p);
                 sendGrowth(p);
             }
@@ -1764,8 +1769,13 @@ class Server {
             // Sending the optional word, even zero, opts this receiver into
             // color snapshots. One-argument clients retain their old layout.
             const bool colored = !(s >> std::ws).eof();
-            if (colored && (!(s >> colors) || colors < 0 || uint32_t(colors) > wardrobeMask ||
-                            !(s >> std::ws).eof())) return false;
+            if (colored && (!(s >> colors) || colors < 0 || uint32_t(colors) > wardrobeMask)) return false;
+            Appearance look;
+            const bool styled = colored && !(s >> std::ws).eof();
+            if (styled && (!(s >> look.bodyType >> look.skinTone >> look.hairColor) ||
+                           !look.valid() || !(s >> std::ws).eof())) return false;
+            p.look = look;
+            p.styleCapable = styled;
             if (!colored && !p.flashCapable) {
                 if (outfit > 63) return false;
                 if (outfit & 4) outfit |= 64; // older jackets included the pack
@@ -2137,7 +2147,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.14.3 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.15.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -2218,7 +2228,8 @@ public:
                                 (other.body.foot - player.body.foot).length2() < 180. * 180.) {
                                 std::string gear;
                                 if (player.wardrobeCapable)
-                                    gear = std::to_string(visitorGear(other.outfit, other.wardrobe));
+                                    gear = std::to_string(visitorGear(other.outfit, other.wardrobe) |
+                                        (uint64_t(player.styleCapable ? other.look.code() : 0) << appearanceShift));
                                 else if (player.wearCapable || player.flashCapable)
                                     gear = std::to_string(player.flashCapable ? other.outfit : other.outfit&63);
                                 if (player.flashCapable) {

@@ -2,6 +2,7 @@
 #include "net.hpp"
 #include "mesh.hpp"
 #include "rabbit_mesh.hpp"
+#include "fish.hpp"
 #include <fstream>
 
 namespace skybox {
@@ -15,16 +16,52 @@ inline constexpr Orbit orbits[]={
     {{-.155,.812,.833},{-.038,.814,.874},{.68,.573,.238},.0182,.29,.82,.97},
     {{-.049,.796,.539},{.048,.795,.538},{.88,.461,.108},.0178,.54,.73,.58},
     {{-.102,.604,.436},{.104,.604,.429},{.42,.223,.105},.027,.89,.96,1.},
-    {{-.049,.883,.339},{.049,.884,.341},{.54,.307,.146},.0142,.71,.75,1.19}
+    {{-.049,.883,.339},{.049,.884,.341},{.54,.307,.146},.0142,.71,.75,1.19},
+    {{-.063,.806,.698},{.063,.806,.698},{.59,.355,.155},.0218,.42,.81,.89},
+    {{-.059,.722,.341},{.058,.722,.341},{.58,.324,.164},.0152,.91,.78,1.10},
+    {{-.067,.908,.442},{.066,.908,.442},{.61,.36,.166},.0162,.81,.79,.98},
+    {{-.045,.806,.349},{.045,.806,.349},{.59,.35,.159},.0161,.92,.79,.97},
+    {{-.087,.722,.453},{.088,.722,.454},{.65,.39,.163},.0178,.75,.75,.93},
+    {{-.059,.852,.398},{.059,.852,.398},{.49,.289,.13},.0175,.91,.78,1.02},
+    {{-.083,.836,.754},{.083,.836,.754},{.87,.59,.147},.0248,.35,.78,.83},
+    {{-.080,.744,.807},{.080,.744,.808},{.49,.681,.31},.0254,.25,.79,.72},
+    {{-.136,.682,.708},{.139,.682,.714},{.49,.269,.13},.0312,.55,.88,.93},
+    {{-.068,.681,.555},{.069,.681,.555},{.46,.295,.145},.0166,.66,.79,.99}
 };
 // Files produced by tools/wildlife.py. The last four bytes of each vertex
 // contain leg influence, front/rear blend, neck influence and tail influence.
-inline constexpr const char* species[]={"bears","wolves","mountain-lions","foxes","squirrels","deer"};
-struct Motion { double height,neck,chin,cycle,stride; };
-inline constexpr Motion presets[]={
-    {1.36,.25,.74,6.1,.177}, {1.01,.34,.709,8.4,.225}, {.908,.41,.708,8.7,.24},
-    {.522,.194,.67,12.6,.247},{.295,.051,.49,18.,.17},{1.48,.31,.611,7.5,.186}
+inline constexpr const char* species[]={
+    "bears","wolves","mountain-lions","foxes","squirrels","deer",
+    "arctic-fox","moose","bactrian-camel","saiga-antelope","wild-boar",
+    "zebra","jaguar","fishing-cat","red-panda","polar-bear"
 };
+// The wire IDs for reptiles, birds and fish lie between the original
+// mammals and the habitat set. Keep texture layers compact.
+inline int indexOf(int kind) {
+    return aquatic::landMammal(kind) ? kind-aquatic::firstLand+6 : kind-1;
+}
+struct Motion { double height,neck,chin,cycle,stride,socket,rump,tailEnd; };
+inline constexpr Motion presets[]={
+    {1.36,.25,.74,6.1,.177,.38,0.,1.},
+    {1.01,.34,.709,8.4,.225,.441,.40,.70},
+    {.908,.41,.708,8.7,.24,.42,.55,.89},
+    {.522,.194,.67,12.6,.247,.374,.33,.61},
+    {.295,.051,.49,18.,.17,.115,.12,.88},
+    {1.48,.31,.611,7.5,.186,.427,.36,.409},
+    {.443,.144,.649,12.8,.222,.391,.395,.723},
+    {2.69,.537,.615,5.8,.145,.445,.432,.474},
+    {2.26,.458,.612,5.25,.164,.513,.488,.565},
+    {1.127,.236,.676,8.9,.229,.552,.388,.46},
+    {1.045,.296,.566,8.04,.153,.411,.547,.68},
+    {1.975,.338,.621,6.42,.183,.50,.435,.521},
+    {.906,.348,.646,8.72,.225,.398,.54,.81},
+    {.482,.207,.645,10.36,.221,.374,.525,.835},
+    {.446,.163,.563,11.9,.134,.36,.453,.895},
+    {1.54,.50,.649,5.8,.161,.368,0.,1.}
+};
+static_assert(std::size(species)==std::size(presets));
+static_assert(std::size(species)==std::size(orbits));
+static_assert(std::size(species)==6+aquatic::modelCount-aquatic::firstLand);
 struct Point {
     Float3 p, n;
     float u,v;
@@ -128,7 +165,7 @@ struct Skin {
     }
 };
 inline const Skin& skin(int type,int lod) {
-    static std::array<std::array<std::unique_ptr<Skin>,3>,6> models;
+    static std::array<std::array<std::unique_ptr<Skin>,3>,std::size(species)> models;
     auto& model=models[type][lod];
     if (!model) {
         model=std::make_unique<Skin>(species[type],lod);
@@ -140,8 +177,8 @@ inline const Skin& skin(int type,int lod) {
 
 inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,double t,
                        double speed,double idle,bool distant,double size,double distance=0.) {
-    if (kind<1 || kind>6) return;
-    const int index=kind-1;
+    if ((kind<1 || kind>6) && !aquatic::landMammal(kind)) return;
+    const int index=wildlifeArt::indexOf(kind);
     const auto& m=wildlifeArt::presets[index];
     const int lod=distance>29.*m.height ? 2 : distant || distance>10.*m.height ? 1 : 0;
     const auto& art=wildlifeArt::skin(index,lod);
@@ -162,6 +199,9 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
     double yaw=(.103*sin(.97*idle)+.082*sin(.34*idle))*(1.-.84*move);
     double roll=0., lower=0., paw=0., lash=0., tailLift=0.;
     switch (kind) {
+    case 32: // Polar bear tests the wind before nosing the ground.
+        pitch+=.176*listen;
+        [[fallthrough]];
     case 1: // Bear noses along a scent, shifting weight onto the far paw.
         pitch+=.19*listen-forage*(.32+.04*sin(8.*idle));
         yaw+=.16*forage*sin(3.1*idle)+.17*glance;
@@ -174,12 +214,18 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
         roll=.092*glance;
         tailLift=.089*listen;
         break;
+    case 30: // Fishing cat watches the bank and tests it with one paw.
+        paw=.69*forage;
+        pitch-=.259*forage;
+        [[fallthrough]];
+    case 29:
     case 3: // Cat compresses its shoulders, then flicks the tip of its tail.
         pitch+=.126*listen-.15*forage;
         yaw+=.28*glance;
         lower=.063*forage;
         lash=.105*twitch;
         break;
+    case 23:
     case 4: // Fox cocks its head and holds up a front paw.
         pitch+=.091*listen-.28*forage;
         yaw+=.28*glance;
@@ -198,6 +244,33 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
         yaw+=.28*glance;
         tailLift=-1.01+.83*twitch+.95*run;
         break;
+    case 24: // Heavy antlers swing in a restrained arc.
+        pitch+=.096*listen-.34*forage;
+        yaw+=.14*glance;
+        lower=.041*forage;
+        break;
+    case 25: // Counter the swaying pace with a slow nod.
+        pitch+=.147*listen-.281*forage+.051*move*sin(step);
+        roll=.041*move*cos(step);
+        yaw+=.185*glance;
+        break;
+    case 26: case 28: // Grazers lower the neck and twitch the tail.
+        pitch+=.115*listen-forage*(.795+.037*sin(5.4*idle));
+        lower=.068*forage;
+        yaw+=.179*glance;
+        lash=.071*twitch;
+        break;
+    case 27: // Boar roots along the ground.
+        pitch+=.066*listen-forage*(.42+.064*sin(8.5*idle));
+        yaw+=.183*forage*sin(3.5*idle);
+        lower=.07*forage;
+        break;
+    case 31: // Red panda tilts its head, sniffs and flicks the brush.
+        roll=.18*glance;
+        pitch+=.18*listen-.211*forage+.045*forage*sin(11.4*idle);
+        yaw+=.176*glance;
+        tailLift=.089*listen;
+        break;
     }
     double ears[2]={twitch,quiet*smooth(.937,.997,cos(1.32*idle-.52))};
     double wave=sin(idle*(kind==3?1.52:2.8))*(kind==5?.135:.091);
@@ -210,7 +283,8 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
     struct Paw {double swing,rise;};
     Paw feet[2][2];
     for(int side=0;side<2;++side) for(int fore=0;fore<2;++fore) {
-        double phase=step+3.14159265*(fore+side*(1.-.79*run));
+        // A camel paces, moving the two legs on the same side together.
+        double phase=step+3.14159265*(fore*(kind==25 ? .11+.89*run : 1.)+side*(1.-.79*run));
         double lift=std::max(0.,cos(phase));
         feet[side][fore]={move*sin(phase)*m.stride*(1.+.61*run),move*lift*lift*(.098+.057*run)};
     }
@@ -227,7 +301,6 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
     const double tuck=kind==5 ? bound*(.42-.84*t) : 0.;
     // Hocks attach below the sternum. Restrict the drive to that area
     // instead of pulling a wedge out of the abdomen on the return stroke.
-    constexpr double sockets[]={.38,.441,.42,.374,.115,.427};
     auto torso=[&](Vec& p,Vec& n,const wildlifeArt::Skin::Body& w,double leg,double head) {
         const double upper=w.upper*(1.-leg);
         const double ribs=upper*(1.-head);
@@ -247,7 +320,7 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
         Vec p=v.p,n=v.n;
         double h=p.y/m.height;
         if (v.head) {
-            if (h>.865 && (kind==2 || kind==4 || kind==5 || kind==6)) {
+            if (h>.865 && (kind==2 || kind==4 || kind==5 || kind==6 || kind==23 || kind==28 || kind==31)) {
                 double ear=ears[p.x>0]*smooth(.865,.997,h)*smooth(.036,.114,fabs(p.x)/m.height);
                 p.z-=m.height*.034*ear;
                 p.x+=p.x*.13*ear;
@@ -261,9 +334,7 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
         if (v.tail) {
             // The imported tail envelope includes some hind feet. Isolate
             // the plume from the hocks before applying the tip gesture.
-            constexpr double rump[]={0.,.40,.55,.33,.12,.36};
-            constexpr double end[]={1.,.70,.89,.61,.88,.409};
-            double tip=smooth(rump[index],end[index],kind==5 ? h : -v.p.z/m.height);
+            double tip=smooth(m.rump,m.tailEnd,kind==5 ? h : -v.p.z/m.height);
             if (kind==6) tip*=smooth(.55,.602,h);
             double tail=tip*(v.tail/255.);
             p.x+=m.height*tail*((kind==6?.24:1.)*wave+lash*tip);
@@ -284,7 +355,7 @@ inline void drawMammal(Mesh& mesh,int kind,Vec foot,Vec forward,Vec up,Vec coat,
             p.z+=m.height*(heel*.22*tuck-.051*bound*(v.tail/255.));
             p.y+=m.height*heel*.025*bound;
             leg=0.;
-        } else leg*=1.-smooth(.14,sockets[index],h);
+        } else leg*=1.-smooth(.14,m.socket,h);
         p.y+=(bob+m.height*(breath-.43*lower)*smooth(.1,.83,h))*(1.-leg);
         p.x-=m.height*.031*paw*smooth(.15,.64,h);
         if (lod<2) torso(p,n,art.frame[i],leg,v.head/255.);

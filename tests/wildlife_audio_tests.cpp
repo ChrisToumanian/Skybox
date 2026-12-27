@@ -41,7 +41,22 @@ int count(int kind,double x,bool water=false) {
 }
 }
 int main() {
-    for(int k=0;k<13;++k) {
+    WildlifeView catalogue;
+    Planet world;
+    for(int k=0;k<aquatic::modelCount;++k) {
+        std::istringstream type(std::to_string(k)+" 1 1 0 "+std::to_string(k));
+        require(catalogue.packet("WILD_TYPE",type,world),"built-in model rejected");
+        if (k<aquatic::firstLand) continue;
+        require(!aquatic::fish(k) && !aquatic::bird(k),"habitat mammal misclassified");
+        // Land packets have neither the fish's bend vector nor the bird's lift.
+        std::istringstream animal("7 "+std::to_string(k)+" 16777215 1 45002 0 1 45002 0 1 1 1 0");
+        require(catalogue.packet("WILD",animal,world) && catalogue.animals.at(7).startNormal.length2()>.9,
+                "habitat mammal lost its ground pose");
+    }
+    std::istringstream badType(std::to_string(aquatic::modelCount)+" 1 1 0 "+std::to_string(aquatic::modelCount));
+    require(!catalogue.packet("WILD_TYPE",badType,world),"unknown model accepted");
+    for(int k=0;k<aquatic::modelCount;++k) {
+        if (aquatic::fish(k)) continue;
         require(count(k,0.)>0 && count(k,2.)>0,"missing nearby call");
         require(!count(k,90.) && !count(k,0.,true),"sound beyond habitat");
     }

@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "meadow-grass",
   "spawn": {
-    "biomes": ["coast", "meadow", "forest", "island", "alpine", "jungle"],
+    "biomes": ["coast", "meadow", "forest", "island", "alpine", "jungle", "mediterranean", "cloud-forest", "rainforest"],
     "spawnrate": 390,
     "size": 1,
     "card": 3,

@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.bactrian-camel",
+  "name": "Bactrian Camel",
+  "kind": "critter",
+  "config": "critter.json"
+}

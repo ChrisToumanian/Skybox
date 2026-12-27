@@ -1,0 +1,17 @@
+{
+  "model": "red-panda",
+  "biomes": [
+    "cloud-forest"
+  ],
+  "spawnrate": 0.15,
+  "temperament": "shy",
+  "hopSpeed": 0.88,
+  "runSpeed": 4.74,
+  "fleeDistance": 8,
+  "roamRadius": 19,
+  "runChance": 0.073,
+  "size": 1,
+  "coats": {
+    "cloud-forest": "D86D42"
+  }
+}

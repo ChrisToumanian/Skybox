@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "umbrella-thorn",
   "spawn": {
-    "biomes": ["desert"],
+    "biomes": ["desert", "savanna"],
     "spawnrate": 0.35,
     "size": 1,
     "card": 4,

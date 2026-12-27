@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.olive-tree",
+  "name": "Olive Tree",
+  "kind": "foliage",
+  "species": "olive-tree",
+  "spawn": {
+    "biomes": ["mediterranean"],
+    "spawnrate": 2.85,
+    "size": 1,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.31,
+  "height": 5.1,
+  "icon": "icon.png"
+}

@@ -6,22 +6,27 @@
 #include <iostream>
 namespace skybox {
 inline std::string worldName(const Planet& p) {
-    return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + (!p.ocean ? "" : p.continents ? "-continents" : "-coast");
+    return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + (!p.ocean ? "" : p.climate ? "-climate" : p.continents ? "-continents" : "-coast");
 }
 // Select legacy geography per save, including when switching back to a
 // visited seed. Existing structures and character positions stay anchored.
 inline Planet savedTerrain(Planet p) {
     p.continents = true;
-    if (!p.ocean) return p;
+    if (!p.ocean) { p.climate=false; return p; }
     auto exists = [](const Planet& world) {
         auto base = fs::path("data") / worldName(world);
         return fs::exists(base.string()+".owb") || fs::exists(base.string()+".places") ||
                fs::exists(base.string()+".terrain");
     };
-    if (!exists(p)) {
-        p.continents = false;
-        if (!exists(p)) p.continents = true;
-    }
+    const bool requested=p.climate;
+    p.climate=true;
+    if (exists(p)) return p;
+    p.climate=false;
+    if (exists(p)) return p;
+    p.continents=false;
+    if (exists(p)) return p;
+    p.continents=true;
+    p.climate=requested;
     return p;
 }
 class Journal {

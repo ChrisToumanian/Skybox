@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "weeping-cedar",
   "spawn": {
-    "biomes": ["forest", "alpine", "snow"],
+    "biomes": ["forest", "alpine", "snow", "cloud-forest"],
     "spawnrate": 1.1,
     "size": 1,
     "card": 1,

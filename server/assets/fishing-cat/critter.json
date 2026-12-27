@@ -1,0 +1,17 @@
+{
+  "model": "fishing-cat",
+  "biomes": [
+    "mangrove"
+  ],
+  "spawnrate": 0.13,
+  "temperament": "shy",
+  "hopSpeed": 1.08,
+  "runSpeed": 6.9,
+  "fleeDistance": 9,
+  "roamRadius": 22,
+  "runChance": 0.082,
+  "size": 1,
+  "coats": {
+    "mangrove": "AC9777"
+  }
+}

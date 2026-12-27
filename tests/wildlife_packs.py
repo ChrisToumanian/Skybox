@@ -1,9 +1,12 @@
 """Offline contracts for native wildlife, density and editable pack models."""
 import contextlib
 import json
+import math
 from pathlib import Path
+import struct
 import sys
 import tempfile
+import zipfile
 
 sys.dont_write_bytecode = True
 root = Path(__file__).resolve().parents[1]
@@ -11,12 +14,38 @@ sys.path.insert(0, str(root / "tools"))
 from pack import objects, pack
 
 
+def check_mammal(bundle):
+    with zipfile.ZipFile(bundle) as archive:
+        for layer in ("coat.jpg", "normal.jpg"):
+            assert archive.read(layer).startswith(b"\xff\xd8\xff")
+        full_height = None
+        for name, limit in (("body", 10900), ("middle", 2480), ("far", 584)):
+            raw = archive.read(name + ".owm")
+            tag, n, count = struct.unpack_from("<4sII", raw)
+            assert tag == b"OWM1" and 0 < n <= 32768 and count % 3 == 0
+            end = 12 + 36 * n
+            assert len(raw) == end + count * 2 and 0 < count <= 3 * limit
+            assert max(struct.unpack_from(f"<{count}H", raw, end)) < n
+            points = list(struct.iter_unpack("<8f4B", raw[12:end]))
+            assert all(math.isfinite(f) for point in points for f in point[:8])
+            assert all(max(p[channel] for p in points) > 200 for channel in (8, 9, 10))
+            height = max(p[1] for p in points)
+            if full_height is None:
+                full_height = height
+            assert .94 < height / full_height < 1.06
+            assert abs(min(p[1] for p in points)) < .04 * full_height
+
+
 def check(folder):
     # This ordering is shared with the client mesh dispatch. Species IDs in
     # an individual world can change when packs are installed or removed.
     models = "rabbit bear wolf cougar fox squirrel deer snake lizard songbird raptor gull parrot".split()
     fish = "sardine anchovy mackerel snapper butterflyfish tang grouper barracuda mahi ray".split()
-    models += fish
+    mammals = ("arctic-fox moose bactrian-camel saiga-antelope wild-boar zebra "
+               "jaguar fishing-cat red-panda polar-bear").split()
+    models += fish + mammals
+    assert tuple(models) == tuple(objects.critter_models)
+    assert len(objects.biomes) == 19
     birds = set()
     seen = {}
     density = dict.fromkeys(objects.biomes, 0.)
@@ -35,7 +64,10 @@ def check(folder):
             assert config["schoolSize"][1] <= 8
         else:
             assert not swimming
-        assert len(fields) == 22 and fields[-2:] == ["0", str(models.index(model))]
+        if model in mammals:
+            assert config["biomes"] == [objects.biomes[9 + mammals.index(model)]]
+            check_mammal(output)
+        assert len(fields) == 13 + len(objects.biomes) and fields[-2:] == ["0", str(models.index(model))]
         assert int(fields[0]) == objects.biome_mask(config["biomes"])
         assert set(config["coats"]) == set(config["biomes"])
         assert model not in seen and animal.kind == -1
@@ -54,12 +86,12 @@ def check(folder):
         assert objects.scan() == "UPDATE"
         assert not objects.slots and not objects.active
         assert len(objects.critters.splitlines()) == len(models)
-    print("PASS: 23 distinct wildlife packs, every biome has birds, no inventory slots used")
+    print(f"PASS: {len(models)} distinct wildlife packs, 30 mammal LODs, every biome has birds, no inventory slots used")
 
     part = dict(center=[0, .1, 0], halfSize=[.15, .13, .25], color="ABCDEF", bone="hind")
     custom = dict(biomes=["forest"], model="custom", parts=[part])
     fields = objects.critter_spec(custom).split()
-    assert fields[20] == "1" and fields[-3:] == [str(0xABCDEF), "3", "0"]
+    assert fields[11 + len(objects.biomes)] == "1" and fields[-3:] == [str(0xABCDEF), "3", "0"]
     assert objects.critter_spec({"biomes": ["meadow"]}).split()[-2:] == ["0", "0"]
     for bad in ({"model": "unknown"}, {"model": "bear"}, {"parts": []},
                 {"spawnrate": -1}, {"biomes": ["river"]}, {"parts": [part] * 17}):

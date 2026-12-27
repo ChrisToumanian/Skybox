@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.arctic-fox",
+  "name": "Arctic Fox",
+  "kind": "critter",
+  "config": "critter.json"
+}

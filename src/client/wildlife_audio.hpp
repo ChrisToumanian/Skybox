@@ -29,6 +29,17 @@ struct WildlifeAudio {
             {9,3,33.,7.,.108,1.}, {12,1,56.,18.,.071,.86}, {13,2,41.,10.,.074,1.},
             {15,2,34.,8.,.089,.86}
         };
+        // The extra mammals have their own cadence, attenuation and tuning.
+        // Reuse the existing bark, grunt, snort and chirp samples.
+        constexpr Voice mammals[]={
+            {4,1,19.,24.,.094,1.32}, {6,1,38.,42.,.107,.69},
+            {1,1,31.,44.,.064,1.11}, {6,1,25.,28.,.075,1.17},
+            {1,1,20.,24.,.081,1.36}, {6,1,33.,26.,.078,.96},
+            {3,1,31.,49.,.089,.87}, {3,1,15.,27.,.06,1.29},
+            {5,1,15.,21.,.074,.82}, {1,1,34.,53.,.088,.81}
+        };
+        static_assert(std::size(calls)==aquatic::first);
+        static_assert(std::size(mammals)==aquatic::modelCount-aquatic::firstLand);
         Cue chosen;
         for (const auto& [id,a]:scene.animals) {
             int kind=scene.models[a.type].kind;
@@ -37,12 +48,13 @@ struct WildlifeAudio {
             double elapsed=clock-a.start;
             double t=a.duration>0.?std::clamp(elapsed/a.duration,0.,1.):1.;
             Vec pos=aquatic::position(a.from,a.to,a.bend,t);
-            bool flight=!fish && kind>=9 && a.lift>0. && t<1.;
+            bool flight=aquatic::bird(kind) && a.lift>0. && t<1.;
             if (flight) pos=pos+unit(pos)*(a.lift*4.*t*(1.-t));
             Vec offset=pos-ear;
             double d=offset.length();
             bool launch=flight && elapsed>=0. && elapsed<.28;
             Voice v=fish ? Voice{18,1,4.7,5.,.079,.84} :
+                    aquatic::landMammal(kind) ? mammals[kind-aquatic::firstLand] :
                     launch ? Voice{17,1,12.,1.,.127,kind==9?1.38:.93} : calls[kind];
             if (d>=v.range) continue;
             bool motion=launch || fish;

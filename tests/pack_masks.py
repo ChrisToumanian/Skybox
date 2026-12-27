@@ -16,7 +16,16 @@ import objects
 def run(folder):
     target = folder / "Tree.skypack"
     seen = set()
-    for name, mask in foliage_masks.generate():
+    # The original cutouts are brush-authored, while climate packs ship
+    # complete silhouettes projected from the detailed specimen meshes.
+    brush_masks = dict(foliage_masks.generate())
+    climates = {
+        "black-spruce": "taiga", "saxaul": "cold-desert", "olive-tree": "mediterranean",
+        "umbrella-acacia": "savanna", "kapok": "rainforest", "red-mangrove": "mangrove",
+        "tree-fern": "cloud-forest", "cotton-grass": "tundra", "feather-grass": "steppe",
+        "moss-campion": "polar",
+    }
+    for name in (*brush_masks, *climates):
         source = root / "server/assets" / name
         with zipfile.ZipFile(target, "w") as pack:
             for file in source.iterdir():
@@ -26,10 +35,15 @@ def run(folder):
         species, biomes, rate, scale, color, card, bits = tree.spawn.split()
         assert tree.data == b"OWF1" + name.encode("ascii")
         assert objects.foliage[int(species)] == name
-        assert len(bits) == 256 and bits == "".join(mask.text().splitlines()), name
+        assert len(bits) == 256
+        if name in climates:
+            assert int(biomes) == 1 << objects.biomes.index(climates[name])
+            assert float(rate) > 0 and 0 < float(scale) <= 3
+        else:
+            assert bits == "".join(brush_masks[name].text().splitlines()), name
         assert bits not in seen and 0 < int(bits, 16).bit_count() < 1024
         seen.add(bits)
-    assert len(seen) == 24
+    assert len(seen) == 34
 
     source = root / "server/assets/oak"
     valid = ["80000000", *(["0a1b2c3d"] * 30), "00000001"]
@@ -58,7 +72,7 @@ def run(folder):
         except ValueError:
             continue
         raise AssertionError(f"Accepted malformed silhouette {bad!r}")
-    print("PASS: 24 distinct cutouts, bit order, native fallback, line endings and invalid archives")
+    print("PASS: 34 distinct cutouts, climate masks, bit order, native fallback, line endings and invalid archives")
 
 
 if __name__ == "__main__":

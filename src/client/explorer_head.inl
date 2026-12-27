@@ -1,6 +1,7 @@
 // Original explorer portrait. Build the fixed surfaces once in head space.
 // Profiles, lid landmarks and lip contours below are authored in millimetres.
-Mesh sculptPortrait(bool detailed,bool shut=false) {
+struct HeadProfile {
+    bool male;
     struct Section {
         double level, width, front, rear, temple, bridge, bridgeWidth;
     };
@@ -45,10 +46,9 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
         { 108, 26,29.5,  38,   -5,   0,12},
         { 112, .3,-4.7, 5.3,   -5,   0,12}
     };
-    constexpr int last=int(std::size(contours))-1;
-    auto bell=[](double x) { return exp(-x*x); };
-    auto blend=[](Vec a,Vec b,double t) { return a+(b-a)*t; };
-    auto section=[&](double h) {
+    static constexpr int last=int(std::size(contours))-1;
+    static double bell(double x) { return exp(-x*x); }
+    Section section(double h) const {
         int i=1;
         while(i<last && contours[i].level<h) ++i;
         auto& a=contours[i-1];
@@ -63,10 +63,37 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
             return mix(a.*prop,b.*prop,t*t*(3.-2.*t))+
                    t*(1.-t)*(m*(1.-t)-n*t);
         };
-        return Section{h,cubic(&Section::width),cubic(&Section::front),
-                       cubic(&Section::rear),cubic(&Section::temple),
-                       cubic(&Section::bridge),cubic(&Section::bridgeWidth)};
-    };
+        Section s{h,cubic(&Section::width),cubic(&Section::front),
+                  cubic(&Section::rear),cubic(&Section::temple),
+                  cubic(&Section::bridge),cubic(&Section::bridgeWidth)};
+        if (male) {
+            // Carry the jaw angle down below the mouth. Project the chin
+            // and the bridge while keeping the same eye and hat anchors.
+            double jaw=smooth(-101.,-86.,h)*(1.-smooth(-78.,-19.,h));
+            s.width+=3.2*smooth(-101.,-89.,h)*(1.-smooth(12.,81.,h))+10.6*jaw;
+            s.front+=5.5*bell((h+87.)/18.)+1.7*bell((h+53.)/25.);
+            s.rear+=7.*jaw;
+            s.bridge*=1.19;
+            s.bridgeWidth*=1.16;
+        }
+        return s;
+    }
+};
+
+struct Portrait {
+    Mesh mesh;
+    // At the feathered brow edge one sample contains both skin and hair.
+    struct Brow { size_t index; double weight; };
+    std::vector<Brow> brows;
+};
+constexpr Vec browDye{.292,.177,.125};
+
+Portrait sculptPortrait(bool detailed,bool shut,bool male) {
+    const HeadProfile skull{male};
+    using Section=HeadProfile::Section;
+    auto section=[&](double h){ return skull.section(h); };
+    auto bell=HeadProfile::bell;
+    auto blend=[](Vec a,Vec b,double t) { return a+(b-a)*t; };
     auto relief=[&](const Section& s,double px) {
         double a=fabs(px), h=s.level;
         double socket=bell((a-31.8)/20.6)*bell((h+4.6-.09*(a-31))/13.1);
@@ -88,6 +115,9 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
         double fold=bell((a-17+.44*(h+46))/5.3)*bell((h+49)/11.2);
         double temple=bell((a-64)/9.7)*bell((h-6)/19);
         double chin=1.29*bell(a/15)*bell((h+85)/7.8)-.71*bell(a/12)*bell((h+71)/4.4);
+        if (male)
+            return nose+3.67*cheek+5.35*brow+1.04*orbit+1.7*root-6.33*socket+philtrum+
+                   1.42*chin-.49*jaw-.81*fold-2.38*temple;
         return nose+4.52*cheek+2.57*brow+.82*orbit+.53*root-5.18*socket+philtrum+
                chin-jaw-.33*fold-1.79*temple;
     };
@@ -95,6 +125,7 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
     // for all the inlaid details so the lips wrap around in profile.
     auto facialPlane=[&](const Section& s,double x,double z) {
         double arc=.29-.088*bell((s.level+35)/24.);
+        if (male) arc+=.084*bell((s.level+63.)/38.);
         double taper=1.-smooth(.72,1.,fabs(x));
         return s.temple+(s.front-s.temple)*(1.+arc*x*x)*z+taper*relief(s,x*s.width);
     };
@@ -104,7 +135,8 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
         return facialPlane(s,a,sqrt(std::max(0.,1.-a*a)));
     };
 
-    Mesh mesh;
+    Portrait portrait;
+    auto& mesh=portrait.mesh;
     struct SamplePoint { Vec pos, color; };
     // Use a shared indexed lattice for each surface. The character's
     // front is -Z in world space, so reverse the winding on transfer.
@@ -154,11 +186,18 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
         double plane=bell((k-40.)/16.)*bell((h+19.-.31*(k-40.))/5.8);
         // A soft contact shadow follows the side part over the forehead.
         double fringe=smooth(17.,46.,h-.16*px)*smooth(11.,42.,h);
+        if (male) {
+            fringe=smooth(34.,62.,h+.12*k);
+            double beard=smooth(33.,65.,-h+.4*(k-28.));
+            tint=blend(tint,tint*.73+Vec{.044,.051,.066},beard*.56);
+        }
         tint=tint*(1.-.038*trough-.043*hollow-.125*fringe+.015*plane);
         return tint*(1.+.021*bell((k-37)/16)*bell((h+21.)/7.)+
             .017*bell(k/4.)*bell((h+23)/11.)-.053*bell((k-13)/5)*bell((h+31)/15)-
             .052*bell(k/13.)*bell((h+69.8)/3.6));
     };
+    constexpr int last=HeadProfile::last;
+    const auto& contours=HeadProfile::contours;
     patch(detailed?110:28,detailed?2*last:last,1,[&](double a,double b) {
         double q=b*last;
         int lo=std::min(last-1,int(q));
@@ -231,6 +270,7 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
             double mid=-6.62+2.62*u+.25*side-.72*bell((u-.093)/.124);
             double top=(6.42-1.79*u+.16*side)*shape;
             double base=(-3.68-1.72*u)*shape;
+            if (male) { top*=.83; base*=.94; mid+=.67-.95*u; }
             double h=mid+(shut ? shape*(-3.84+.014*b) : mix(base,top,b));
             double dx=px-31.35, dy=h+4.33-.31*side;
             double globe=92.72-.197*dx-.029*dx*dx-.026*dy*dy;
@@ -275,7 +315,7 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
             double blade=.006+pow(std::max(0.,sin(a*tau*.5)),.73)*smooth(.12,.57,a);
             double flare=smooth(.52,.85,a)*(1.-smooth(.82,1.,a));
             double tuft=detailed ? .36+.64*pow(.5+.5*sin(111.*a+sin(31.*a)),2) : .66;
-            double length=b*(.66+.59*tuft);
+            double length=b*(.66+.59*tuft)*(male?.52:1.);
             double h=base.y+length*((shut?-.29:.9)*blade+1.03*flare);
             double px=base.x+side*length*(.91*blade+1.76*flare);
             double d=base.z+.19+length*(2.44*blade+.61*flare);
@@ -288,11 +328,18 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
             double px=12.26+41.8*a+(.93+1.48*a)*b, outer=smooth(.61,1.12,a);
             double h=10.76+4.11*sin(2.03*a)-6.1*outer+.36*a+side*(.33+.82*a);
             double thick=(2.33+.2*sin(a*8.1))*(1.-.97*smooth(.5,1.,a))*(.34+.66*smooth(.0,.16,a));
+            if (male) {
+                px-=2.1-3.3*a;
+                h-=2.67+1.8*sin(2.03*a)-1.33*a;
+                thick*=1.72+.33*a;
+            }
             double fiber=sin(119.*a+side+sin(52.*a)-b*2.24);
             h+=(2*b-1)*thick+.088*fiber;
             double fade=.54*smooth(.56,1.,fabs(2.*b-1.));
             fade=mix(fade,.93,bell(a/.105));
-            Vec brow=Vec{.292,.177,.125}*(1.+.31*b+.112*fiber);
+            double shade=(1.+.31*b+.112*fiber)*(male?.83:1.);
+            Vec brow=browDye*shade;
+            portrait.brows.push_back({mesh.vertices.size(),shade*(1.-fade)});
             return local(px,h,.32+.25*sin(b*tau*.5)*thick,blend(brow,complexion(px,h),fade));
         });
         if(detailed) {
@@ -309,30 +356,272 @@ Mesh sculptPortrait(bool detailed,bool shut=false) {
         double t=a*2-1, side=fabs(t), full=1.-.985*side*side, v=2*b-1;
         double mid=-62.77+.86*side*side-.21*bell(side/.175)+.19*bell((side-.23)/.184)
                   -.33*bell((side-.53)/.275)+.16*t;
-        double h=mid+v*full*(v<0?8.35:5.21+1.56*bell((side-.29)/.258));
-        double px=t*23.64;
+        double h=mid+v*full*(v<0?8.35:5.21+1.56*bell((side-.29)/.258))*(male?.8:1.);
+        double px=t*(male?26.3:23.64);
         Vec tint=v>0 ? Vec{.769,.462,.376} : Vec{.933,.536,.451};
         tint=blend({.448,.245,.191},tint,smooth(.0,.157+.042*bell(t/.36),fabs(v)));
         tint=blend(tint,{.985,.777,.652},.4*bell((v+.51)/.155)*bell((t-.136)/.26));
         double fade=std::max(smooth(.48,.97,fabs(v)),.87*smooth(.59,1.,side));
+        if (male) fade+=.26*(1.-fade)*smooth(.0,.34,fabs(v));
         tint=blend(tint,complexion(px,h),fade);
         double depth=.226+full*(1.-v*v)*(1.85+1.11*bell((fabs(v)-.47)/.29));
-        return SamplePoint{{px,h,front(px,h)+depth},tint};
+        return SamplePoint{{px,h,front(px,h)+depth*(male?.78:1.)},tint};
     },4,false,true);
     // Store the shared cheek and brow weights in otherwise unused skin
     // coordinates. They deform tissue and inlaid details together at run time.
     for(auto& v:mesh.vertices) {
+        if (male && v.pos.y<-.02f) {
+            v.pos.y+=(v.pos.y+.02f)*.093f;
+            v.normal=unit({v.normal.x,v.normal.y/1.093,v.normal.z});
+        }
         if(v.uv.z!=4.f) continue;
         double x=v.pos.x*1000., y=v.pos.y*1000.;
         v.uv.x=float(bell((fabs(x)-22.)/12.)*bell((y+61.)/10.)*(x>0.?1.:.47));
         v.uv.y=float(bell((fabs(x)-32.)/19.)*bell((y-14.)/8.)*(x>0.?1.:.53));
     }
-    return mesh;
+    return portrait;
+}
+
+// The close-cut sides follow the actual skull, dipping below the ears at
+// the nape. The top is longer, combed up and over from the right temple.
+template<class Lock>
+void shortHair(Tailoring& shape,const Basis& scalp,Vec dye,bool covered,Lock& lock) {
+    const int rows=shape.detail?30:16;
+    const HeadProfile skull{true};
+    auto bell=HeadProfile::bell;
+    shape.sweep(dye,shape.detail?96:48,rows,.561,[&](int j,double& length) {
+        double t=double(j)/(rows-1);
+        double rise=t*t*(3.-2.*t);
+        length=.19*rise;
+        return [=](double a,double b,double& light,Vec&) {
+            double nape=-69.+77.*smooth(-.79,-.09,b)+2.1*sin(11.*a);
+            double temple=10.+46.*smooth(.31,.71,b)-25.*bell((b-.195)/.097);
+            double edge=mix(nape,temple,smooth(-.14,.16,b));
+            edge+=smooth(.7,1.,b)*(-5.*bell((a+.1)/.19)+3.*sin(5.*a));
+            double h=mix(edge,112.,rise);
+            auto s=skull.section(h);
+            double x=s.width*a;
+            double z=s.temple+b*(b>0. ? (s.front-s.temple)*(1.+.29*a*a) : s.rear+s.temple);
+            double crest=smooth(21.,94.,h);
+            double part=bell((x-32.-.14*z)/7.4);
+            double wave=sin(19.*atan2(a,b)+.035*h+1.8*sin(6.*b+.064*h));
+            // Rotate the growth direction up over the curved crown.
+            double top=smooth(61.,112.,h);
+            double loft=4.8+crest*(8.7-4.2*part-3.3*a+2.1*b);
+            double root=smooth(.0,.078,t);
+            double depth=mix(-1.7,loft+(1.+crest)*wave,root)*(1.-top);
+            double y=h+top*mix(loft+1.4*wave,12.,top);
+            light=(.66+.19*root+.06*wave+.08*crest-.26*part*crest);
+            return scalp.at((x+a*depth)*.001,y*.001,(z+b*depth)*.001);
+        };
+    });
+    // Very short tapered wisps trace the comb line behind each ear.
+    for (double side:{-1.,1.}) {
+        lock(dye*1.13,{
+            {{.069*side,.041,.041},.006,.003,.69},{{.079*side,.031,.027},.014,.004},
+            {{.082*side,.024,.002},.015,.004},{{.079*side,.014,-.031},.011,.003},
+            {{.071*side,-.003,-.053},.007,.002},{{.063*side,-.031,-.065},.0002,.0002}});
+        if (shape.detail) lock(dye*1.22,{
+            {{.066*side,.037,.051},.002,.001},{{.078*side,.025,.036},.006,.002},
+            {{.08*side,.011,.026},.007,.002},{{.078*side,-.002,.024},.005,.002},
+            {{.075*side,-.014,.025},.0002,.0002}});
+    }
+    if (covered) return;
+    // The leading edge lifts off the forehead and rolls back over the
+    // crown, with a narrow break above the part and uneven tapered tips.
+    lock(dye*1.17,{
+        {{.039,.052,.073},.005,.003,.72},{{.022,.066,.096},.016,.007,.89},
+        {{-.002,.086,.097},.021,.009},{{-.027,.098,.08},.024,.01},
+        {{-.049,.098,.054},.022,.008},{{-.068,.084,.026},.017,.007},
+        {{-.076,.063,-.004},.011,.004},{{-.077,.038,-.032},.0003,.0003}});
+    lock(dye*1.09,{
+        {{.02,.061,.079},.006,.002,.74},{{-.006,.065,.099},.015,.006},
+        {{-.033,.072,.093},.02,.008},{{-.058,.074,.071},.019,.008},
+        {{-.075,.062,.042},.017,.006},{{-.082,.044,.012},.011,.005},
+        {{-.079,.025,-.017},.0003,.0003}});
+    lock(dye*1.12,{
+        {{.036,.069,.059},.007,.003,.77},{{.022,.099,.075},.015,.008},
+        {{-.001,.114,.057},.024,.009},{{-.026,.119,.027},.026,.008},
+        {{-.046,.107,-.008},.02,.007},{{-.056,.088,-.041},.012,.005},
+        {{-.056,.068,-.069},.0002,.0002}});
+    lock(dye*1.07,{
+        {{.039,.054,.074},.005,.003,.71},{{.05,.069,.075},.014,.006},
+        {{.067,.078,.049},.017,.007},{{.078,.068,.021},.018,.006},
+        {{.082,.049,-.007},.014,.005},{{.079,.023,-.038},.0002,.0002}});
+    if (!shape.detail) return;
+    // Comb a few longer, shallower locks back down into the close crop.
+    // Stagger their ends so the crown has no horizontal seam in profile.
+    for (double side:{-1.,1.}) {
+        lock(dye*1.07,{
+            {{.008*side,.104,.016},.008,.004,.72},{{.024*side,.121,-.011},.019,.006},
+            {{.034*side,.107,-.05},.021,.006},{{.042*side,.088,-.076},.018,.005},
+            {{.044*side,.061,-.093},.014,.004},{{.043*side,.029,-.093},.009,.002},
+            {{.037*side,.006,-.087},.0002,.0002}});
+        lock(dye*1.11,{
+            {{.035*side,.08,.013},.006,.002,.7},{{.056*side,.099,-.002},.013,.006},
+            {{.068*side,.078,-.039},.018,.005},{{.071*side,.051,-.059},.016,.005},
+            {{.067*side,.024,-.068},.012,.003},{{.057*side,-.002,-.073},.005,.002},
+            {{.051*side,-.026,-.069},.0002,.0002}});
+    }
+    lock(dye*1.26,{
+        {{.032,.058,.082},.003,.001,.72},{{.017,.065,.098},.006,.003},
+        {{-.007,.077,.104},.008,.004},{{-.034,.086,.094},.007,.003},
+        {{-.053,.09,.075},.004,.002},{{-.059,.089,.055},.0002,.0002}});
+    lock(dye*1.23,{
+        {{.012,.057,.089},.002,.001},{{-.011,.059,.101},.006,.003},
+        {{-.034,.065,.098},.007,.003},{{-.053,.071,.086},.004,.002},
+        {{-.071,.067,.065},.0002,.0002}});
+    lock(dye*1.28,{
+        {{.024,.071,.092},.001,.001},{{.015,.094,.096},.005,.002},
+        {{-.001,.108,.088},.007,.003},{{-.023,.118,.065},.006,.002},
+        {{-.041,.117,.044},.003,.001},{{-.055,.106,.025},.0002,.0002}});
+    lock(dye*1.19,{
+        {{.042,.052,.074},.002,.001},{{.053,.058,.082},.005,.002},
+        {{.067,.059,.069},.008,.003},{{.078,.053,.051},.005,.002},
+        {{.083,.039,.031},.003,.001},{{.082,.027,.014},.0002,.0002}});
+}
+
+void shoulderLocks(Tailoring& model,const Basis& head,const Basis& body,Vec u,Vec lateral,Vec forward,
+                   double pitch,double stride,double weight,Vec hair) {
+    auto& mesh=model.mesh;
+    const Vec right=head.right, front=head.front;
+    auto point=[&](double a,double b,double c){return head.at(a,b,c);};
+    // A continuous curved underlayer keeps the silhouette full. The outer
+    // locks turn back along the hood in loose overlapping waves. Their
+    // roots follow the head, the tips follow the shoulders with a small lag.
+    using Trail=std::array<Vec,8>;
+    const Vec drift=lateral*(.01*weight)+forward*(.009*stride);
+    const Vec gravity=(body.vertical-u)*.018;
+    auto hairPath=[&](double a,double phase,double lift) {
+        double sx=sin(a), sz=-cos(a);
+        Vec across=right*cos(a)+front*sin(a);
+        Vec out=right*sx+front*sz;
+        double sway=sin(4.1*a+.7), bend=sin(7.6*a+phase), wave=cos(5.3*a-.5);
+        double edge=smooth(1.25,1.89,fabs(a));
+        double lag=.006*sway;
+        double trim=.018*edge+.011*sway+.009*bend-.009*wave-.014*edge*sx;
+        double drop=lift*(1.17+1.33*sin(phase*1.94))-(lift==0 ? .013+.006*edge : 0.);
+        Vec ear=point(.091*sx,-.013,.113*sz-.014)+across*(.003*sway-.005*bend-.009+lift*sin(phase));
+        Vec shoulder=body.at(.114*sx+lag+.006*wave,1.494+.008*wave,.141*sz-.018+.012*edge)+drift*.44;
+        double follow=.41*(1.-smooth(.04,.39,pitch));
+        Vec nape=point(.091*sx,-.072,.123*sz-.015)*follow+
+                 (ear*.54+shoulder*.46)*(1.-follow)+across*(.009*wave+.004*bend-.008);
+        Vec collar=body.at(.111*sx+lag-.008*wave,1.46+.008*wave,.166*sz-.021+.031*edge)+drift*.76+gravity*.35;
+        Vec nearEnd=body.at(.109*sx+lag-.004*wave,1.434+.56*trim-.52*drop,.173*sz-.024+.035*edge)+drift+gravity*.73;
+        Vec end=body.at(.102*sx+lag+.011*wave,1.413+.9*trim-drop,.181*sz-.022+.025*edge)+drift*1.22+gravity;
+        // The underlayer ends above the layered tips. A few locks curl
+        // forward around the shoulder, leaving space below the jaw.
+        if(lift>0.) {
+            collar=collar+(right*(.006*sx)+front*(.016+.009*bend))*edge;
+            nearEnd=nearEnd+(right*(.005*sx)+front*(.021+.011*wave))*edge;
+            end=end+(right*(-.008*sx+.009*bend)+front*(.03+.008*wave)
+                     +body.vertical*(.007*wave-.006*bend))*edge;
+            // Keep both control points below the collar as the layered
+            // ends lift. A reversed tangent makes a sharp hook in profile.
+            end=end-body.vertical*std::max(0.,dot(end-collar,body.vertical)+.04);
+            nearEnd=nearEnd*.38+(collar+end)*.31;
+            nearEnd=nearEnd-body.vertical*std::max(0.,dot(nearEnd-collar,body.vertical)+.015);
+            end=end-body.vertical*std::max(0.,dot(end-nearEnd,body.vertical)+.017);
+        } else end=end+body.vertical*(.016+.008*wave);
+        // Set the backing curtain in from the shoulder waves so its
+        // lower hem cannot surface through a curl when the head turns.
+        Vec offset=out*(lift>0.?lift:-.009);
+        // The raised guides lead down the whole curve of the skull.
+        // Recess them near the temples to tuck under the swept fringe.
+        double rear=1.-smooth(.81,1.72,fabs(a));
+        return Trail{point(.018*sx+.009,.103+.006*rear,.028*sz-.002),
+            point((.071+.012*rear)*sx,.066+.032*rear+.004*bend,.104*sz-.009)+across*.004+offset*.43,
+            ear+offset*.84,nape+offset+across*(lift*.94*bend),
+            shoulder+offset*(.94+.32*wave)-across*(lift*.75*bend),
+            collar+offset*1.12-across*(lift*bend*.9-.006),
+            nearEnd+offset*1.14+across*(lift*bend*.25+.009),
+            end+offset*.78+across*(lift*(1.22*bend+.34*wave))};
+    };
+    auto samplePath=[](const Trail& path,double v) {
+        double t=v*7.;
+        int i=std::min(6,int(t));
+        t-=i;
+        // A cubic B-spline fairing the animated guides avoids a kink as
+        // the head turns past the shoulders. Extrapolate at the two ends
+        // so each tip keeps its own tapered silhouette.
+        Vec a=path[i], b=path[i+1];
+        Vec prev=i?path[i-1]:a*2.-b, next=i<6?path[i+2]:b*2.-a;
+        double u=1.-t;
+        return (prev*(u*u*u)+a*(4.-6.*t*t+3.*t*t*t)+
+                b*(4.-6.*u*u+3.*u*u*u)+next*(t*t*t))*(1./6.);
+    };
+    const int cols=model.detail?48:20, rows=model.detail?17:8;
+    const auto start=uint32_t(mesh.vertices.size());
+    const int span=cols+1;
+    mesh.vertices.resize(start+span*(rows+1));
+    for (int i=0;i<=cols;++i) {
+        double a=3.24*(double(i)/cols-.5);
+        auto path=hairPath(a,0,0);
+        double shade=.853+.048*cos(a*28.)+.053*sin(a*19.);
+        for (int j=0;j<=rows;++j) {
+            double t=double(j)/rows;
+            Vec color=hair*(shade*(.85+.21*t));
+            mesh.vertices[start+j*span+i]={samplePath(path,t),{},hairPigment(color),{a*.101,t*.303,5}};
+        }
+    }
+    auto pos=[&](int i,int j) { return Vec(mesh.vertices[start+j*span+i].pos); };
+    for (int j=0;j<=rows;++j)
+        for (int i=0;i<=cols;++i) {
+            uint32_t k=start+j*span+i;
+            Vec across=pos(std::min(i+1,cols),j)-pos(std::max(0,i-1),j);
+            Vec down=pos(i,std::min(j+1,rows))-pos(i,std::max(0,j-1));
+            mesh.vertices[k].normal=unit(cross(down,across));
+            if (j<rows && i<cols)
+                mesh.indices.insert(mesh.indices.end(),{k,k+span,k+1,k+1,k+span,k+span+1});
+        }
+    int count=model.detail?15:9;
+    for (int j=0;j<count;++j) {
+        double phase=j*2.41+.36, curl=sin(phase);
+        double a=-1.83+3.66*j/(count-1.)+.046*curl;
+        Vec guide=right*cos(a)+front*sin(a);
+        double width=(model.detail?.023:.029)*(1.+.24*curl)*(1.-.29*smooth(1.48,1.91,fabs(a)));
+        auto path=hairPath(a,phase,.008+.003*curl);
+        Vec tone=hair*(1.13+.076*curl+.082*cos(2.59*j));
+        auto layer=[&](int steps,int sides,bool wisp) {
+            double w=wisp?.0027:width;
+            Vec center=path.front();
+            model.sweep(tone,sides,steps,w*4.6,[&](int index,double& length) {
+                double t=double(index)/(steps-1);
+                Vec current=samplePath(path,t);
+                Vec next=samplePath(path,std::min(t+.018,1.));
+                Vec dir=unit(next-samplePath(path,std::max(t-.018,0.)));
+                Vec out=unit(cross(dir,guide)), tangent=cross(out,dir);
+                double sweep=sin(6.5*t+phase);
+                double tip=smooth(.55+.089*curl,1.,t);
+                double fold=sin(5.3*t+.64*phase);
+                if (!wisp) current=current+tangent*(width*(.065*fold+.217*tip*curl)*smooth(.24,.76,t));
+                if (wisp) current=current+(out*(.0056+.002*curl)+
+                    tangent*(.011*sweep+tip*.009))*smooth(.075,.32,t);
+                length+=(current-center).length();
+                center=current;
+                double size=w*(.055+smooth(.002,.226,t))*(1.-.986*tip);
+                double depth=size*(wisp?.52:.28);
+                double sheen=(wisp?1.19:1.03)*(.73+.31*smooth(.13,.59,t)+.067*smooth(.74,.94,t));
+                return [=](double r,double n,double& light,Vec& stain) {
+                    double ribbon=std::max(0.,1.-3.4*(r-.3*sweep)*(r-.3*sweep));
+                    light=sheen*(.84+.117*n-.065*r+.102*ribbon);
+                    stain=stain+Vec{.037,.023,.009}*(ribbon*(.65+.35*sweep));
+                    double twist=(.27+.43*tip)*sweep;
+                    return current+tangent*(size*r)+out*(depth*(n*(1.-.32*r*r)+twist*r+.14*r*(1.-r*r)*fold));
+                };
+            });
+        };
+        layer(model.detail?24:9,model.detail?12:4,false);
+        if (model.detail && (j%3==0 || j==count-1)) layer(19,6,true);
+    }
 }
 
 void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,Vec x,Vec f,
                   Vec lateral,Vec forward,double stride,double weight,BreathSource* exhale) {
     const bool hatOn=peer.outfit&1;
+    const bool male=peer.look.bodyType==1;
+    const Vec skin=skinOf(peer);
+    const Vec hair=hairPalette[std::clamp(peer.look.hairColor,0,7)];
     double time=peer.clock+peer.id*.827;
     double ease=(1.-std::clamp(peer.movement,0.,1.))*(1.-peer.swim)*(1.-peer.restAmount);
     const bool atWheel=peer.driving && peer.vehicleSeat==0 && peer.bench && peer.posture==1;
@@ -345,13 +634,22 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
     }
     // Pivot near the top of the neck to keep the jaw clear when looking up.
     const Basis head{body.at(0,1.535,.018)+vertical*.059,right,vertical,front};
-    if (exhale) *exhale={head.at(0.,-.062,.101),front};
+    if (exhale) *exhale={head.at(0.,male?-.066:-.062,.101),front};
     auto point=[&](double a,double b,double c){return head.at(a,b,c);};
-    static const Mesh face=sculptPortrait(true), distant=sculptPortrait(false);
-    static const Mesh asleep=sculptPortrait(true,true), farAsleep=sculptPortrait(false,true);
+    struct Faces { std::once_flag ready; Portrait open, shut; };
+    static Faces faces[2][2];
+    auto& pair=faces[male][model.detail];
+    std::call_once(pair.ready,[&] {
+        pair.open=sculptPortrait(model.detail,false,male);
+        pair.shut=sculptPortrait(model.detail,true,male);
+    });
     auto& mesh=model.mesh;
-    const auto& source=model.detail ? face : distant;
-    const auto& closed=model.detail ? asleep : farAsleep;
+    const auto& source=pair.open.mesh;
+    const auto& closed=pair.shut.mesh;
+    // Apply the swatch to the painted highlights, freckles and shadows
+    // without duplicating either blink mesh for every skin/hair pair.
+    Vec gain{skin.x/explorerSkin.x,skin.y/explorerSkin.y,skin.z/explorerSkin.z};
+    auto recolor=[&](Vec rgb){ return Vec{rgb.x*gain.x,rgb.y*gain.y,rgb.z*gain.z}; };
     // Cross-fade matching lid contours. The lower lid rises a little as
     // the upper one folds down, leaving a narrow dark lash line in sleep.
     double blinkClock=fmod(peer.clock+peer.id*.913,9.17);
@@ -382,6 +680,9 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
             vertex.uv={(p.x*1000.-30.89*side)/6.91-gazeX,
                        (p.y*1000.+4.27-.25*side)/6.91-gazeY,7.};
         }
+        else if (peer.look.skinTone) {
+            vertex.material=pigment(recolor(Vec(vertex.material)-Vec{5.,0.,0.}));
+        }
         if(p.z>.06f && vertex.uv.z==4.f) {
             p.y+=float(expression*vertex.uv.x+inquiry*vertex.uv.y);
         }
@@ -390,13 +691,21 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         vertex.normal=right*n.x+vertical*n.y+front*n.z;
         mesh.vertices.push_back(vertex);
     }
+    if (peer.look.skinTone || peer.look.hairColor) {
+        // Brows retain deeper roots on the lightest hair swatches.
+        Vec brow=peer.look.hairColor ? hair*.65+Vec{.036,.028,.021} : browDye;
+        Vec delta=brow-recolor(browDye);
+        for (auto b:pair.open.brows) {
+            auto& v=mesh.vertices[offset+b.index];
+            v.material=pigment(Vec(v.material)-Vec{5.,0.,0.}+delta*b.weight);
+        }
+    }
     for (auto index:source.indices) mesh.indices.push_back(offset+index);
 
-    const Vec skin=explorerSkin, chestnut{.272,.147,.109};
     const Vec brass{.899,.637,.284};
-    if (model.detail) {
+    if (model.detail || male) {
         for (double side : {-1.,1.}) {
-            const Basis ear=head.shifted(.071*side,-.025,.008);
+            const Basis ear=head.shifted((male?.075:.071)*side,-.025,.008);
             model.material=4;
             model.form(ear,skin,{{-.027,.001,.003,.005},{-.025,.005,.008,.004},
                 {-.02,.008,.011,.003},{-.014,.009,.013,.001,0,.91},
@@ -409,6 +718,7 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
                     p.x-=side*.005*concha;
                     shade*=1.-.31*concha;
                 });
+            if (male) continue;
             model.material=6;
             model.form(ear.shifted(.008*side,-.02,.011),brass,
                 {{-.004,.001,.001},{-.0025,.0032,.0032},{0,.004,.004},
@@ -421,11 +731,11 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
     const auto hairStart=mesh.vertices.size();
     // The crown moves rigidly with the head. Build its ribbons once per
     // detail level and hat state, leaving just the trailing hair to animate.
-    auto sculptHair=[](Vec dye,bool detail,bool covered) {
+    auto sculptHair=[](Vec dye,bool detail,bool covered,bool cropped) {
         Mesh result;
         Tailoring shape{result,detail,5};
         const Basis scalp{{},{1,0,0},{0,1,0},{0,0,-1}};
-        shape.form(scalp,dye*.88,{
+        if (!cropped) shape.form(scalp,dye*.88,{
             {-.139,.043,.038,-.063,0,.68},{-.105,.07,.055,-.063},
             {-.065,.082,.065,-.059},{-.014,.089,.078,-.045},
             {.024,.09,.091,-.027},{.052,.088,.105,-.006},
@@ -510,6 +820,10 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
                 v.normal=unit(n*(1.-w)+out*w);
             }
         };
+        if (cropped) {
+            shortHair(shape,scalp,dye,covered,lock);
+            return result;
+        }
         // One broad wave folds away from the part over the brow. Keep the
         // opposite temple swept back so the face reads asymmetrically.
         // Bury the roots separately. The smaller side tucks behind the
@@ -634,145 +948,25 @@ void explorerHead(Tailoring& model,const Visitor& peer,const Basis& body,Vec u,V
         }
         return result;
     };
-    static const Mesh full=sculptHair(chestnut,true,false), farFull=sculptHair(chestnut,false,false);
-    static const Mesh tucked=sculptHair(chestnut,true,true), farTucked=sculptHair(chestnut,false,true);
-    const auto& locks=hatOn ? (model.detail?tucked:farTucked) : (model.detail?full:farFull);
+    struct Hair { std::once_flag ready; Mesh mesh; };
+    static Hair styles[2][2][2];
+    auto& style=styles[male][model.detail][hatOn];
+    constexpr Vec chestnut=hairPalette[0];
+    std::call_once(style.ready,[&]{ style.mesh=sculptHair(chestnut,model.detail,hatOn,male); });
+    const auto& locks=style.mesh;
     for (auto vertex:locks.vertices) {
         auto p=vertex.pos, n=vertex.normal;
+        if (peer.look.hairColor) {
+            Vec rgb=Vec(vertex.material)-Vec{5.,0.,0.};
+            vertex.material=hairPigment(rgb+(hair-chestnut)*(rgb.x/chestnut.x));
+        }
         vertex.pos=point(p.x,p.y,-p.z);
         vertex.normal=right*n.x+vertical*n.y-front*n.z;
         mesh.vertices.push_back(vertex);
     }
     for (auto index:locks.indices) mesh.indices.push_back(uint32_t(hairStart)+index);
 
-    // A continuous curved underlayer keeps the silhouette full. The outer
-    // locks turn back along the hood in loose overlapping waves. Their
-    // roots follow the head, the tips follow the shoulders with a small lag.
-    using Trail=std::array<Vec,8>;
-    const Vec drift=lateral*(.01*weight)+forward*(.009*stride);
-    const Vec gravity=(body.vertical-u)*.018;
-    auto hairPath=[&](double a,double phase,double lift) {
-        double sx=sin(a), sz=-cos(a);
-        Vec across=right*cos(a)+front*sin(a);
-        Vec out=right*sx+front*sz;
-        double sway=sin(4.1*a+.7), bend=sin(7.6*a+phase), wave=cos(5.3*a-.5);
-        double edge=smooth(1.25,1.89,fabs(a));
-        double lag=.006*sway;
-        double trim=.018*edge+.011*sway+.009*bend-.009*wave-.014*edge*sx;
-        double drop=lift*(1.17+1.33*sin(phase*1.94))-(lift==0 ? .013+.006*edge : 0.);
-        Vec ear=point(.091*sx,-.013,.113*sz-.014)+across*(.003*sway-.005*bend-.009+lift*sin(phase));
-        Vec shoulder=body.at(.114*sx+lag+.006*wave,1.494+.008*wave,.141*sz-.018+.012*edge)+drift*.44;
-        double follow=.41*(1.-smooth(.04,.39,pitch));
-        Vec nape=point(.091*sx,-.072,.123*sz-.015)*follow+
-                 (ear*.54+shoulder*.46)*(1.-follow)+across*(.009*wave+.004*bend-.008);
-        Vec collar=body.at(.111*sx+lag-.008*wave,1.46+.008*wave,.166*sz-.021+.031*edge)+drift*.76+gravity*.35;
-        Vec nearEnd=body.at(.109*sx+lag-.004*wave,1.434+.56*trim-.52*drop,.173*sz-.024+.035*edge)+drift+gravity*.73;
-        Vec end=body.at(.102*sx+lag+.011*wave,1.413+.9*trim-drop,.181*sz-.022+.025*edge)+drift*1.22+gravity;
-        // The underlayer ends above the layered tips. A few locks curl
-        // forward around the shoulder, leaving space below the jaw.
-        if(lift>0.) {
-            collar=collar+(right*(.006*sx)+front*(.016+.009*bend))*edge;
-            nearEnd=nearEnd+(right*(.005*sx)+front*(.021+.011*wave))*edge;
-            end=end+(right*(-.008*sx+.009*bend)+front*(.03+.008*wave)
-                     +body.vertical*(.007*wave-.006*bend))*edge;
-            // Keep both control points below the collar as the layered
-            // ends lift. A reversed tangent makes a sharp hook in profile.
-            end=end-body.vertical*std::max(0.,dot(end-collar,body.vertical)+.04);
-            nearEnd=nearEnd*.38+(collar+end)*.31;
-            nearEnd=nearEnd-body.vertical*std::max(0.,dot(nearEnd-collar,body.vertical)+.015);
-            end=end-body.vertical*std::max(0.,dot(end-nearEnd,body.vertical)+.017);
-        } else end=end+body.vertical*(.016+.008*wave);
-        // Set the backing curtain in from the shoulder waves so its
-        // lower hem cannot surface through a curl when the head turns.
-        Vec offset=out*(lift>0.?lift:-.009);
-        // The raised guides lead down the whole curve of the skull.
-        // Recess them near the temples to tuck under the swept fringe.
-        double rear=1.-smooth(.81,1.72,fabs(a));
-        return Trail{point(.018*sx+.009,.103+.006*rear,.028*sz-.002),
-            point((.071+.012*rear)*sx,.066+.032*rear+.004*bend,.104*sz-.009)+across*.004+offset*.43,
-            ear+offset*.84,nape+offset+across*(lift*.94*bend),
-            shoulder+offset*(.94+.32*wave)-across*(lift*.75*bend),
-            collar+offset*1.12-across*(lift*bend*.9-.006),
-            nearEnd+offset*1.14+across*(lift*bend*.25+.009),
-            end+offset*.78+across*(lift*(1.22*bend+.34*wave))};
-    };
-    auto samplePath=[](const Trail& path,double v) {
-        double t=v*7.;
-        int i=std::min(6,int(t));
-        t-=i;
-        // A cubic B-spline fairing the animated guides avoids a kink as
-        // the head turns past the shoulders. Extrapolate at the two ends
-        // so each tip keeps its own tapered silhouette.
-        Vec a=path[i], b=path[i+1];
-        Vec prev=i?path[i-1]:a*2.-b, next=i<6?path[i+2]:b*2.-a;
-        double u=1.-t;
-        return (prev*(u*u*u)+a*(4.-6.*t*t+3.*t*t*t)+
-                b*(4.-6.*u*u+3.*u*u*u)+next*(t*t*t))*(1./6.);
-    };
-    const int cols=model.detail?48:20, rows=model.detail?17:8;
-    const auto start=uint32_t(mesh.vertices.size());
-    const int span=cols+1;
-    mesh.vertices.resize(start+span*(rows+1));
-    for (int i=0;i<=cols;++i) {
-        double a=3.24*(double(i)/cols-.5);
-        auto path=hairPath(a,0,0);
-        double shade=.853+.048*cos(a*28.)+.053*sin(a*19.);
-        for (int j=0;j<=rows;++j) {
-            double t=double(j)/rows;
-            Vec color=chestnut*(shade*(.85+.21*t));
-            mesh.vertices[start+j*span+i]={samplePath(path,t),{},pigment(color),{a*.101,t*.303,5}};
-        }
-    }
-    auto pos=[&](int i,int j) { return Vec(mesh.vertices[start+j*span+i].pos); };
-    for (int j=0;j<=rows;++j)
-        for (int i=0;i<=cols;++i) {
-            uint32_t k=start+j*span+i;
-            Vec across=pos(std::min(i+1,cols),j)-pos(std::max(0,i-1),j);
-            Vec down=pos(i,std::min(j+1,rows))-pos(i,std::max(0,j-1));
-            mesh.vertices[k].normal=unit(cross(down,across));
-            if (j<rows && i<cols)
-                mesh.indices.insert(mesh.indices.end(),{k,k+span,k+1,k+1,k+span,k+span+1});
-        }
-    int count=model.detail?15:9;
-    for (int j=0;j<count;++j) {
-        double phase=j*2.41+.36, curl=sin(phase);
-        double a=-1.83+3.66*j/(count-1.)+.046*curl;
-        Vec guide=right*cos(a)+front*sin(a);
-        double width=(model.detail?.023:.029)*(1.+.24*curl)*(1.-.29*smooth(1.48,1.91,fabs(a)));
-        auto path=hairPath(a,phase,.008+.003*curl);
-        Vec tone=chestnut*(1.13+.076*curl+.082*cos(2.59*j));
-        auto layer=[&](int steps,int sides,bool wisp) {
-            double w=wisp?.0027:width;
-            Vec center=path.front();
-            model.sweep(tone,sides,steps,w*4.6,[&](int index,double& length) {
-                double t=double(index)/(steps-1);
-                Vec current=samplePath(path,t);
-                Vec next=samplePath(path,std::min(t+.018,1.));
-                Vec dir=unit(next-samplePath(path,std::max(t-.018,0.)));
-                Vec out=unit(cross(dir,guide)), tangent=cross(out,dir);
-                double sweep=sin(6.5*t+phase);
-                double tip=smooth(.55+.089*curl,1.,t);
-                double fold=sin(5.3*t+.64*phase);
-                if (!wisp) current=current+tangent*(width*(.065*fold+.217*tip*curl)*smooth(.24,.76,t));
-                if (wisp) current=current+(out*(.0056+.002*curl)+
-                    tangent*(.011*sweep+tip*.009))*smooth(.075,.32,t);
-                length+=(current-center).length();
-                center=current;
-                double size=w*(.055+smooth(.002,.226,t))*(1.-.986*tip);
-                double depth=size*(wisp?.52:.28);
-                double sheen=(wisp?1.19:1.03)*(.73+.31*smooth(.13,.59,t)+.067*smooth(.74,.94,t));
-                return [=](double r,double n,double& light,Vec& stain) {
-                    double ribbon=std::max(0.,1.-3.4*(r-.3*sweep)*(r-.3*sweep));
-                    light=sheen*(.84+.117*n-.065*r+.102*ribbon);
-                    stain=stain+Vec{.037,.023,.009}*(ribbon*(.65+.35*sweep));
-                    double twist=(.27+.43*tip)*sweep;
-                    return current+tangent*(size*r)+out*(depth*(n*(1.-.32*r*r)+twist*r+.14*r*(1.-r*r)*fold));
-                };
-            });
-        };
-        layer(model.detail?24:9,model.detail?12:4,false);
-        if (model.detail && (j%3==0 || j==count-1)) layer(19,6,true);
-    }
+    if (!male) shoulderLocks(model,head,body,u,lateral,forward,pitch,stride,weight,hair);
     if (!hatOn) return;
 
     // Tuck the roots inside the hat instead of balancing it on the hair.

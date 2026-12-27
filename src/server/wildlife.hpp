@@ -14,7 +14,8 @@ class Wildlife {
     struct Species {
         int biomes, temperament;
         double rate, size, walk, run, alert, radius, chance;
-        unsigned coats[9];
+        unsigned coats[habitatCount];
+        int legacy=-1;
         std::string model;
         int kind=0;
         int minSchool=1, maxSchool=1;
@@ -125,7 +126,7 @@ class Wildlife {
                 for (;i<landTypes;++i) if ((pick-=species[i].rate)<0.) break;
                 if (i==landTypes) return;
                 const auto& s=species[i];
-                if ((s.kind<9 && d>36.) || d<3.5) return;
+                if ((!aquatic::bird(s.kind) && d>36.) || d<3.5) return;
                 Vec at;
                 int mask=habitat(planet,n,at);
                 if (!(mask&s.biomes) || !clear(blocks,at,at)) return;
@@ -365,7 +366,7 @@ class Wildlife {
         const Species& s=species[a.type];
         Vec away=a.to-nearest;
         bool alert=s.temperament!=1 && away.length2()<s.alert*s.alert;
-        if (s.kind>=9) {
+        if (aquatic::bird(s.kind)) {
             if (!a.perch && !alert && last>=a.next && a.walks<2 &&
                 rand01()<(s.kind==10?.23:.69) && forage(a,s,planet,blocks)) {
                 ++a.walks;
@@ -419,10 +420,10 @@ public:
             std::istringstream row(line);
             row>>s.biomes>>s.rate>>s.size>>s.walk>>s.run>>s.alert>>s.radius>>s.chance>>s.temperament;
             for (auto& coat:s.coats) row>>coat;
-            if (row && std::getline(row>>std::ws,s.model,'|') && species.size()<32) {
+            if (row && std::getline(row>>std::ws,s.model,'|') && species.size()<64) {
                 if (!s.model.empty() && s.model.back()==' ') s.model.pop_back();
                 std::istringstream kind(s.model.substr(s.model.find_last_of(' ')+1));
-                if (!(kind>>s.kind) || s.kind<0 || s.kind>=aquatic::first+aquatic::count) continue;
+                if (!(kind>>s.kind) || s.kind<0 || s.kind>=aquatic::modelCount) continue;
                 if (aquatic::fish(s.kind) && (!(row>>s.minSchool>>s.maxSchool>>s.minDepth>>s.maxDepth) ||
                     s.minSchool<1 || s.maxSchool>8 || s.minSchool>s.maxSchool ||
                     !(s.minDepth>=.35 && s.minDepth<=s.maxDepth && s.maxDepth<=64.))) continue;
@@ -433,15 +434,25 @@ public:
         auto pivot=std::stable_partition(species.begin(),species.end(),
             [](const Species& s){ return !aquatic::fish(s.kind); });
         landTypes=size_t(pivot-species.begin());
+        // Keep the original type indices compact for clients predating
+        // biome packs, even if a new mammal sorts before an old bird.
+        int index=0;
+        for (auto& s:species)
+            if (s.kind<aquatic::first+aquatic::count && index<32) s.legacy=index++;
+    }
+    template<class Peer> int wireType(const Peer& p,size_t i) const {
+        if (p.watchesBiomes) return int(i);
+        int id=species[i].legacy;
+        return !p.watchesFish && (i>=landTypes || id>=16) ? -1 : id;
     }
     template<class Peer> void subscribe(Peer& p) {
         p.watchesWild=true;
         p.wildNext=0.;
         p.seenWild.clear();
         p.net.sendLine("WILD_RESET");
-        size_t count=p.watchesFish ? species.size() : std::min<size_t>(16,landTypes);
-        for (size_t i=0;i<count;++i)
-            p.net.sendLine("WILD_TYPE",i,species[i].model);
+        for (size_t i=0;i<species.size();++i)
+            if (const int id=wireType(p,i); id>=0)
+                p.net.sendLine("WILD_TYPE",id,species[i].model);
     }
     template<class Players> void tickNear(double time,const Planet& planet,const Blocks& blocks,Players& players,
                                          const ClearedPlants& cleared) {
@@ -458,7 +469,7 @@ public:
         animals.erase(std::remove_if(animals.begin(),animals.end(),[&](Animal& a) {
             const auto& s=species[a.type];
             bool fish=aquatic::fish(s.kind);
-            double range=fish ? 41. : s.kind>=9 ? 80. : 54.;
+            double range=fish ? 41. : aquatic::bird(s.kind) ? 80. : 54.;
             const Vec current=fish ? swimmingPoint(a,last) : a.to;
             double best=range*range;
             Vec closest{};
@@ -489,8 +500,8 @@ public:
             unsigned visibleFish=0;
             for (auto& a:animals) {
                 bool fish=a.type>=landTypes;
-                if ((!p.watchesFish && (fish || a.type>=16)) || (fish && visibleFish>=64)) continue;
-                bool bird=!fish && species[a.type].kind>=9;
+                if (wireType(p,a.type)<0 || (fish && visibleFish>=64)) continue;
+                bool bird=aquatic::bird(species[a.type].kind);
                 double range=fish ? 32. : bird ? 74. : 42.;
                 if (now.size()>=256 || ((a.to-p.body.foot).length2()>range*range &&
                     ((!bird && !fish) || last>a.start+a.duration || (a.from-p.body.foot).length2()>range*range))) continue;
@@ -498,12 +509,13 @@ public:
                 now.emplace(a.id,a.revision);
                 auto it=p.seenWild.find(a.id);
                 if (it!=p.seenWild.end() && it->second==a.revision) continue;
+                const int type=wireType(p,a.type);
                 if (fish)
-                    p.net.sendLine("WILD",a.id,a.type,a.coat,a.from,a.to,a.start,a.duration,a.size,a.yaw,a.bend);
+                    p.net.sendLine("WILD",a.id,type,a.coat,a.from,a.to,a.start,a.duration,a.size,a.yaw,a.bend);
                 else if (bird)
-                    p.net.sendLine("WILD",a.id,a.type,a.coat,a.from,a.to,a.start,a.duration,a.size,a.yaw,a.lift);
+                    p.net.sendLine("WILD",a.id,type,a.coat,a.from,a.to,a.start,a.duration,a.size,a.yaw,a.lift);
                 else
-                    p.net.sendLine("WILD",a.id,a.type,a.coat,a.from,a.to,a.start,a.duration,a.size,a.yaw);
+                    p.net.sendLine("WILD",a.id,type,a.coat,a.from,a.to,a.start,a.duration,a.size,a.yaw);
             }
             for (auto& old:p.seenWild)
                 if (!now.count(old.first)) p.net.sendLine("WILD_DROP",old.first);

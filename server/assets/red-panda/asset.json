@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "skybox.red-panda",
+  "name": "Red Panda",
+  "kind": "critter",
+  "config": "critter.json"
+}

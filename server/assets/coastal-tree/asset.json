@@ -5,7 +5,7 @@
   "kind": "foliage",
   "species": "coastal-tree",
   "spawn": {
-    "biomes": ["coast", "island", "jungle"],
+    "biomes": ["coast", "island", "jungle", "cloud-forest"],
     "spawnrate": 2.5,
     "size": 1,
     "card": 4,

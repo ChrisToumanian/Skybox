@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "skybox.moss-campion",
+  "name": "Moss Campion",
+  "kind": "foliage",
+  "species": "moss-campion",
+  "spawn": {
+    "biomes": ["polar"],
+    "spawnrate": 7,
+    "size": 0.64,
+    "card": 4,
+    "silhouette": "distant.mask"
+  },
+  "radius": 0.16,
+  "height": 0.19,
+  "icon": "icon.png"
+}

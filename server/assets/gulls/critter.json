@@ -1,6 +1,6 @@
 {
   "model": "gull",
-  "biomes": ["coast", "island"],
+  "biomes": ["coast", "island", "tundra", "mangrove", "polar"],
   "spawnrate": 0.55,
   "temperament": "shy",
   "hopSpeed": 1.1,
@@ -11,6 +11,9 @@
   "size": 1,
   "coats": {
     "coast": "DFE6E9",
-    "island": "CFDBE0"
+    "island": "CFDBE0",
+    "tundra": "D3D4CB",
+    "mangrove": "BDD4DA",
+    "polar": "F1F0E8"
   }
 }
