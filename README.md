@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.16.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.17.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.16.0-windows-x64.zip">Download stable 0.16.0 for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.17.0-windows-x64.zip">Download stable 0.17.0 for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -43,9 +43,9 @@ Cars and canoes keep coasting if the driver gets out or disconnects. Passengers 
 
 Shallow crossings throw spray from the wheels. Deep water stalls the engine. Press **4** to get out and swim while the vehicle sinks. The driver’s bar has **1 Headlights**, **2 Horn**, **3 Right vehicle** and **4 Exit**. Click a button or use its number. Passengers have **1 Exit**. The server saves the parked car. **F** stays assigned to your flashlight on foot.
 
-The [Motor Pool](https://www.zipfx.net/skybox-downloads.html#motor-pool-pack) includes the Yellow Cab, open two-door Trail 4x4, Midnight Sedan and enclosed Midnight SUV. Find them under **Functional** in the backpack. Place one on a clear, solid surface. Pick a body color for any of the four cars from its swatches or repaint it later. Each wheel follows the road independently while the body settles over bumps. The silver SUV and bus are decorative. Mix the [Skyline](https://www.zipfx.net/skybox-downloads.html#skyline-pack), [City Park](https://www.zipfx.net/skybox-downloads.html#city-park-pack) and [Avenue](https://www.zipfx.net/skybox-downloads.html#avenue-pack) collections to build another district. All nine tower styles have framed ground-level doors, windows you can look out of and an empty shell for building your own floors and rooms.
+The [Motor Pool](https://www.zipfx.net/skybox-downloads.html#motor-pool-pack) includes the Yellow Cab, open two-door Trail 4x4, Midnight Sedan and enclosed Midnight SUV. Find them under **Vehicles** in the backpack. Place one on a clear, solid surface. Pick a body color for any of the four cars from its swatches or repaint it later. Each wheel follows the road independently while the body settles over bumps. The silver SUV and bus are decorative. Mix the [Skyline](https://www.zipfx.net/skybox-downloads.html#skyline-pack), [City Park](https://www.zipfx.net/skybox-downloads.html#city-park-pack) and [Avenue](https://www.zipfx.net/skybox-downloads.html#avenue-pack) collections to build another district. All nine tower styles have framed ground-level doors, windows you can look out of and an empty shell for building your own floors and rooms.
 
-**Drive the dunes.** On a continental ocean planet, admins and players with free teleport enabled can use `/go Dunes`. Open the backpack with **E**, choose a vehicle from Functional and place it on a gentle slope. Switch back to Play with **Tab** and left-click the seat you want.
+**Drive the dunes.** On a continental ocean planet, admins and players with free teleport enabled can use `/go Dunes`. Open the backpack with **E**, choose a car from **Vehicles** and place it on a gentle slope. Switch back to Play with **Tab** and left-click the seat you want.
 
 ![Trail 4×4 crossing the wind ripples in a dune field](https://www.zipfx.net/images/skybox/guide/dunes.jpg)
 
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.16.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.16.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.17.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.17.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. For the local server, enter `127.0.0.1:25565` and press **Enter**. Next time, the address field shows the last server you successfully joined, including any custom port. A failed attempt leaves the saved address intact.
@@ -202,7 +202,7 @@ To change a show, unpack its `.skypack` and edit `asset.json`. Objects with `kin
 
 Browse [Skybox Downloads](https://www.zipfx.net/skybox-downloads.html) for **259 free items**. The 32 waterfront pieces are grouped into [Docks & Boats](https://www.zipfx.net/skybox-downloads.html#docks-boats-pack), [Windows & Balconies](https://www.zipfx.net/skybox-downloads.html#windows-balconies-pack), [Courtyard Café](https://www.zipfx.net/skybox-downloads.html#courtyard-cafe-pack) and [Masonry & Roofs](https://www.zipfx.net/skybox-downloads.html#masonry-roofs-pack). Each object is also available separately.
 
-For a collection such as the Jungle Foliage Starter Pack, extract the outer ZIP first. Drop each **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Leave the individual `.skypack` files intact. In **E**, look under **Building**, **Decorations**, **Foliage** or **Functional**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
+For a collection such as the Jungle Foliage Starter Pack, extract the outer ZIP first. Drop each **`.skypack`** file into the **`assets/`** folder beside `SkyboxServer.exe` and restart the server. You can also use the server console command `restart`. Leave the individual `.skypack` files intact. In **E**, look under **Building**, **Decorations**, **Foliage**, **Functional** or **Vehicles**. The server sends validated visuals and icons as you play. The client caches them in `worlds/<world name>/cache` and never needs to run a pack's scripts.
 
 ![TV static on a glowing orange table at dusk](https://www.zipfx.net/images/skybox/guide/studio.jpg)
 
@@ -234,7 +234,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.16.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.17.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -450,13 +450,13 @@ The bundled Blocks pack now allows building up to the world limit of 16,384 tota
 
 The side facing you at placement reflects the sky. Look out through the glass from indoors. In Play, walk up and left-click a door or its frame from either side. It opens or closes instantly when the panels have room. The server saves the door position.
 
-**Other builds.** Use Stretch on an Istrian Column to lengthen the shaft while keeping its base and capital intact. Find the Lagoon Canoe under **Functional** and place it on clear water.
+**Other builds.** Use Stretch on an Istrian Column to lengthen the shaft while keeping its base and capital intact. Find the Lagoon Canoe under **Vehicles** and place it on clear water.
 
 | Inventory | Player |
 | --- | --- |
 | ![Six-column inventory](https://www.zipfx.net/images/skybox/guide/workshop.jpg) | ![Player view and the jacket color picker](https://www.zipfx.net/images/skybox/guide/player.jpg) |
 
-Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Choose **Type 1** for the male explorer with short hair or **Type 2** for the female explorer with long hair. Choose **Skin** and **Hair** independently. Your selections save to your profile and are visible to nearby players on a compatible server. Open both windows to drag equipment between them. The first tab, [**Inventory**](https://www.zipfx.net/images/skybox/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Foliage**, **Functional**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
+Press **E** for your backpack and **P** for Player. The Player window shows the same explorer you see in third person. Choose **Type 1** for the male explorer with short hair or **Type 2** for the female explorer with long hair. Choose **Skin** and **Hair** independently. Your selections save to your profile and are visible to nearby players on a compatible server. Open both windows to drag equipment between them. The first tab, [**Inventory**](https://www.zipfx.net/images/skybox/guide/inventory.jpg), starts empty. The other tabs hold **Building**, **Decorations**, **Foliage**, **Functional**, **Vehicles**, **Equipment** and **Clothing**. Selecting a building item keeps the backpack open, switches to Build and attaches the item to slot **1**.
 
 Hover over an item to enlarge its preview. Click a customizable item to expand its tile and reveal a 3×3 grid of colors. Dark empty squares are unused. Click elsewhere to dismiss the card. Pick a swatch before placement or use **Paint** to change an object later. Wood Plank has named stains. Each piece of clothing and the backpack has eight color choices. Open **P** alongside **E** to preview an outfit, then click a swatch to wear that color. Your profile remembers clothing colors when you take an item off, and other players see your outfit.
 
@@ -538,7 +538,7 @@ New ocean planets start from five to nine continental cores. Their coastlines ma
 
 New installations enable `climate: true` in `world.yaml`. Both the server and clients need the climate build to explore a new climate planet together. Latitude influences temperature, with tropical lowlands at the equator and tundra or ice toward the poles. Rainfall, coastal exposure and mountain ranges break up these belts. Climb a high ridge to see lowland vegetation give way to alpine rock and snow.
 
-Existing saves keep their terrain. To try this generation from an older installation, enable `ocean: true` and `climate: true` and choose an unused world name or seed. A config without the climate key defaults to legacy generation.
+Riverbanks show damp soil, moss and clearer water in sheltered channels. The same seeds keep their terrain and plant positions. To try this generation from an older installation, enable `ocean: true` and `climate: true` and choose an unused world name or seed. A config without the climate key defaults to legacy generation.
 
 The sun follows one planet-wide orbit. Local solar time depends on longitude. Stars turn across the night sky with a faint Milky Way, an occasional meteor and one bright amber planet. Wispy cirrus, low cloud banks and taller clouds follow local conditions. Rain turns to [drifting snow](https://www.zipfx.net/images/skybox/guide/snow.jpg) across the snowline, including during storms. Lightning touches the ground or sea. Thunder arrives after the sound has crossed the distance to your character at 343 metres per second.
 
@@ -633,6 +633,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | walk_mps | 4.4 | Walk speed in metres per second |
 | sprint_mps | 6.4 | Sprint speed in metres per second |
 | ocean | true | Generate the coastal world. False or a missing key restores 0.1 desert terrain and its save. |
+| climate | true | Use latitude, rainfall and elevation for new ocean worlds. Missing keys in old configurations default to false. |
 | day_minutes | 45 | Real minutes per day. Zero starts with a fixed sun. Setting the time in Environment starts a running day at the configured length, or 45 minutes if zero. |
 | start_hour | 6.75 | Prime meridian hour at server start, from 0 to 24 |
 | weather | 0 | 0 local weather, 1 clear, 2 rain, 3 thunderstorm, 4 fog, 5 blowing dust |
@@ -640,7 +641,9 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Allow all players to choose arbitrary map coordinates |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Keep the matching `.terrain` file with the object save to preserve shaped ground and the objects it supports. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 14. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Keep the matching `.terrain` file with the object save to preserve shaped ground and the objects it supports. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets.
+
+New climate saves use `-climate` by default. Existing `-continents` and `-coast` saves select their original terrain automatically. This build uses protocol 14. Update both executables together so movement, terrain, clothing and edits match. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 
@@ -713,16 +716,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.16.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.17.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.16.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.16.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.16.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.16.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.16.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.17.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.17.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.17.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.17.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.17.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.16.0"
+$package = ".\dist\Skybox-0.17.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package
@@ -731,6 +734,7 @@ $python = ".\build\python\python.exe"
 & $python tests\canoe.py $package
 & $python tests\inset.py $package
 & $python tests\driving.py $package
+& $python tests\trail_4x4.py $package
 & $python tests\seats.py $package
 & $python tests\shore.py $package
 & $python tests\coasting.py $package

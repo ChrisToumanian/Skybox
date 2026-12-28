@@ -168,13 +168,14 @@ int main() {
             if (tyreRotation({0,-1,0},travel,0.).z*travel>=0.)
                 throw std::runtime_error("backwards tread rotation");
         }
-        auto cloud = clouds(), soil = ground(), cliffs = strata();
+        auto cloud = clouds(), soil = ground(), cliffs = strata(), cushions = moss();
         check(cloud, 2);
         check(soil, 4);
         check(cliffs, 4);
-        if (cloud != clouds() || soil != ground() || cliffs != strata())
+        check(cushions, 4);
+        if (cloud != clouds() || soil != ground() || cliffs != strata() || cushions != moss())
             throw std::runtime_error("procedural texture changed between runs");
-        std::cout << "Cloud, ground and strata texture tests passed.\n";
+        std::cout << "Cloud, ground, strata and moss texture tests passed.\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

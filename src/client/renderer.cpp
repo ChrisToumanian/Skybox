@@ -75,6 +75,14 @@ Renderer::Renderer() {
     detailTexture(cloudMap, 4, 0x8227, textures::clouds());
     detailTexture(groundMap, 5, GL_RGBA, textures::ground());
     detailTexture(rockMap, 11, GL_RGBA, textures::strata());
+    detailTexture(mossMap, 4, GL_RGBA, textures::moss());
+    glGenTextures(1,&riverMap);
+    texture(4,riverMap);
+    glTexImage2D(GL_TEXTURE_2D,0,0x8229,RiverMask::size,RiverMask::size,0,GL_RED,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,clampEdge);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
     glGenTextures(1, &noiseMap);
     texture(0, noiseMap);
     std::vector<unsigned char> noise(256 * 256);
@@ -96,6 +104,8 @@ Renderer::~Renderer() {
     glDeleteTextures(1, &cloudMap);
     glDeleteTextures(1, &groundMap);
     glDeleteTextures(1, &rockMap);
+    glDeleteTextures(1, &mossMap);
+    glDeleteTextures(1, &riverMap);
     glDeleteTextures(1, &coatMaps);
     glDeleteTextures(1, &fishMaps);
 }
@@ -208,6 +218,10 @@ void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     }
     chart = result.chart;
     lastCenter = result.center;
+    riverRegion=result.rivers.region;
+    texture(4,riverMap);
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,RiverMask::size,RiverMask::size,GL_RED,GL_UNSIGNED_BYTE,
+                    result.rivers.values.data());
     plantRanges=std::move(result.plants);
     // Edits may arrive during CPU generation or partway through a GPU
     // upload. Patch the new index buffer before it can draw a single frame.
@@ -1165,7 +1179,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     }
     sky.set("bankCount",bankCount);
     sky.set("baseRain",weatherAt(planet,background,v.body.foot,clock).x);
-    const double sandAir=planet.continents && planet.ocean ? sample(planet,unit(v.body.foot)).dune : 0.;
+    const auto localClimate=planet.continents && planet.ocean ? sample(planet,unit(v.body.foot)) : Sample{};
+    const double sandAir=localClimate.dune;
+    const double humidAir=smooth(.39,.68,localClimate.heat)*smooth(.51,.78,localClimate.moisture);
     sky.set("sandAir",sandAir);
     sky.set("coverage",cloudCover(planet,background,v.body.foot,clock));
     sky.set("grain", 0);
@@ -1199,6 +1215,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("grain", 0);
     scene.set("alpineAir",double(alpineAir));
     scene.set("sandAir",sandAir);
+    scene.set("humidAir",humidAir);
     scene.set("snowFraction",snowFraction);
     scene.set("eyeHeight",v.eye().length()-planet.radius);
     // Linearize longitude and northing in the current tangent chart. Use
@@ -1296,6 +1313,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("canopyMap",12);
     texture(5, groundMap);
     scene.set("groundMap", 5);
+    // The sky is complete, so reuse its cloud texture unit.
+    texture(4,mossMap);
+    scene.set("mossMap",4);
     texture(11,rockMap);
     scene.set("rockMap",11);
     ActiveTexture(texture0+14);
@@ -1401,6 +1421,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     finish.use();
     texture(3,glow);
     finish.set("glow",3);
+    texture(4,riverMap);
+    finish.set("riverMap",4);
+    finish.set("riverRegion",riverRegion);
     finish.set("aa", lensEye ? 1 : state.aa);
     project(finish, v, aspect);
     if (v.studio) finish.set("radius",0.);

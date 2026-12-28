@@ -74,6 +74,7 @@ enum Button {
     DecorationsTab,
     FoliageTab,
     FunctionalTab,
+    VehiclesTab,
     EquipmentTab,
     ClothingTab,
     DockBody,
@@ -277,9 +278,11 @@ struct UiState {
     }
     static Button materialTab(int slot) {
         if (foliage(slot)) return FoliageTab;
-        if (seating(slot) || vehicle(slot) || door(slot) || eventRole(slot)) return FunctionalTab;
+        if (vehicle(slot)) return VehiclesTab;
+        if (seating(slot) || door(slot) || eventRole(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }
+    bool materialCategory() const { return category >= BuildingTab && category <= VehiclesTab; }
     int buildRow(int index) const {
         if (category == FoliageTab) {
             // Stable alphabetical order, even on servers with different pack histories.
@@ -304,13 +307,10 @@ struct UiState {
         }
         return index < 0 ? row : -1;
     }
-    static constexpr int columns = 6, visibleRows = 3;
+    static constexpr int columns = 6, visibleRows = 4;
     int items() const {
+        if (materialCategory()) return buildRow(-1);
         switch (category) {
-        case BuildingTab:
-        case DecorationsTab:
-        case FoliageTab:
-        case FunctionalTab: return buildRow(-1);
         case EquipmentTab: return 2;
         case ClothingTab: return 6;
         default: return 0;

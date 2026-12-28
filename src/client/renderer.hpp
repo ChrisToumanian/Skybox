@@ -77,6 +77,8 @@ class Renderer {
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
     double clock = 0, lastLight = -1, cityCover = 0;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
+    GLuint mossMap = 0, riverMap = 0;
+    Vec riverRegion{};
     GLuint coatMaps=0, fishMaps=0;
     struct Instance {
         Block block;

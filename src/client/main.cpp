@@ -4218,11 +4218,11 @@ class Game {
             capture("overlook");
             travel("Garage");
             capture("garage");
-            auto jeep=std::find_if(blocks.begin(),blocks.end(),[&](const Block& b) {
+            auto trail=std::find_if(blocks.begin(),blocks.end(),[&](const Block& b) {
                 return openCar(b.finish/2) && b.withinReach(view.body.eye(),4.);
             });
-            if (jeep==blocks.end()) throw std::runtime_error("Garage car missing");
-            Block testCar=*jeep;
+            if (trail==blocks.end()) throw std::runtime_error("Garage car missing");
+            Block testCar=*trail;
             for (int slot=tv;slot<materialCount;++slot) {
                 if (!assets[slot].ready || !vehicle(slot)) continue;
                 Block demo=testCar;
@@ -4957,6 +4957,9 @@ class Game {
         keyDown(VK_ESCAPE);
         if (ui.buildMode())
             throw std::runtime_error("Default mode should be Play");
+        // Rejoining as Ranger_8 starts a fresh thumbnail stream. Capture
+        // the backpack after the last vehicle icons have arrived.
+        waitFor([&]() { return previewsReady; },20.);
         keyDown('E');
         capture("inventory");
         if (!ui.catalog() || ui.category != InventoryTab || ui.items() || ui.overflow())
@@ -5110,14 +5113,32 @@ class Game {
         capture("furniture");
         mouseClick(FunctionalTab);
         for (int slot=tv;slot<materialCount;++slot) {
+            if (vehicle(slot) && ui.buildRow(slot)>=0)
+                throw std::runtime_error("Vehicle still listed under Functional");
             if (assets[slot].ready && seating(slot) &&
                 (ui.buildRow(slot)<0 || interactionGlyph(slot,false,false,false)!=CursorGlyph::Seat))
                 throw std::runtime_error("Missing functional seat or cursor");
         }
         pointer(win.w/2,win.h/2);
         capture("functional");
+        mouseClick(VehiclesTab);
+        int boats=0, cars=0;
+        for (int slot=tv;slot<materialCount;++slot) {
+            if ((ui.buildRow(slot)>=0)!=(ui.available(slot) && vehicle(slot)))
+                throw std::runtime_error("Wrong Vehicles assortment");
+            if (!ui.available(slot)) continue;
+            boats+=canoe(slot);
+            cars+=automobile(slot);
+        }
+        if (!boats || !cars || ui.items()!=boats+cars || ui.scroll)
+            throw std::runtime_error("Missing boats or cars on Vehicles tab");
+        pointer(win.w/2,win.h/2);
+        capture("vehicles");
+        mouseClick(itemAt(0));
+        if (!ui.tool || !vehicle(ui.material) || !ui.catalog())
+            throw std::runtime_error("Vehicle did not attach to the build bar");
         mouseClick(FoliageTab);
-        if (ui.items()!=54 || ui.overflow()!=6 || ui.buildRow(0)>=0)
+        if (ui.items()!=54 || ui.overflow()!=5 || ui.buildRow(0)>=0)
             throw std::runtime_error("Wrong foliage assortment");
         pointer(win.w/2,win.h/2);
         capture("foliage");
@@ -5847,6 +5868,15 @@ class Game {
         mouseClick(PanelBody);
         pointAt(lamp.center - lamp.axes.y * .43);
         simulate(.03);
+        // A downhill meadow can put the lamp site beyond the shorter
+        // Play interaction range. Find a reachable tabletop for the TV.
+        for(int i=0;i<8;++i) {
+            const auto& table=view.hit.preview;
+            Vec screen=table.center+table.axes.y*(table.halfExtents().y+assets[tv].half.y);
+            if(view.hit.canPlace && (screen-view.body.eye()).length()<actionReach-.15) break;
+            pointer(ui.mx,ui.my+win.h/40);
+            simulate(.03);
+        }
         if (!view.hit.canPlace || view.hit.preview.finish != litTable * 2)
             throw std::runtime_error("No site for table");
         Sleep(190);
@@ -6394,7 +6424,8 @@ class Game {
         auto localSky = [&](double time) {
             planet.hour = wrapHour(time + atan2(view.body.foot.z,view.body.foot.x)/solarRad);
         };
-        if (fs::exists(folder/"portrait.plan")) {
+        const bool sculpt=fs::exists(folder/"sculpt.plan");
+        if (sculpt || fs::exists(folder/"portrait.plan")) {
             // Same mesh, materials and camera as play, at a repeatable
             // distance and time. Include the view uphill from below the jaw.
             ui.aa=2;
@@ -6409,6 +6440,95 @@ class Game {
             previousFoot=view.body.foot;
             view.seconds=.16;
             view.lens=.34;
+            // Keep the entire hood in frame and the face at a constant
+            // scale around the turn. Check both sides of the swept part.
+            if (sculpt) {
+                const int wide=win.w;
+                win.w=win.h;
+                view.pitch=0.;
+                view.self.movement=0.;
+                ui.outfit=62;
+                ui.look={2,1,5};
+                ui.wardrobe=withWardrobeColor(0,cloth::Jacket,1);
+                localSky(9.6);
+                renderer->reset(planet,view.body,{});
+                auto portrait=[&](const char* name,double turn,bool close=false) {
+                    view.lens=(close?.157:.269)/(1.9*viewScale);
+                    view.cameraOffset=site.forward(0.,0.)*(-1.9)-site.y*(close?.089:.203);
+                    view.self.forward=site.forward(turn,-.016);
+                    capture(name);
+                };
+                portrait("front",3.14159);
+                portrait("quarter",3.76);
+                portrait("profile",4.71);
+                portrait("back",.1);
+                portrait("face",3.08,true);
+                view.self.clock=2.93;
+                portrait("blink",2.67,true);
+                view.self.clock=0.;
+                ui.wardrobe=0;
+                ui.look={};
+                ui.outfit=126;
+                portrait("default",2.65);
+                portrait("pack",-.29);
+                ui.outfit|=1;
+                ui.look={2,5,1};
+                portrait("hat",3.53);
+                ui.look={1,1,5};
+                ui.wardrobe=withWardrobeColor(0,cloth::Jacket,1);
+                ui.outfit=62;
+                portrait("male-front",3.14159);
+                portrait("male-quarter",3.76);
+                portrait("male-profile",4.71);
+                portrait("male-back",.1);
+                ui.look={1,0,0};
+                portrait("male",3.55);
+                ui.wardrobe=0;
+                view.lens=.54/(2.45*viewScale);
+                view.cameraOffset=site.forward(0.,0.)*(-2.45)-site.y*.468;
+                auto outfit=[&](const char* name,int items,double turn) {
+                    ui.outfit=items;
+                    view.self.forward=site.forward(turn,-.016);
+                    capture(name);
+                };
+                ui.look={2,1,5};
+                view.self.clock=1.56;
+                outfit("tee",50,3.14159);
+                outfit("tee-side",50,4.37);
+                outfit("tee-back",50,0.);
+                outfit("hoodie",54,3.44);
+                ui.look={1,3,1};
+                outfit("short-tee",50,2.8);
+                outfit("short-hoodie",54,3.19);
+                win.w=wide;
+                ui.showTags=false;
+                view.lens=.378/(2.65*viewScale);
+                view.cameraOffset=site.forward(0.,0.)*(-2.65)+site.x*.285-site.y*.307;
+                ui.look={2,1,5};
+                ui.wardrobe=withWardrobeColor(0,cloth::Jacket,1);
+                view.self.clock=.6;
+                Visitor other;
+                other.foot=view.body.foot+site.x*.57;
+                other.look={1,0,0};
+                other.outfit=50;
+                other.wardrobe=withWardrobeColor(0,cloth::Shirt,4);
+                other.movement=0.;
+                other.forward=site.forward(3.46,-.016);
+                view.visitors.push_back(other);
+                outfit("pair",54,2.9);
+                view.visitors.front().outfit=54;
+                view.visitors.front().wardrobe=ui.wardrobe;
+                outfit("hoods",54,2.9);
+                view.visitors.front().outfit=50;
+                view.visitors.front().wardrobe=withWardrobeColor(0,cloth::Shirt,4);
+                outfit("shirts",50,2.9);
+                win.w=win.h;
+                view.lens=.944/(3.4*viewScale);
+                view.cameraOffset=site.forward(0.,0.)*(-3.4)+site.x*.35-site.y*.85;
+                view.visitors.front().foot=view.body.foot+site.x*.7;
+                outfit("both",54,2.9);
+                return;
+            }
             auto shot=[&](std::string name,double turn,double pitch,double hour) {
                 localSky(hour);
                 view.pitch=pitch;

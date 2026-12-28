@@ -3,9 +3,10 @@
 uniform sampler2D leaves;
 in vec3 pos,norm,mat,uv;
 in vec3 erosion;
+in float river;
 in vec4 groundTint;
 uniform vec3 sandU,sandV;
-uniform float sandAir;
+uniform float sandAir,humidAir;
 flat in vec4 coating;
 out vec4 color;
 uniform vec3 climate,weather,tileColor;
@@ -25,7 +26,7 @@ uniform int screenFrame;
 uniform vec3 screenLight;
 uniform vec3 eye,sun,lightX,lightY,center;
 uniform float propAlpha;
-uniform sampler2D grain,groundMap,rockMap;
+uniform sampler2D grain,groundMap,rockMap,mossMap;
 uniform sampler2D tireMap;
 uniform vec3 tireRegion; // chart XZ centre and reciprocal span
 uniform vec3 bootRegion;
@@ -209,6 +210,35 @@ vec3 snowDrifts(inout vec3 n,vec2 p,float rough,float wav,float dist) {
     return vec3(1.)+vec3(1.,.84,.59)*packing*fresh*scoop;
 }
 
+// The large wet patches come from the terrain. Resolve their edges into
+// small cushions and individual dry leaves only within walking distance.
+void forestFloor(inout vec3 base,inout vec3 n,float dist,float wet,float growth,
+                 float litter,float height){
+    float amount=wet*(1.-smoothstep(12.,39.,dist));
+    vec3 here=vec3(pos.xz,1.);
+    vec2 p=vec2(dot(sandU,here),dot(sandV,here))+.37*height*vec2(.69,-1.);
+    vec2 dx=dFdx(p),dy=dFdy(p);
+    if(amount<.001) return;
+    vec4 matting=textureGrad(mossMap,.5*p,.5*dx,.5*dy);
+    // A second rotated scale breaks the tile repeat. Keep the two masks
+    // separate so fragments of litter only lie on upward-facing surfaces.
+    const mat2 turn=mat2(.875,.625,-.625,.875);
+    vec4 tufts=textureGrad(mossMap,turn*p,turn*dx,turn*dy);
+    float tips=.62*matting.b+.38*tufts.b;
+    float colony=smoothstep(.39,.63,growth+.59*(tips-.46));
+    float crown=smoothstep(.26,.79,tips+.38*(growth-.47));
+    vec3 moss=mix(vec3(.061,.112,.035),vec3(.42,.54,.105),crown);
+    moss*=.73+.58*tufts.b;
+    vec2 grad=matting.rg-.5+.64*transpose(turn)*(tufts.rg-.5);
+    vec3 bump=vec3(grad.x,.37*dot(grad,vec2(.69,-1.)),grad.y);
+    n=normalize(n+(bump-n*dot(n,bump))*(amount*colony*1.23));
+    base=mix(base,moss,amount*colony*.91);
+    float leaf=matting.a;
+    vec3 ochre=mix(vec3(.165,.072,.025),vec3(.894,.568,.154),leaf*leaf);
+    float bed=litter*smoothstep(.01,.45,growth-.21*tufts.b);
+    base=mix(base,ochre,amount*bed*smoothstep(.045,.36,leaf)*(1.-smoothstep(6.,15.,dist)));
+}
+
 vec3 sandstone(inout vec3 n,float dist){
     vec2 st=pos.xz+pos.y*vec2(.29,.51);
     float rough=layer(st*.24),wav=layer(st*.049);
@@ -296,7 +326,7 @@ vec3 sandstone(inout vec3 n,float dist){
     red=mix(red,vec3(.594,.379,.313),.14*cliff);
     red=mix(red,sand,.22*erosion.y);
     vec3 albedo=mix(sand,red,stone);
-    float grassland=0.,coast=0.;
+    float grassland=0.,coast=0.,riverbed=0.;
     if(radius>0.){
         bool regional=groundTint.r>0.;
         float green=smoothstep(.29,.565,uv.z+.18*(rough-.5))*(1.-smoothstep(.32,.68,1.-n.y));
@@ -394,11 +424,18 @@ vec3 sandstone(inout vec3 n,float dist){
             coast=1.-smoothstep(.72,4.6,uv.x+rough*.69);
             grassland=green*(1.-cold)*(1.-coast);
         }
+        // A narrow line of wet silt below the gravel. The same seeded
+        // channel controls water colour and the deposits above the water.
+        riverbed=smoothstep(.015,.42,river)*coast;
+        float gravel=smoothstep(.28,.69,.58*rough+.27*litter+.15*wav+.16*steep);
+        vec3 silt=mix(vec3(.291,.204,.126),vec3(.415,.393,.344),gravel);
+        silt*=.67+.39*litter+.33*wav-.19*wet;
+        beach=mix(beach,silt,.86*riverbed);
         beach*=1.-wet*vec3(.344,.324,.271);
         albedo=mix(albedo,beach,coast);
         if(uv.x<0.){
             float caustic=abs(layer(st*1.12+phase*.24)+layer(st*1.24-phase*.26)-1.);
-            albedo+=.43*(1.-smoothstep(.004,.055,caustic))*exp(uv.x*.12);
+            albedo+=.43*(1.-.66*riverbed)*(1.-smoothstep(.004,.055,caustic))*exp(uv.x*.12);
         }
     }
     // Two scales hide the repeat. The packed slope moves the small
@@ -411,7 +448,7 @@ vec3 sandstone(inout vec3 n,float dist){
     float strength=mix(.438,.89,soil)*(1.-smoothstep(13.,51.,dist));
     if(radius>0.){
         strength*=mix(.79,1.,smoothstep(.2,2.9,uv.x));
-        strength*=1.08+.13*cold;
+        strength*=1.08+.13*cold+.29*riverbed;
     }
     strength*=(1.-.91*snowCover)*(1.-cold*.78*cliff);
     vec3 bump=vec3(grad.x,dot(grad,vec2(.29,.51)),grad.y);
@@ -444,6 +481,7 @@ vec3 sandstone(inout vec3 n,float dist){
     // trees, pale shell fragments on the coast and dark scree in the hills.
     vec3 chips=mix(vec3(.051,.043,.038),vec3(.137,.074,.016),grassland);
     chips=mix(chips,vec3(.116,.104,.082),coast);
+    chips+=vec3(.108,.115,.126)*riverbed;
     vec3 tint=mix(vec3(.447,.421,.39),vec3(.358,.329,.223),grassland);
     albedo+=strength*(tint*mineral+grit*chips
                       +sediment*mix(vec3(.105,.119,.064),vec3(.21,.146,.082),sandCover));
@@ -472,6 +510,16 @@ vec3 sandstone(inout vec3 n,float dist){
     }
     float carved=1.-.28*erosion.x*(.36+.64*cliff)-.263*erosion.z;
     albedo*=mix(max(.24,veinLight)*carved*(1.+.16*erosion.y),1.,snowCover);
+    if(radius>0.){
+        // Runoff and recessed joints stay green longer. Keep the tidal
+        // strip, exposed faces, cold slopes and snowfields clear.
+        float damp=smoothstep(.47,.76,uv.z)*smoothstep(.33,.54,uv.y)*(1.-snowCover);
+        float ledge=smoothstep(.03,.57,bedNormal.y);
+        float growth=.51*rough+.31*wav+.18*slots+.28*mineral+.13*erosion.x+.11*cleft;
+        growth+=.17*erosion.z-.14*(1.-ledge)-.11*groove;
+        forestFloor(albedo,n,dist,damp*smoothstep(.24,1.63,uv.x)*(.41+.59*ledge),
+                    growth,smoothstep(.64,.91,bedNormal.y),uv.x);
+    }
     if(tireRegion.z>0. && dist<40.){
         vec2 trackUV=.5+(pos.xz-tireRegion.xy)*tireRegion.z;
         float bare=(1.-smoothstep(.22,.62,stone))*(1.-smoothstep(.11,.31,steep));
@@ -797,6 +845,10 @@ void shadeScene(){
         albedo*=mix(vec3(.68,.69,.73),vec3(1.08,1.055,1.01),rise);
         float patina=smoothstep(.45,.69,mat.y)*smoothstep(.59,.75,grit+.15*(chip.b-.5));
         albedo=mix(albedo,vec3(.206,.251,.129),patina*boulder*.61*(1.-snowCover));
+        float level=eyeHeight+pos.y-eye.y;
+        float upper=smoothstep(-.16,.73,norm.y+.25*crack);
+        float wet=humidAir*boulder*(1.-snowCover)*smoothstep(.03,.46,level);
+        forestFloor(albedo,n,d,wet,.67*grit+.33*chip.b+.18*upper-.11*rise,0.,level);
     }else if(mat.x<2.5){
         n=normalize(vec3(n.x*.64,.64+abs(n.y),n.z*.64));
         albedo=mix(vec3(.224,.36,.318),vec3(.725,.63,.347),mat.y)*mat.z;
@@ -1535,20 +1587,23 @@ void shadeScene(){
             float nearEye=1.-smoothstep(1.8,6.,d);
             float angle=atan(p.y,p.x+.0001);
             float striae=.058*sin(29.*angle+r*5.)+.047*sin(47.*angle-r*4.);
-            vec3 iris=mix(vec3(.711,.461,.242),vec3(.252,.501,.426),
-                          smoothstep(.38,.91,r+nearEye*striae));
-            iris*=.47+.72*smoothstep(-.46,.78,-p.y)+striae*nearEye;
-            iris=mix(iris,vec3(.112,.118,.092),smoothstep(.76-aa,.95+aa,r));
-            iris=mix(vec3(.058,.045,.049),iris,smoothstep(.43-aa,.48+aa,r));
+            float pool=smoothstep(-.55,.81,-p.y+striae*nearEye);
+            vec3 iris=mix(vec3(.039,.098,.203),vec3(.106,.617,.839),pool);
+            iris+=vec3(.064,.126,.145)*smoothstep(.32,.68,r)*pool;
+            iris=mix(iris,vec3(.052,.071,.157),smoothstep(.75-aa,.98+aa,r));
+            iris=mix(vec3(.023,.038,.097),iris,smoothstep(.41-aa,.52+aa,r));
             vec3 filterColor=mix(iris,vec3(1.),smoothstep(.99-aa,.99+aa,r));
             vec2 skyPoint=p-vec2(-.295,.29);
             float spot=exp(-dot(skyPoint,skyPoint)*53.);
             vec2 lowerPoint=p-vec2(.415,-.43);
             spot+=.21*exp(-dot(lowerPoint,lowerPoint)*88.);
+            spot+=.24*exp(-dot(skyPoint,skyPoint)*22.)+.42*exp(-dot(lowerPoint,lowerPoint)*44.);
             float lens=pow(glint,128.)*light;
             // Soft reflection of the sky across the upper cornea.
             float skyArc=smoothstep(.02,.39,p.y+.23*p.x*p.x)*(1.-smoothstep(.66,1.,r));
             vec3 reflection=vec3(.072,.106,.144)*skyArc*nearEye*(.25+.75*shade);
+            rgb=mix(rgb,albedo*vec3(.99,.954,.985),.49*climate.x);
+            reflection+=vec3(.045,.106,.178)*skyArc*nearEye;
             rgb*=filterColor*(.71+.29*nearEye);
             finish=reflection+filterColor*(finish+.12*albedo*nearEye)+nearEye*
                    vec3(.86,.94,1.)*(.853*spot+.15*lens+.023*shade);
@@ -1559,28 +1614,27 @@ void shadeScene(){
             finish+=mix(vec3(.19,.27,.33),albedo,.51)*(.067+.43*polish+.33*nap)
                     +tint*(shine+.36*pow(glint,10.)*light+.22*edge);
         }else if(uv.z>4.5){
-            // A band of diffuse sheen across each lock, perpendicular to
-            // the strand. Project the root-to-tip derivative onto the
-            // smooth tangent plane to blend the highlights between rings.
-            vec3 tangent=dFdy(pos)*dFdx(p.x)-dFdx(pos)*dFdy(p.x);
-            tangent-=n*dot(n,tangent);
-            tangent*=inversesqrt(max(1.e-18,dot(tangent,tangent)));
-            // Fine strands wander slightly across the larger locks. Cull
-            // each scale by its footprint before it can sparkle in motion.
-            float strandWidth=fwidth(p.x);
-            float locks=noise(p*vec2(84.,7.))-.5;
-            vec2 comb=p+vec2(.0017*locks,0.);
-            float fibers=(noise(comb*vec2(416.,12.))-.5)*(1.-smoothstep(.0009,.0029,strandWidth));
-            float thread=(noise(comb*vec2(1192.,19.))-.5)*(1.-smoothstep(.00032,.00091,strandWidth));
-            float parallel=dot(tangent,halfDir)+.117*fibers+.061*locks;
-            float silk=exp(-6.7*parallel*parallel);
-            float bend=dot(tangent,-ray);
-            float gloss=exp(-7.1*bend*bend);
-            rgb*=.976+detail*(.254*fibers+.168*thread+.134*locks);
-            float ribbon=smoothstep(.34,.73,silk)*(.31+.69*noise(p*vec2(51.,5.)));
-            finish+=tint*((.066+detail*(.092*fibers+.038*thread))*silk*lit+.119*edge)
-                   +vec3(.065,.042,.038)*ribbon*(.22+.78*lit);
-            finish+=vec3(.98,.649,.49)*(.038+.042*fibers)*gloss*(.3+.7*shade);
+            // Painted grooves follow the sweep UVs, so the bands turn
+            // with each curl instead of sliding across the animated hair.
+            float bend=sin(43.*p.y+11.*p.x);
+            float flow=p.x+.0029*bend+.0019*sin(69.*p.y-36.*p.x);
+            float groove=flow*349.+1.34*sin(171.*p.x+19.*p.y)+.65*sin(97.*p.y);
+            float cut=1.-smoothstep(.0,.45,1.-cos(groove));
+            float turn=.5+.5*cos(groove-1.16);
+            float stroke=turn*turn*turn*(.59+.41*sin(113.*p.x+41.*p.y));
+            float path=flow*836.+1.02*sin(207.*p.x+54.*p.y);
+            float fine=(.5+.5*cos(path))*(.5+.5*sin(58.*p.y+2.1*groove));
+            float width=fwidth(p.x);
+            float band=(.116*stroke-.123*cut)*(1.-smoothstep(.0016,.005,width));
+            band+=(.072*fine-.018)*(1.-smoothstep(.00063,.0023,width));
+            // A broad sky return keeps the valleys warm and translucent.
+            // Concentrate reflected light on the ridges, away from roots.
+            float key=smoothstep(-.55,1.05,nl)*(.36+.64*light);
+            vec3 wash=mix(vec3(.76,.69,.728),vec3(.978,.978,.994),shade);
+            vec3 base=albedo*(wash+.115*key*tint)*(1.-.26*cover);
+            rgb=mix(rgb,base,.875*climate.x)*(1.+detail*band);
+            finish=vec3(1.,.86,.774)*(.025+.034*key+.052*edge+.036*stroke*detail)
+                  +vec3(.069,.061,.082)*nap;
         }else if(uv.z>3.5){
             // Soft sky fill on skin below a hat and warm transmitted light
             // at the terminator. Retain contrast on the dark brows and lids.
@@ -1597,9 +1651,21 @@ void shadeScene(){
             skinLight+=vec3(.028,.031,.049)*shade+.034*frontFill*albedo;
             vec3 hot=max(skinLight-.714,vec3(0.));
             skinLight+=hot/(1.+2.9*hot)-hot;
+            // Broad diffuse return over the sculpted planes. Retain the
+            // painted value of the lid and lip lines in direct sunlight.
+            vec3 fillLight=albedo*mix(vec3(.73,.61,.643),vec3(1.,.965,.982),shade);
+            skinLight=mix(skinLight,fillLight,.51);
             rgb=mix(rgb,skinLight,.91*skin*climate.x);
             finish+=skin*(tint*(.023*pow(glint,47.)+.019*pow(glint,12.))*light+
                     vec3(.054,.021,.013)*softKey.r*(1.-softKey.b)*light+.052*tint*edge);
+        }else if(uv.z>1.0625 && uv.z<1.375){
+            // Fine jersey on the shirt and soft fleece on the turned hood.
+            float fleece=step(1.19,uv.z);
+            vec3 bounce=mix(vec3(.71,.627,.622),vec3(.978,.976,.984),shade);
+            float weave=(noise(p*321.)-.5)*(1.-smoothstep(.001,.004,fwidth(p.x)));
+            rgb=mix(rgb,albedo*bounce*(1.-.25*cover),(.43+.33*fleece)*climate.x);
+            rgb*=1.+.041*weave*detail;
+            finish=tint*(.044*edge+.028*lit);
         }else if(uv.z>.5){
             float wear=layer(p*vec2(58.,39.))-.5;
             vec2 footprint=fwidth(p);
@@ -1636,6 +1702,15 @@ void shadeScene(){
         float fresnel=pow(1.-clamp(abs(dot(ray,n)),0.,1.),3.);
         rgb+=climate.x*vec3(.89,.97,.83)*(.162*glossy*light+.062*fresnel*(1.-canopy))*wax;
         rgb*=.893+.107*exposure;
+        // Deeper shade at the base of a spray, thin yellow-green tips in
+        // canopy gaps. Leave flowers, submerged blades and snow alone.
+        if(humidAir>0. && ((mat.x>=12. && mat.x<19.) || (mat.x>=24. && mat.x<27.))){
+            float thin=exposure*exposure*light;
+            float green=smoothstep(.0,.15,albedo.g-albedo.r);
+            float growth=humidAir*green*climate.x;
+            rgb*=1.-growth*(1.-thin)*vec3(.17,.12,.23);
+            rgb+=growth*thin*albedo*vec3(.43,.18,.034)*(.43+facingSun);
+        }
         if(mat.x>=25.&&mat.x<27.){
             rgb+=climate.x*(1.-light)*(.061*albedo+vec3(.015,.009,.019));
         }
@@ -1803,8 +1878,10 @@ void shadeScene(){
     float relative=eyeHeight+.5*v.y+.125*dot(v.xz,v.xz)/max(1.,radius);
     float basin=1.-smoothstep(45.,202.,relative);
     float mist=basin*(.00061+.00103*alpineAir+.0019*weather.x);
+    mist+=humidAir*.0022*(1.-smoothstep(156.,288.,relative))*(1.-cityCover);
     float scattered=(1.-exp(-metres*mist))*exp(-metres*.00139);
     vec3 haze=mix(air,vec3(.726,.81,.828),.59*climate.y);
+    haze=mix(haze,vec3(.648,.768,.717)+.19*facing*facing,.57*humidAir);
     rgb=mix(rgb,haze,scattered*climate.x*(city?.27:1.));
     // Thin warm air separates rows of buildings in the middle distance.
     float aerial=climate.x*smoothstep(8.,116.,d)*(1.-smoothstep(145.,395.,d))*(1.-rain);

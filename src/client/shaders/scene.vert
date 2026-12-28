@@ -14,6 +14,7 @@ uniform float aspect,scale;
 uniform vec3 principal;
 out vec3 pos,norm,mat,uv;
 out vec3 erosion;
+out float river;
 out vec4 groundTint;
 // See groundCoords in mesh.cpp. Unpack before interpolation across a patch.
 vec3 groundChannels(float value){
@@ -25,6 +26,12 @@ void main(){
     erosion=paint.rgb;
     pos=plantPosition(position,material.x,coords.z,phase,weather);norm=normal;mat=material;uv=coords;
     groundTint=vec4(0.);
+    river=0.;
+    if(material.x<.5){
+        float code=floor(.5*material.y);
+        mat.y-=2.*code;
+        river=code/255.;
+    }
     if(material.x<.5 && coords.y<-.5){
         vec3 fields=groundChannels(coords.z);
         uv.yz=fields.xy;

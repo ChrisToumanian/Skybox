@@ -15,7 +15,7 @@ void Mesh::triangle(Vec a, Vec b, Vec c, Vec mat) {
 namespace {
 struct Point {
     Vec pos;
-    double wash, rock, height, heat, moisture, dune;
+    double wash, rock, height, heat, moisture, dune, river;
     Float3 pigment{};
     float snow = -1.f;
 };
@@ -74,7 +74,8 @@ void erode(const Point* grid, int stride, int size, float step, Inside inside, R
 Point ground(const Planet& p, const Chart& chart, double x, double z) {
     Vec n = unit(chart.toWorld({x, 0, z}));
     Sample s = sample(p, n);
-    Point point{chart.toLocal(n * (p.radius + s.height)), s.wash, s.rock, s.height, s.heat, s.moisture, s.dune};
+    Point point{chart.toLocal(n * (p.radius + s.height)), s.wash, s.rock, s.height, s.heat, s.moisture,
+                s.dune, s.river};
     if (s.latitude >= 0.) {
         const auto cover = groundCover::surfaceAt(s);
         point.pigment = cover.color;
@@ -100,6 +101,7 @@ Float3 groundCoords(const Point& p) {
 void stitch(Point& v, const Point& a, const Point& b) {
     v.pos = (a.pos+b.pos)*.5;
     v.height = (a.height+b.height)*.5;
+    v.river = (a.river+b.river)*.5;
     if (v.snow < 0.f) return;
     v.pigment = (Vec(a.pigment)+Vec(b.pigment))*.5;
     v.snow = (a.snow+b.snow)*.5f;
@@ -622,7 +624,10 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                 Vec along = point(i + 1, j + 1).pos - point(i - 1, j - 1).pos;
                 Vec across = point(i + 1, j - 1).pos - point(i - 1, j + 1).pos;
                 Vec n = unit(cross(z * 2 + along - across, x * 2 + along + across));
-                mesh.vertices.push_back({v.pos, n, {.25*v.dune, v.wash, v.rock}, groundCoords(v)});
+                // Wash lies in [0,1]. Put the river byte above it in the
+                // same float and decode in scene.vert before interpolation.
+                double channels=v.wash+2.*int(v.river*255.+.5);
+                mesh.vertices.push_back({v.pos, n, {.25*v.dune, channels, v.rock}, groundCoords(v)});
                 if (weathered) {
                     auto& c = runoff[(j+extent)*size+i+extent];
                     double border = std::min(extent-std::max(abs(i),abs(j)),
@@ -705,6 +710,20 @@ WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared) {
     return {perch.root.id,root + northFrame(unit(root)).world(tip)};
 }
 
+void RiverMask::build(const Planet& p, const Chart& chart, Vec center) {
+    auto snap=[](double v) { return (floor(v/spacing)+.5)*spacing; };
+    region={snap(center.x),snap(center.z),1./(size*spacing)};
+    if (!p.ocean || !p.continents) {
+        values.fill(0);
+        return;
+    }
+    for (int j=0; j<size; ++j) for (int i=0; i<size; ++i) {
+        Vec point{region.x+(i+.5-size*.5)*spacing,0.,region.y+(j+.5-size*.5)*spacing};
+        auto s=sample(p,unit(chart.toWorld(point)));
+        values[j*size+i]=uint8_t(255.*s.river+.5);
+    }
+}
+
 Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants& cleared) {
     Landscape result{chart, center, {}, {}};
     Mesh& mesh = result.terrain;
@@ -721,6 +740,7 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants&
     };
     auto distantRings=std::async(std::launch::async,rings,8.,64.,129000);
     auto middleRings=std::async(std::launch::async,rings,2.,4.,95000);
+    result.rivers.build(p,chart,center);
     groundRings(mesh,p,chart,center,fineStep,1.);
     scatter(mesh, p, chart, center, 1.05, 35, 0, cleared);
     scatter(mesh, p, chart, center, scenery::boulderGrid, 171, scenery::boulderLayer, cleared);

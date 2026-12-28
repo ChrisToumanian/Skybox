@@ -12,6 +12,41 @@ static void require(bool condition, const char* problem) {
         throw std::runtime_error(problem);
 }
 
+static void riverMaskCheck() {
+    Planet p;
+    p.radius=12750.;
+    Vec n=unit({-.40039106487028,.41851455549657,-.81518866651197});
+    Chart chart{northFrame(n),surface(p,n)};
+    auto landscape=buildLandscape(p,chart,{});
+    const auto& a=landscape.rivers;
+    constexpr int side=RiverMask::size;
+    auto site=sample(p,n);
+    // Sample at the origin using the same texel-centre convention as GL.
+    int x=int((.5-a.region.x*a.region.z)*side);
+    int z=int((.5-a.region.y*a.region.z)*side);
+    require(x>=0 && x<side && z>=0 && z<side,"river region does not cover origin");
+    const auto center=a.values[z*side+x];
+    require(site.river>.1 && std::abs(center/255.-site.river)<.002,
+            "river texture missed the bank at the chart origin");
+    bool found=false;
+    for (const auto& v:landscape.terrain.vertices) {
+        if (v.material.x>=.5 || Vec(v.normal).length2()<.9 || Vec(v.pos).length2()>1.e-8) continue;
+        double code=std::floor(.5*v.material.y);
+        require(code==center && std::abs(v.material.y-2.*code-site.wash)<.00002,
+                "water and bank channels disagree or changed the wash");
+        found=true;
+        break;
+    }
+    require(found,"no terrain at the river sample");
+    RiverMask b;
+    b.build(p,chart,{9.,0.,-4.});
+    for (int j=0; j<side-1; ++j) for (int i=1; i<side; ++i)
+        require(a.values[j*side+i]==b.values[(j+1)*side+i-1],"river texture moved with camera");
+    p.ocean=false;
+    b.build(p,chart,{});
+    for (auto v:b.values) require(!v,"stale river texture on dry planet");
+}
+
 // Exercise the near/far split off the chart origin and both sides of a
 // change in ring width. A triangle must never reference the hollow part
 // of a coarser ring or an empty vertex after the worker results are joined.
@@ -516,6 +551,7 @@ int main(int argc, char** argv) {
         }
         for (int n : samples)
             require(n > 500 && n < 120000, "missing foliage cutout");
+        riverMaskCheck();
         landscapeCheck();
         groundFloraCheck();
         climateFloraCheck();

@@ -188,6 +188,14 @@ struct Ui::Brand {
         for (auto& v : mesh.vertices) {
             Vec n=v.normal, tint=v.material;
             tint.x-=5;
+            // This thumbnail bypasses the scene shader. Sample the iris
+            // in the same coordinates so the eyes still read at icon size.
+            if (v.uv.z==7.f) {
+                double r=std::hypot(v.uv.x,v.uv.y);
+                Vec iris=Vec{.045,.089,.184}+Vec{.064,.44,.62}*
+                    (smooth(.38,.62,r)*(1.-smooth(.73,1.,r))*smooth(-.56,.82,-v.uv.y));
+                tint=iris+(tint-iris)*smooth(.89,1.07,r);
+            }
             double shade=.56+.55*max(0.,dot(n,key))+.11*n.y;
             double glint=std::pow(max(0.,dot(n,rim)),3);
             v.material=tint*shade+Vec{.23,.183,.14}*glint+Vec{.017,.022,.034};
@@ -252,6 +260,9 @@ struct Layout {
         Y = H * .69f;
     }
     static constexpr float swatchStep = 26, paletteSide = 3*swatchStep+12, columnPitch = 66;
+    static constexpr float gridTop = 64, rowPitch = 88, gridHeight = rowPitch * UiState::visibleRows - 3;
+    static constexpr float bagFooter = gridTop + gridHeight + 9, bagHeight = bagFooter + 39;
+    static_assert(68 + 43 * (ClothingTab - InventoryTab) + 40 <= bagFooter);
     static constexpr float guideWidth = 368;
     RectF keyboardKey(int id) const {
         const float x=W*.5f-280, y=H*.5f-88;
@@ -283,7 +294,7 @@ struct Layout {
     }
     static RectF inventorySlot(float x, float y, int cell) {
         return {x + 91 + columnPitch * (cell % UiState::columns),
-                y + 80 + 88 * (cell / UiState::columns), 60, 85};
+                y + gridTop + rowPitch * (cell / UiState::columns), 60, rowPitch - 3};
     }
     RectF variantTile(const UiState& a) const {
         const float x=a.variantX/s, y=a.variantY/s;
@@ -379,17 +390,17 @@ struct Layout {
             }
         }
         if (a.catalog()) {
-            float x = W-550, y = H-550;
+            float x = W-550, y = std::max(12.f, H-141-bagHeight);
             if (id == ClosePanel) return {x+481, y+10, 34, 34};
             if (id == PanelBody)
-                return {x, y, 526, 409};
+                return {x, y, 526, bagHeight};
             if (id >= InventoryTab && id <= ClothingTab)
                 return {x + 10, y + 68 + 43 * (id - InventoryTab), 40, 40};
             if (id == ScrollTrack && a.overflow() > 0)
-                return {x + 497, y + 80, 14, 261};
+                return {x + 497, y + gridTop, 14, gridHeight};
             if (isItem(id)) {
                 int index = id - Item, cell = -1;
-                if (a.category >= BuildingTab && a.category <= FunctionalTab && index <= materialCount)
+                if (a.materialCategory() && index <= materialCount)
                     cell = a.buildRow(index - 1);
                 if (a.category == EquipmentTab) {
                     if (index == flashlightItem) cell = 0;
@@ -729,7 +740,7 @@ struct Paint : Layout {
                   on ? accent : ivory,L"Segoe UI Semibold",true);
         }
     }
-    void categoryIcon(int id, float x, float y, DWORD ink) {
+    void categoryIcon(int id, float x, float y, DWORD ink, DWORD background = 0xff2b2d30) {
         auto state = g.Save();
         g.TranslateTransform(x,y);
         if (id == InventoryTab) {
@@ -759,6 +770,16 @@ struct Paint : Layout {
                 line(side*8,-4,side*8,1,ink,2);
                 line(side*8,5,side*9,10,ink,2.5f);
             }
+        } else if (id == VehiclesTab) {
+            // Front view with an open windscreen, headlamps and two tyres.
+            poly({{-11,0},{-8,-8},{-6,-10},{6,-10},{8,-8},{11,0}},ink);
+            poly({{-8,-1},{-6,-7.5f},{6,-7.5f},{8,-1}},background);
+            box({-12,-1,24,9},2,ink);
+            for (float side : {-1.f,1.f}) {
+                box({side*8-2,6,4,5},1,ink);
+                circle(side*8,3,1.8f,background);
+            }
+            box({-4,3,8,2},1,background);
         } else if (id == EquipmentTab) {
             g.RotateTransform(42);
             box({-7,-12,14,4}, 1, ink);
@@ -1054,7 +1075,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.16.0", W - L - 89, H - 43, 13, ivory,
+        label("0.17.0", W - L - 89, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1619,7 +1640,7 @@ struct Paint : Layout {
         const auto bounds = rect(PanelBody, a);
         const float x = bounds.X, y = bounds.Y;
         constexpr const char* categories[] = {"Inventory", "Building", "Decorations", "Foliage", "Functional",
-                                              "Equipment", "Clothing"};
+                                              "Vehicles", "Equipment", "Clothing"};
         static_assert(std::size(categories) == ClothingTab - InventoryTab + 1);
         constexpr DWORD cyan = 0xff92ddea, grey = 0xffc3c8cc;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
@@ -1631,12 +1652,13 @@ struct Paint : Layout {
         label(categories[a.category-InventoryTab],x+158,y+29,14,grey,bold);
         closeIcon(a,ClosePanel);
         line(x+1,y+55,bounds.GetRight()-1,y+55,0x38000000,1);
-        line(x+58,y+55,x+58,y+370,0x38000000,1);
+        line(x+58,y+55,x+58,y+bagFooter,0x38000000,1);
         for (int id = InventoryTab; id <= ClothingTab; ++id) {
             auto r = rect(id,a);
             bool active = id == a.category, over = a.hover == id;
-            if (active || over) box(r,5,active ? 0xff334a52 : 0xff3b3e41);
-            categoryIcon(id, r.X+20, r.Y+21, active || over ? 0xffffffff : 0xffb4b7b9);
+            DWORD background = active ? 0xff334a52 : over ? 0xff3b3e41 : 0xff2b2d30;
+            if (active || over) box(r,5,background);
+            categoryIcon(id, r.X+20, r.Y+21, active || over ? 0xffffffff : 0xffb4b7b9, background);
         }
         int count = a.items();
         const int filled=std::max(0,count-a.scroll*UiState::columns);
@@ -1700,10 +1722,10 @@ struct Paint : Layout {
             box({r.X+5, r.Y+(r.Height-size)*a.scroll/a.overflow(), 4, size}, 2,
                 a.hover == ScrollTrack ? cyan : 0xff9da1a5);
         }
-        line(x+1,y+370,bounds.GetRight()-1,y+370,0x38000000,1);
+        line(x+1,y+bagFooter,bounds.GetRight()-1,y+bagFooter,0x38000000,1);
         if (detail.size()>36) detail=detail.substr(0,33)+"...";
-        label(detail, x+17,y+390,13,cyan,bold);
-        label(std::to_string(count)+(count==1 ? " item" : " items"),x+477,y+390,13,grey,bold,true);
+        label(detail, x+17,y+bagFooter+20,13,cyan,bold);
+        label(std::to_string(count)+(count==1 ? " item" : " items"),x+477,y+bagFooter+20,13,grey,bold,true);
         if (a.hover >= InventoryTab && a.hover <= ClothingTab && !a.dragging()) {
             auto tab = rect(a.hover,a);
             float cx = tab.GetRight()+56, cy = tab.Y+21;

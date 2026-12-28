@@ -15,6 +15,8 @@ uniform int aa;
 out vec4 color;
 uniform sampler2D grain;
 uniform float phase,radius,altitude,aspect;
+uniform sampler2D riverMap;
+uniform vec3 riverRegion;
 uniform vec3 rightDir,upDir,front,sun,eye,radial,climate,weather;
 
 float luma(vec3 c){return dot(c,vec3(.27,.62,.11));}
@@ -102,6 +104,13 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     if(!under&&t>=d)return base;
     if(t<d)waterDepth=t;
     vec2 p=eye.xz+ray.xz*t;
+    // Look up the channel at the water surface, regardless of what is
+    // visible beneath it. Underwater the camera can be far from the exit.
+    vec2 site=under ? eye.xz : p;
+    vec2 field=(site-riverRegion.xy)*riverRegion.z;
+    float pool=smoothstep(.03,.73,textureLod(riverMap,.5+field,0.).r)
+              *(1.-smoothstep(45.,100.,distance(site,eye.xz)))
+              *(1.-smoothstep(.45,.495,max(abs(field.x),abs(field.y))));
     // Metres covered by a pixel along the water plane. At grazing
     // angles the same wave occupies far fewer pixels than at our feet.
     float footprint=2.*scale*t/(float(textureSize(sceneTex,0).y)*max(.018,abs(dy)));
@@ -110,7 +119,7 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     vec2 a=vec2(e,0),b=a.yx;
     vec2 slope=vec2(swell(p+a)-swell(p-a),swell(p+b)-swell(p-b));
     slope+=vec2(smallWave(p+a)-smallWave(p-a),smallWave(p+b)-smallWave(p-b))*(.65*rippleFit);
-    slope*=1.-smoothstep(37.,135.,t);
+    slope*=(1.-smoothstep(37.,135.,t))*(1.-.43*pool);
     slope+=.17*e*(1.-smoothstep(100.,365.,t))*vec2(noise(p*.132+phase*.15)-.5,noise(p*.18-phase*.12)-.5);
     vec3 n=normalize(radial+vec3(-slope.x,0.,-slope.y)/(2.*e));
     vec3 refl=reflect(ray,n);
@@ -119,10 +128,14 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     vec2 shift=vec2(dot(n-radial,rightDir),dot(n-radial,upDir))*vec2(.021,.033);
     vec2 distorted=clamp(uv+shift,.001,.999);
     vec3 through=textureLod(sceneTex,distorted,0.).rgb;
+    // Sheltered green water over a visible bed. Use the same absorption
+    // colours on both sides of the surface and fade into open water.
     vec3 deep=mix(vec3(.009,.052,.096),vec3(.029,.245,.346),day);
+    deep=mix(deep,vec3(.023,.163,.144)*(.28+.72*day),pool);
     if(under){
         float distanceInWater=min(d,t);
         vec3 surface=mix(vec3(.075,.329,.363),vec3(.375,.793,.834),smoothstep(.36,.95,dy+n.x*.13));
+        surface*=mix(vec3(1.),vec3(.89,.91,.69),pool);
         surface+=vec3(.74,.82,.72)*pow(max(dot(ray,sun),0.),38.);
         surface*=.21+.79*day;
         if(t<d)base=surface;
@@ -137,7 +150,7 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
             float net=exp(-18.*curve*curve);
             base+=glow*(1.-smoothstep(5.,24.,d))*(.19+.46*net)*sqrt(max(base,vec3(0.)))*vec3(.75,.95,1.);
         }
-        vec3 extinction=exp(-distanceInWater*vec3(.184,.081,.067));
+        vec3 extinction=exp(-distanceInWater*mix(vec3(.184,.081,.067),vec3(.22,.11,.169),pool));
         vec3 c=mix(deep,base*vec3(.86,1.04,1.09),extinction);
         float shafts=noise(ray.xz*vec2(11.,2.)+eye.xz*.09+phase*.16);
         c+=vec3(.06,.19,.167)*shafts*shafts*smoothstep(-.62,.78,dy)*day;
@@ -145,10 +158,11 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     }
     float thickness=max(0.,d-t);
     float vertical=thickness*max(.046,-dy);
-    vec3 shallow=vec3(.116,.527,.521)*(.23+.77*day);
-    vec3 body=mix(shallow,deep,1.-exp(-thickness*.123));
+    vec3 shallow=mix(vec3(.116,.527,.521),vec3(.174,.365,.198),pool)*(.23+.77*day);
+    vec3 body=mix(shallow,deep,1.-exp(-thickness*(.123+.119*pool)));
     if(depth(distorted)>t*dot(ray,front))base=mix(base,through,.64*smoothstep(.1,1.,thickness));
-    vec3 sea=mix(body,base,exp(-thickness*vec3(.69,.28,.25)));
+    vec3 absorption=mix(vec3(.69,.28,.25),vec3(.47,.207,.33),pool);
+    vec3 sea=mix(body,base,exp(-thickness*absorption));
     vec3 sky=mix(vec3(.96,.677,.566),vec3(.594,.786,.94),climate.y);
     sky=mix(sky,vec3(.263,.424,.649),smoothstep(.0,.86,refl.y));
     sky=mix(vec3(.054,.087,.169),sky,day);
@@ -165,7 +179,7 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     float farBank=depth(clamp(q,.001,.999));
     float valid=inside*smoothstep(t*.83,t*1.19,farBank)*(1.-smoothstep(1900.,4000.,farBank));
     vec3 reflection=textureLod(sceneTex,clamp(q,.001,.999),0.).rgb;
-    sky=mix(sky,reflection,.38*valid*(1.-smoothstep(.25,1.4,footprint)));
+    sky=mix(sky,reflection,(.38+.32*pool)*valid*(1.-smoothstep(.25,1.4,footprint)));
     vec3 c=mix(sea,sky,clamp(fresnel+.05*ripple,0.,1.));
     float rough=smoothstep(8.,108.,t);
     float gloss=(1.-rough*.69)*pow(sunlit,mix(548.,138.,rough));
@@ -195,7 +209,7 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
                 wall=.5*wall+.25*(textureLod(sceneTex,clamp(v+vec2(.002,.006),.001,.999),0.).rgb+
                                      textureLod(sceneTex,clamp(v-vec2(.002,.006),.001,.999),0.).rgb);
                 reflectedBank*=1.-smoothstep(.09,.48,footprint);
-                float intensity=(.30+.37*fresnel+.14*ripple)*reflectedBank;
+                float intensity=(.30+.37*fresnel+.14*ripple+.12*pool)*reflectedBank;
                 c=mix(c,wall*vec3(.95,.936,.87),intensity);
                 break;
             }
@@ -211,7 +225,7 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     foam+=.29*(1.-smoothstep(.011,.096,abs(edge-.245)))*crest;
     // Narrow pilings and boats interrupt the water without a surf line.
     float bank=terrain(surfaceTag) ? 1. : 0.;
-    foam*=bank*(1.-smoothstep(14.,49.,t))*smoothstep(0.,.065,vertical);
+    foam*=bank*(1.-smoothstep(14.,49.,t))*smoothstep(0.,.065,vertical)*(1.-.82*pool);
     c=mix(c,vec3(.858,.926,.882)*(.19+.69*day),foam*(.38+.22*weather.x));
     return mix(c,sky,smoothstep(135.,2100.,t)*.68);
 }

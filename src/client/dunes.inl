@@ -36,18 +36,18 @@ if (std::ifstream plan{folder/"dunes.plan"};plan) {
             const auto axes=orient(start,bow);
             blocks.push_back({1,surface(planet,start)+start*car.half.y,axes,1.,44,3});
             view.body.foot=base-site.forward(yaw)*distance+axis*.91;
-            view.vehicleLights[1]=false;
+            view.vehicleLights[1]=automaticHeadlights(dot(sunlight(hourAt(planet,view.seconds)),axis));
         }
         renderer->reset(planet,view.body,blocks);
         if (!blocks.empty()) {
-            auto& jeep=blocks.front();
-            auto driver=Body{orient(jeep.axes.y,jeep.axes.x*-1.),jeep.center};
-            driver.velocity=jeep.axes.z*10.;
+            auto& trail=blocks.front();
+            auto driver=Body{orient(trail.axes.y,trail.axes.x*-1.),trail.center};
+            driver.velocity=trail.axes.z*10.;
             // Run the normal suspension, track sampling and fade pass.
             for (int step=0;step<90;step++) {
                 Motion control;
                 control.strafe=step<9 ? -1 : step<19 ? 1 : 0;
-                drive(driver,jeep,control,planet,blocks);
+                drive(driver,trail,control,planet,blocks);
                 view.seconds+=tick;
                 if (step%6==0) draw();
             }

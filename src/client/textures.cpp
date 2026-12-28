@@ -82,6 +82,48 @@ std::vector<uint8_t> clouds() {
     return result;
 }
 
+// A two-metre tile of overlapping cushions. Store the relief separately
+// from the litter so the same moss can climb a rock without stuck leaves.
+std::vector<uint8_t> moss() {
+    Random rng{79213};
+    Field height(pixels,.54f), leaves(pixels);
+    billows(height, 14, .41f, rng);
+    billows(height, 39, .29f, rng);
+    billows(height, 106, .18f, rng);
+    octave(height, 7, .31f, rng);
+    for (auto& h : height) h += .15f*(rng.next()-.5f);
+
+    // Each little drift shares a prevailing direction. Pointed blades
+    // have a curved midrib and a darker half folded away from the light.
+    for (int group=0; group<34; ++group) {
+        float cx=rng.next()*size, cy=rng.next()*size, wind=6.283185f*rng.next();
+        for (int i=0; i<5; ++i) {
+            int x0=int(cx+72*rng.next()), y0=int(cy+72*rng.next());
+            float angle=wind+3.7f*rng.next(), a=cosf(angle), b=sinf(angle);
+            float length=5+12*rng.next(), width=length*(.19f+.29f*rng.next());
+            float tone=.49f+.46f*rng.next(), curl=.9f*rng.next()-.45f;
+            int span=int(length)+1;
+            for (int y=-span; y<=span; ++y) for (int x=-span; x<=span; ++x) {
+                float t=(x*a+y*b)/length;
+                float s=(y*a-x*b)/width+curl*(1-t*t);
+                float edge=(1-t*t)*(1-.26f*t)-fabsf(s);
+                if (edge<=0) continue;
+                float fold=fabsf(s)<.09f ? 1.16f : s<0 ? .72f : 1.f;
+                leaves[at(x0+x,y0+y)]=tone*fold*std::min(1.f,edge*width);
+            }
+        }
+    }
+    std::vector<uint8_t> result(4*pixels);
+    for (int y=0; y<size; ++y) for (int x=0; x<size; ++x) {
+        int k=at(x,y);
+        result[4*k]   = byte(.5f+height[at(x-1,y)]-height[at(x+1,y)]);
+        result[4*k+1] = byte(.5f+height[at(x,y-1)]-height[at(x,y+1)]);
+        result[4*k+2] = byte(height[k]);
+        result[4*k+3] = byte(leaves[k]);
+    }
+    return result;
+}
+
 std::vector<uint8_t> ground() {
     Random rng{139369};
     Field grit(pixels), height(pixels), tone(pixels, .5f);

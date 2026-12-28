@@ -32,11 +32,20 @@ struct PlantRange {
     uint64_t id;
     uint32_t first, count;
 };
+// A small water map in the same local frame as the terrain. Snapping to
+// the sample spacing keeps overlapping texels fixed as the player moves.
+struct RiverMask {
+    static constexpr int size = 32, spacing = 8;
+    std::array<uint8_t,size*size> values{};
+    Vec region{}; // centre x, z and reciprocal width
+    void build(const Planet&, const Chart&, Vec center);
+};
 struct Landscape {
     Chart chart;
     Vec center;
     Mesh terrain;
     std::vector<PlantRange> plants;
+    RiverMask rivers{};
 };
 using ClearedPlants = std::unordered_set<uint64_t>;
 constexpr size_t maxClearedPlants = 65536;
