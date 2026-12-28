@@ -12,7 +12,7 @@ namespace skybox {
 namespace fs = std::filesystem;
 // Protocol 13 streams a bounded neighbourhood per connection, with silent
 // additions/evictions and an atomic change of region before each ARRIVE.
-constexpr int protocol = 13;
+constexpr int protocol = 14;
 // Protocol 12 carries colors above the seven visibility bits in VISITOR.
 // Keeping a single gear field leaves the optional light, seat and swim
 // fields unambiguous, even with a pre-WEAR snapshot already in flight.

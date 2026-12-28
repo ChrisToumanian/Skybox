@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.15.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.16.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.15.0-windows-x64.zip">Download stable 0.15.0 for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.16.0-windows-x64.zip">Download stable 0.16.0 for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -37,7 +37,7 @@ Press **M** to follow sunset around the globe or turn on the cloud layer to find
 
 In Play, **left-click a door or seat**. The action icon appears at the pointer in third person and beside the crosshair in first person. A steering wheel means you can drive. A chair means you can ride along. The Trail 4×4 seats two, and the cab, sedan and SUV seat four. Each seat holds one player. Only the driver controls the car.
 
-**W** accelerates and **A/D** steer. Hold **S** to stop, release it and press **S** again to reverse. Release the throttle to coast. Turn hard at speed to slide. Wheels climb over rocks, and the car carries its momentum over crests. Steering only works while the wheels have traction. The suspension rebounds on hard landings and the car keeps rolling. A fast cross-slope run or hard sideways landing can tip a car onto its side or roof. Press **3** for a short hop and twist back onto the wheels. If you wait, recovery starts automatically.
+**W** accelerates and **A/D** steer. Hold **S** to stop, release it and press **S** again to reverse. Release the throttle to coast. Turn hard at speed to slide. Wheels climb over rocks, and the car carries its momentum over crests. Steering only works while the wheels have traction. The suspension rebounds on hard landings and the car keeps rolling. The Trail 4×4 is heavier than the closed cars: it works through its gears to top speed, slows on steep climbs, rides on longer suspension and needs more room to stop. A fast cross-slope run or hard sideways landing can tip a car onto its side or roof. Press **3** for a short hop and twist back onto the wheels. If you wait, recovery starts automatically.
 
 Cars and canoes keep coasting if the driver gets out or disconnects. Passengers can stay aboard or leave independently. Wait for the vehicle to stop before boarding or editing it. Tire tracks and individual bootprints fade on dirt and sand.
 
@@ -81,7 +81,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.15.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.15.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.16.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.16.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. For the local server, enter `127.0.0.1:25565` and press **Enter**. Next time, the address field shows the last server you successfully joined, including any custom port. A failed attempt leaves the saved address intact.
@@ -234,7 +234,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.15.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.16.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -576,7 +576,7 @@ Tree shapes and leaf colors follow the world seed and climate. The client genera
 
 Start `SkyboxServer.exe`. Remote players can use a fresh package or a copy of `Skybox.exe` with `engine/assets`, `engine/audio`, `engine/shaders` and `engine/LICENSE`. Keep your server settings and saves private. In the connection screen enter the server's IPv4 address or hostname, optionally followed by the TCP port. For example, use `127.0.0.1:25565` for a local server. You can also pass an address directly to `Skybox.exe`.
 
-Update the client and server together to use protocol 13. Back up your worlds before upgrading. New dunes change ground heights in parts of existing continental planets. Existing saves retain player edits and their original layouts. Use a fresh folder to try the revised example buildings.
+Update the client and server together to use protocol 14. Back up your worlds before upgrading. New dunes change ground heights in parts of existing continental planets. Existing saves retain player edits and their original layouts. Use a fresh folder to try the revised example buildings.
 
 **Placement streaming.** The server keeps the world save and streams nearby placements to each player. A landing starts with up to 128 of the closest pieces within 48 metres. More objects arrive in batches, with a longer view for large buildings and towers. Moving away drops distant placements. The client builds terrain from the seed, fetches models as needed and stores reusable artwork in the world's cache. Opening the backpack requests previews. Opening the map requests a coarse summary of dense builds.
 
@@ -640,7 +640,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | false | Allow all players to choose arbitrary map coordinates |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Keep the matching `.terrain` file with the object save to preserve shaped ground and the objects it supports. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 13. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Keep the matching `.terrain` file with the object save to preserve shaped ground and the objects it supports. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets. New ocean saves have a `-continents` suffix. Existing `-coast` saves keep their original terrain. This build uses protocol 14. Update both executables together so movement, terrain, clothing and edits match. The new terrain can change ground height under existing upland builds. Back up those saves before upgrading. A 0.1 YAML remains compatible.
 
 ## Blocks pack
 
@@ -713,16 +713,16 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.15.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.16.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.15.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.15.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.15.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.15.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.15.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.16.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.16.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.16.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.16.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.16.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.15.0"
+$package = ".\dist\Skybox-0.16.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package

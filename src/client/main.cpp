@@ -4538,7 +4538,12 @@ class Game {
             if (flight>15 && dot(view.body.velocity,view.body.axes.forward(0.))<.90*takeoffSpeed)
                 throw std::runtime_error("Dune landing lost forward momentum");
             report<<"Airborne for "<<flight<<" ticks after braking input"<<std::endl;
-            settle(170);
+            // The long-travel 4x4 can hop again while it slows. Brakes do
+            // nothing in flight, so budget only the ticks spent on the sand.
+            for (int grounded=0,elapsed=0;grounded<170 && elapsed<300;++elapsed) {
+                settle(1);
+                grounded+=!view.body.carMotion.airTicks;
+            }
             waitFor([&](){return pending.empty();});
             report<<"Sand drive "<<(view.body.foot-launch).length()<<" m, airborne "<<air<<" ticks, speed after S "<<view.body.velocity.length()<<std::endl;
             if ((view.body.foot-launch).length()<85 || view.body.velocity.length()>.3 || air<3)

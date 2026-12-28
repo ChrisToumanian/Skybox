@@ -118,7 +118,7 @@ async def measure(stream, writer):
               f"{total:,} total downstream bytes")
         return objects, fetched
 
-    city, cold = await visit("HELLO 13 Visitor", "READY")
+    city, cold = await visit("HELLO 14 Visitor", "READY")
     assert cold and 202 in city and max(city) <= CITY
     workshop, _ = await visit("TP Workshop", "ARRIVE")
     assert workshop == WORKSHOP

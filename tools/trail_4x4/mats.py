@@ -113,7 +113,7 @@ def library(body='455c3e',**_):
         carpet=surf('carpet','1f1e1d',1.,spec=.1,tone=.2,grime=.6,dust=0.26),
         reflector=simple('reflector','e8eaec',.10,metal=1), lens=glass('lens','f4f7f8',.12,.05,ribs=9),
         amber=simple('amber','c8650f',.12,coat=1), red=simple('red','7d0d0a',.12,coat=1), clear=simple('clear','c9ccca',.12,coat=1),
-        white=simple('white','cfccc2',.45), glass=glass('glass','ffffff',.015), chrome=simple('chrome','d6d8d6',.07,metal=1),
+        white=simple('white','cfccc2',.45), glass=glass('glass','ffffff',.015), chrome=simple('chrome','d6d8d6',.07,metal=1), mirror=simple('mirror','e4e8ea',.02,metal=1),
         screen=display(), panel=simple('panel','0a0a0a',.9),
         shackle=surf('shackle','6e1f16',.45,coat=.3,grime=.7,dust=0.26,wear=.7), **dials())
 def display():

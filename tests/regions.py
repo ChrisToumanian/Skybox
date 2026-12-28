@@ -57,8 +57,8 @@ class Peer:
         self.objects = {}
         self.rows = self.bytes = self.total = 0
         self.travel_at = 0
-        self.send("HELLO 13 " + name)
-        assert self.until("WELCOME")[1] == "13"
+        self.send("HELLO 14 " + name)
+        assert self.until("WELCOME")[1] == "14"
         self.finish("READY", name + " join")
 
     def send(self, text):

@@ -17,7 +17,7 @@ class Client:
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
         self.events = []
-        self.send("HELLO 13 " + player)
+        self.send("HELLO 14 " + player)
         self.welcome = self.read("WELCOME")
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
@@ -237,7 +237,7 @@ def check_motion(a, b):
 
 def check_voice(a, b):
     assert a.voice_capable and b.voice_capable and math.dist(a.foot, b.foot) < 2
-    # A protocol 13 peer that hasn't opted in neither receives nor transmits.
+    # A protocol 14 peer that hasn't opted in neither receives nor transmits.
     # Wait for PONG on the sender before checking the listener's queue.
     a.send("VOICE ON\nVOICE f8fffe\nPING")
     a.read("PONG")
@@ -292,7 +292,7 @@ def check(source, path):
 
         def refused(name):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as duplicate:
-                duplicate.sendall(f"HELLO 13 {name}\n".encode())
+                duplicate.sendall(f"HELLO 14 {name}\n".encode())
                 with duplicate.makefile("rb") as incoming:
                     assert incoming.readline().strip() == b"BUSY"
                     assert incoming.read(1) == b""

@@ -133,7 +133,7 @@ def run(source, folder):
                 stack.enter_context(s)
                 s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 players[s] = f"Walker{i:05d}".encode()
-                s.sendall(b"HELLO 13 "+players[s]+b"\n")
+                s.sendall(b"HELLO 14 "+players[s]+b"\n")
                 stream = stack.enter_context(s.makefile("rb",buffering=0))
                 size=0
                 while True:

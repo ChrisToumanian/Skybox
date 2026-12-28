@@ -15,7 +15,7 @@ P=dict(paint=(70,None,.8),dark=(SATIN,'2a2c2f',.7),trim=(SOFT,'303236',.7),rubbe
   radiator=(SOFT,'1b1c1e',0),stitch=(MATTE,'c9b083',0),belt=(MATTE,'242426',0),canvas=(MATTE,'7d7350',.3),olive=(SATIN,'545f47',.4),pad=(MATTE,'29292b',.3),
   dash=(SOFT,'34363a',0),soft=(SOFT,'ab9a7c',0),fascia=(SOFT,'3b3d41',0),carpet=(MATTE,'33302d',0),amber=(GLOSS,'d9791c',.2),clear=(GLOSS,'d5d8d5',.2),
   white=(GLOSS,'dedbd0',0),panel=(MATTE,'121315',0),screen=(GLOSS,'0d181d',0),dialA=(MATTE,'151618',0),dialB=(MATTE,'151618',0),shackle=(SATIN,'8a2f22',.4),
-  chrome=(62,None,0),reflector=(None,None,0),lens=(58,None,0),red=(59,None,0),glass=(0,None,0))
+  chrome=(62,None,0),mirror=(66,None,0),reflector=(None,None,0),lens=(58,None,0),red=(59,None,0),glass=(0,None,0))
 DUST=np.array([.55,.47,.37])
 def rgb(h): return np.array([int(h[i:i+2],16)/255 for i in (0,2,4)])
 def inv(v): return (v[0],v[2],-v[1])
