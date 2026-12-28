@@ -70,7 +70,7 @@ async def measure(stream, writer):
             assert row, "disconnected during " + command
             kind = row[0]
             if kind == "WELCOME":
-                assert row[1] == "13"
+                assert row[1] == "14"
             elif kind == "ICON":
                 size = int(row[2])
                 await stream.readexactly(size)
