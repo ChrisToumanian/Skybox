@@ -1,0 +1,14 @@
+Ground textures from Poly Haven, CC0 1.0
+https://polyhaven.com/license
+https://creativecommons.org/publicdomain/zero/1.0/
+
+https://polyhaven.com/a/forrest_ground_01
+https://polyhaven.com/a/grass_path_2
+https://polyhaven.com/a/forest_leaves_03
+https://polyhaven.com/a/rocky_trail
+https://polyhaven.com/a/sandy_gravel_02
+https://polyhaven.com/a/snow_02
+
+Each set contains the original 1K diffuse, displacement and OpenGL
+normal JPEGs. Filenames omit the trailing _1k. The runtime packs
+height into the diffuse alpha channel when it builds the texture array.

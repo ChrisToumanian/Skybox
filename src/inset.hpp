@@ -15,7 +15,7 @@ inline bool glazing(int slot) {
 inline bool wallOpening(const Block& wall,Hit& hit,Blocks* pieces=nullptr) {
     const auto material=wall.finish/2;
     const auto& item=hit.preview;
-    if (!building(material) || structural(material) || !wall.id ||
+    if (!building(material) || structural(material) || !wall.id || aFrameCabin(item.finish/2) ||
         (!door(item.finish/2) && !glazing(item.finish/2))) return false;
     const Vec n=wall.axes.local(hit.normal);
     if (std::abs(n.y)>.001 || dot(unit(wall.center),wall.axes.y)<.96) return false;

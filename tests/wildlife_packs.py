@@ -14,13 +14,21 @@ sys.path.insert(0, str(root / "tools"))
 from pack import objects, pack
 
 
-def check_mammal(bundle):
-    with zipfile.ZipFile(bundle) as archive:
-        for layer in ("coat.jpg", "normal.jpg"):
-            assert archive.read(layer).startswith(b"\xff\xd8\xff")
+def check_mammal(bundle, rabbit=False):
+    # Rabbit artwork is optional and compiled locally into the client.
+    # A public checkout exercises the procedural fallback with no files.
+    with contextlib.ExitStack() as stack:
+        if rabbit:
+            def read(name):
+                return (bundle / name).read_bytes()
+            assert read("coat.png").startswith(b"\x89PNG\r\n\x1a\n")
+        else:
+            read = stack.enter_context(zipfile.ZipFile(bundle)).read
+            for layer in ("coat.jpg", "normal.jpg"):
+                assert read(layer).startswith(b"\xff\xd8\xff")
         full_height = None
-        for name, limit in (("body", 10900), ("middle", 2480), ("far", 584)):
-            raw = archive.read(name + ".owm")
+        for name, limit in (("body", 10900), ("middle", 2480), ("far", 800 if rabbit else 584)):
+            raw = read(name + ".owm")
             tag, n, count = struct.unpack_from("<4sII", raw)
             assert tag == b"OWM1" and 0 < n <= 32768 and count % 3 == 0
             end = 12 + 36 * n
@@ -30,6 +38,13 @@ def check_mammal(bundle):
             assert all(math.isfinite(f) for point in points for f in point[:8])
             assert all(max(p[channel] for p in points) > 200 for channel in (8, 9, 10))
             height = max(p[1] for p in points)
+            if rabbit:
+                assert .24 < height < .26 and max(p[11] for p in points) > 200
+                assert all(0 <= channel <= 1 for p in points for channel in p[6:8])
+                # The folded forepaws must stay planted while the head turns.
+                for front in (False, True):
+                    toes = [p for p in points if p[1] < .008 and (p[2] > .02) == front]
+                    assert toes and all(p[8] > 200 and p[9] == 255*front and p[10] == 0 for p in toes)
             if full_height is None:
                 full_height = height
             assert .94 < height / full_height < 1.06
@@ -48,6 +63,7 @@ def check(folder):
     assert len(objects.biomes) == 19
     birds = set()
     seen = {}
+    checked_lods = 0
     density = dict.fromkeys(objects.biomes, 0.)
     objects.base = folder
     for source in sorted((root / "server/assets").glob("*/critter.json")):
@@ -67,6 +83,14 @@ def check(folder):
         if model in mammals:
             assert config["biomes"] == [objects.biomes[9 + mammals.index(model)]]
             check_mammal(output)
+            checked_lods += 3
+        if model == "rabbit":
+            with zipfile.ZipFile(output) as archive:
+                assert set(archive.namelist()) == {"asset.json", "critter.json"}
+                assert "pixelcgstudio2025" in json.loads(archive.read("asset.json"))["credit"]
+            if all((source.parent / f).is_file() for f in ("body.owm", "middle.owm", "far.owm", "coat.png")):
+                check_mammal(source.parent, rabbit=True)
+                checked_lods += 3
         assert len(fields) == 13 + len(objects.biomes) and fields[-2:] == ["0", str(models.index(model))]
         assert int(fields[0]) == objects.biome_mask(config["biomes"])
         assert set(config["coats"]) == set(config["biomes"])
@@ -86,7 +110,7 @@ def check(folder):
         assert objects.scan() == "UPDATE"
         assert not objects.slots and not objects.active
         assert len(objects.critters.splitlines()) == len(models)
-    print(f"PASS: {len(models)} distinct wildlife packs, 30 mammal LODs, every biome has birds, no inventory slots used")
+    print(f"PASS: {len(models)} distinct wildlife packs, {checked_lods} checked mammal LODs, every biome has birds, no inventory slots used")
 
     part = dict(center=[0, .1, 0], halfSize=[.15, .13, .25], color="ABCDEF", bone="hind")
     custom = dict(biomes=["forest"], model="custom", parts=[part])

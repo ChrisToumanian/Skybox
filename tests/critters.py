@@ -47,7 +47,11 @@ class Wildlife:
                 if previous:
                     assert previous[2:4] == row[2:4], (previous, row)
                     if previous[7:10] != row[7:10] and math.dist(start, end) > .01:
-                        assert duration > 0, row
+                        # Both observers are stationary. A rabbit must finish
+                        # its last landing and turn before the next bound.
+                        assert previous[7:10] == row[4:7], (previous, row)
+                        assert values[6] >= float(previous[10]) + float(previous[11]) + .1, row
+                        assert duration >= .16 and math.dist(start, end) < 1.45, row
                         self.hops.add(tuple(row))
                 self.live[row[1]] = row
             elif row[0] == "ERROR":
@@ -87,8 +91,17 @@ def check(a, b, pack):
     wait_for(shared, "shared nearby rabbits")
     # Compare complete messages, including the server clock and both endpoints.
     # A repeated initial snapshot must not pass as an actual hop.
-    wait_for(lambda: first.hops & second.hops, "synchronized hop", timeout=12.)
-    print("PASS: both players saw the same rabbits and the same subsequent hop")
+    def grazing():
+        for row in first.hops & second.hops:
+            start, end = tuple(map(float, row[4:7])), tuple(map(float, row[7:10]))
+            if math.dist(a.foot, start) > 6:
+                length = math.dist(start, end)
+                assert length < .85 and length / float(row[11]) < 2.2, row
+                return True
+        return False
+
+    wait_for(grazing, "synchronized short grazing hop", timeout=12.)
+    print("PASS: both players saw the same rabbits taking short grazing hops")
 
     def disable(text):
         config = json.loads(text)
@@ -112,6 +125,7 @@ def check(a, b, pack):
         for row in first.hops & second.hops:
             start, end = tuple(map(float, row[4:7])), tuple(map(float, row[7:10]))
             initial = math.dist(a.foot, start)
+            assert math.dist(end, a.foot) >= min(22., initial)-.001, row
             if initial < 20 and math.dist(end, a.foot) > initial + .9 and math.dist(start, end) > 5 * float(row[11]):
                 fast.add(row[1])
         return len(fast) >= 3

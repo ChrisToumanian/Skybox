@@ -28,6 +28,13 @@ struct Chart {
     Vec toLocal(Vec point) const { return axes.local(point - origin); }
     Vec toWorld(Vec point) const { return origin + axes.world(point); }
 };
+// One unit strip per instance. Store the two endpoint materials and all
+// four packed normals so a grass tuft retains its rounded lighting.
+struct PlantCard {
+    Float3 base, width, rise, bottom, top, uv;
+    uint32_t paint;
+    std::array<uint32_t,4> normals;
+};
 struct PlantRange {
     uint64_t id;
     uint32_t first, count;
@@ -61,6 +68,10 @@ struct RidgeSite {
     Vec peak;
     double lift,moisture,variation;
 };
+// One stream per moving view. The worker owns it for the duration of a
+// build. Independent probes can still request a complete reference mesh.
+struct LandscapeStream;
+std::shared_ptr<LandscapeStream> makeLandscapeStream();
 struct Landscape {
     Chart chart;
     Vec center;
@@ -71,16 +82,43 @@ struct Landscape {
     std::shared_ptr<const TerrainLayer> basinEdits;
     std::vector<RidgeSite> ridges;
     std::vector<PlantPatch> plantPatches;
+    std::vector<PlantCard> cards;
+    std::vector<PlantPatch> cardPatches;
+    size_t samplesBuilt=0, samplesReused=0;
 };
 using ClearedPlants = std::unordered_set<uint64_t>;
 constexpr size_t maxClearedPlants = 65536;
 inline constexpr double treeRange = 328.;
 inline constexpr double woodlandReach = 1250., alpineReach = 3520.;
+// Copy only the placed cabin's foundation transform into the worker. Opening
+// a door or repainting the building doesn't change the plants underneath it.
+struct CabinFootprint {
+    Vec base, half;
+    Frame axes;
+    bool operator==(const CabinFootprint& b) const {
+        return (base-b.base).length2()<1.e-12 && (half-b.half).length2()<1.e-12 &&
+               (axes.x-b.axes.x).length2()<1.e-14 && (axes.z-b.axes.z).length2()<1.e-14;
+    }
+    bool covers(Vec point) const {
+        const Vec p=axes.local(point-base);
+        // Include companion shoots up to .47 m from their parent tuft.
+        // The final metre contains only the narrow entry steps.
+        constexpr double margin=.48;
+        if (p.y < -1.8 || p.y > 2. || std::abs(p.z)>half.z+margin) return false;
+        const double width=p.z>half.z*5./6.+margin ? .285*half.x : half.x;
+        return std::abs(p.x)<=width+margin;
+    }
+};
 // Local detail preferences never enter the planet, its seeds or its saves.
 struct VegetationSettings {
     static constexpr int maximum=500;
     int groundDensity=250, treeVisibility=250;
+    std::vector<CabinFootprint> cabins{};
     double treeScale() const { return .01*std::clamp(treeVisibility,0,maximum); }
+    bool sheltered(Vec point) const {
+        for (const auto& cabin : cabins) if (cabin.covers(point)) return true;
+        return false;
+    }
 };
 struct WildHit {
     uint64_t id = 0;
@@ -89,9 +127,9 @@ struct WildHit {
 WildHit wildPlant(const Planet&, const Chart&, Vec eye, Vec origin, Vec ray, double limit,
                   const ClearedPlants&, uint64_t requested = 0, VegetationSettings settings = {});
 // World-space foot contact in a nearby natural tree, or id == 0.
-WildHit treePerch(const Planet&, Vec ground, const ClearedPlants&);
+WildHit treePerch(const Planet&, Vec ground, const ClearedPlants&, Vec* rootDirection=nullptr);
 Landscape buildLandscape(Planet planet, Chart chart, Vec center, const ClearedPlants& cleared = {},
-                         VegetationSettings settings = {});
+                         VegetationSettings settings = {}, LandscapeStream* stream = nullptr);
 bool basinMeshActive(const Planet&, const Chart&);
 Mesh basinMesh(const Planet&, const Chart&);
 void addBlock(Mesh&, const Chart&, const Block&, bool ghost = false);

@@ -50,6 +50,7 @@ struct View {
 struct StreamStats {
     size_t landscapes = 0, batches = 0, objects = 0;
     size_t drawn = 0, deferred = 0;
+    size_t cards=0, queries=0, reused=0, sampled=0;
 };
 class Renderer {
     std::map<uint32_t,show::Stage::Pose> dancePoses;
@@ -64,12 +65,27 @@ class Renderer {
     TrackedPose projected;
     int width = 0, height = 0;
     void resize(int w, int h);
-    gl::Shadow shadows[2][2], shelter, travelerShadow, canopy;
-    int shadowIndex = 0;
-    bool shadowBlend = false;
-    Vec shadowDirs[2];
+    struct SunCascade {
+        gl::Shadow maps[2];
+        Frame axes[2];
+        Vec focus;
+        int current = 0;
+        double captured = -1., blend = 0.;
+        int previous() const { return blend>0. ? 1-current : current; }
+        double weight(double time) const {
+            return blend>0. ? std::clamp((time-captured)/blend,0.,1.) : 1.;
+        }
+    };
+    SunCascade shadows[2];
+    gl::Shadow shelter, travelerShadow, canopy;
     gl::Geometry terrain[2], preview, people, arcs;
     gl::Geometry basinSurface;
+    gl::Program occlusion, plantDepth;
+    std::array<GLuint,96> occlusionQueries{};
+    gl::Sprays sprays[2];
+    size_t cardBytes=0;
+    double handover=-1.;
+    bool movingRing=false;
     std::unique_ptr<gl::Shadow> sandShadow;
     Frame basinAxes;
     std::shared_ptr<const TerrainLayer> basinEdits;
@@ -82,7 +98,7 @@ class Renderer {
     Mesh avatars;
     gl::Geometry boats, windscreens;
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
-    double clock = 0, lastLight = -1, cityCover = 0, liquidRain = 0;
+    double clock = 0, cityCover = 0, liquidRain = 0;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
     GLuint mossMap = 0, riverMap = 0;
     GLuint forecastMap = 0, dustMap = 0;
@@ -148,18 +164,23 @@ class Renderer {
     bool dirty = true;
     Planet planet;
     std::future<Landscape> job;
-    std::vector<PlantRange> plantRanges;
-    std::vector<PlantPatch> plantPatches;
+    std::shared_ptr<LandscapeStream> stream;
+    struct Foliage {
+        std::vector<PlantPatch> mesh, cards;
+    } patches[2];
+    struct Stand {
+        uint32_t first,count;
+        GLuint query=0;
+    };
+    std::vector<Stand> stands, projectedStands;
     std::vector<GLsizei> landscapeCounts;
     std::vector<const void*> landscapeOffsets;
     void drawLandscape(const Clip&);
     std::vector<RidgeSite> ridges;
-    std::vector<uint64_t> whileBuilding;
     Vec landscapeFocus{};
     bool refreshLandscape = false, refreshCards = false;
     // A saved preference can change while the previous job is uploading.
-    // Pick plants against the exact clumps currently on screen.
-    VegetationSettings vegetation, pendingVegetation, visibleVegetation;
+    VegetationSettings vegetation, pendingVegetation;
     std::vector<uint8_t> stagedCards;
     std::shared_ptr<ClearedPlants> cleared = std::make_shared<ClearedPlants>();
     ClearedPlants& editGarden();
@@ -180,7 +201,7 @@ public:
     Furniture furniture;
     Block editing{};
     std::vector<Vec> model;
-    void newGarden() { cleared = std::make_shared<ClearedPlants>(); whileBuilding.clear(); refreshLandscape=false; }
+    void newGarden() { cleared = std::make_shared<ClearedPlants>(); refreshLandscape=false; }
     void updateGrowth(const Planet& p) {
         planet.foliageRules=p.foliageRules;
         refreshLandscape=refreshCards=true;
@@ -195,11 +216,17 @@ public:
     }
     bool removePlant(uint64_t id, bool live);
     bool restorePlant(uint64_t id, Vec point);
-    bool canClearPlant() const { return cleared->size()<maxClearedPlants; }
-    WildHit pickPlant(Vec eye, Vec camera, Vec ray, double range) const {
-        return wildPlant(planet,chart,eye,camera,ray,range,*cleared,0,visibleVegetation);
-    }
     StreamStats streamStats() const { return stats; }
+    // Diagnostic readback only in the offline gallery after glFinish().
+    size_t occludedStands() const {
+        size_t hidden=0;
+        for (size_t i=0;i<stats.queries;++i) {
+            GLuint passed=1;
+            gl::GetQueryObjectuiv(occlusionQueries[i],0x8866,&passed);
+            if (!passed) ++hidden;
+        }
+        return hidden;
+    }
     bool landscapeReady() const { return !job.valid() && !incoming && !refreshLandscape; }
     Renderer();
     ~Renderer();

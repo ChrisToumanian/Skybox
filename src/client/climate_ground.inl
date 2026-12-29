@@ -34,13 +34,13 @@ void cushion(Mesh& m,Vec base,double h,double spin,uint32_t seed,double dist) {
         Vec shade=green*tuft.between(.84,1.32)+Vec{.036,.014,.019};
         double size=close?tuft.between(.094,.178):.22;
         Vec twist=unit(side+cross(side,axis)*tuft.between(-1.52,1.52));
-        auto first=m.vertices.size();
+        auto bladeStart=m.vertices.size();
         Vec bank=cross(twist,axis);
         leaf(m,Brush,shade,p-bank*(size*h*.76),p+bank*(size*h*.76)+axis*(size*h*.28),
              twist*(size*h),axis*(size*h*.29),0.,2);
         if(close) leaf(m,Brush,shade,p-twist*(size*h*.6),p+twist*(size*h*.6)+axis*(size*h*.24),
                        bank*(size*h),axis*(size*h*.18),0.,2);
-        for(auto k=first;k<m.vertices.size();++k)
+        for(auto k=bladeStart;k<m.vertices.size();++k)
             m.vertices[k].normal=unit(axis+Vec(m.vertices[k].normal)*.37);
     }
     for (int i=0;i<(close?22:9);++i) {

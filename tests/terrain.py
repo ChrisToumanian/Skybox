@@ -22,9 +22,9 @@ def receive(peer, kind):
         assert row[0] == "POSE", row  # Falling when terrain changes underfoot.
 
 
-def snapshot(peer):
-    assert peer.terrain_capable
-    peer.send("WATCHTERRAIN")
+def snapshot(peer, *, legacy=False):
+    assert peer.terrain_capable and peer.clear_capable
+    peer.send("WATCHTERRAIN" if legacy else "WATCHTERRAIN CLEAR")
     result = []
     while (row := peer.read())[0] != "TERRAIN_READY":
         if row[0] != "POSE":
@@ -105,6 +105,15 @@ def objects(folder, port, log, ground, east, assets):
         assert snapshot(a) == snapshot(b)
         original = positions(a.blocks)
         assert original == positions(b.blocks) and len(original) == len(rows)
+        # Clear bypasses the terrain support solver, including for the
+        # deliberately placed spruce and vehicles inside its footprint.
+        a.send(brush(3, ground, 3))
+        clear = a.read("TERRAIN")
+        assert clear == b.read("TERRAIN") and clear[1] == "3"
+        assert "MOVE" not in log.read_text().splitlines()[-1]
+        with closing(Client(port, "Late")) as late:
+            assert positions(late.blocks) == original
+        time.sleep(.13)
         a.send(brush(0, ground, 2))
         assert a.read("TERRAIN") == b.read("TERRAIN")
         lifted = positions([a.read("BLOCK") for _ in moving])
@@ -179,11 +188,13 @@ def run(stage, folder):
         axis = a.east
         radius = math.hypot(*ground)
         # Unsupported tool, out-of-range radius, malformed, far or invented contact.
-        for command in (brush(3, ground), brush(0, ground, 1), brush(0, ground, 25),
-                        brush(0, ground) + " extra", brush(0, [-v for v in ground]),
+        for command in (brush(4, ground), brush(0, ground, 1), brush(0, ground, 25),
+                        brush(3, ground, 2.99), brush(3, ground, 25), brush(3, ground, stroke=-1),
+                        brush(3, ground) + " extra", brush(3, [-v for v in ground]),
+                        brush(3, [v * (radius + 25) / radius for v in ground]),
                         brush(2, [v * (radius + 25) / radius for v in ground]),
                         brush(0, ground) + " CAMERA 0 30 0",
-                        brush(0, ground) + " CAMERA 0 -4 0"):
+                        brush(3, ground) + " CAMERA 0 -4 0"):
             time.sleep(.1)
             a.send(command + "\nPING")
             receive(a, "PONG")
@@ -210,12 +221,22 @@ def run(stage, folder):
         assert paint(a, b, edits, brush(2, west, 2, 3))[6] != flat[6]
         older.send("PING")
         older.read("PONG")  # Subscribers alone receive terrain messages.
+        assert snapshot(older, legacy=True) == edits
+        older.send(brush(3, older.foot) + "\nPING")
+        receive(older, "PONG")  # A legacy subscription cannot publish Clear.
+        clear = paint(a, b, edits, brush(3, ground, 8, 4) + camera)
+        assert clear[1] == "3" and clear[5:] == ["8", "0"]
+        assert abs(math.hypot(*map(float, clear[2:5])) - radius) < .001
+        assert "Update Skybox" in " ".join(receive(older, "NOTE"))
+        with closing(Client(port, "Legacy")) as legacy:
+            legacy.send("WATCHTERRAIN")
+            assert "Update Skybox" in " ".join(receive(legacy, "NOTE"))
         a.send("ENV 540 0 -1")
         assert receive(a, "ENV") == receive(b, "ENV")
         receive(a, "WORLD_OK")
         with closing(Client(port, "Late")) as late:
             assert snapshot(late) == edits
-        print("PASS  Replication, contact checks, rate limit, standing pose and flatten drag")
+        print("PASS  Replication, contact checks, rate limit, flatten drag and Clear negotiation")
         time.sleep(.3)
         switch(a, b, 3081991, 3081992)
         assert snapshot(a) == snapshot(b) == []
@@ -226,7 +247,7 @@ def run(stage, folder):
     # A partial append never applies. Resume at the last complete, durable row.
     original = log.read_bytes()
     with log.open("ab") as file:
-        file.write(b"TERRAIN 2 123")
+        file.write(b"TERRAIN 3 123")
     with host(folder, port) as (a, b):
         assert snapshot(a) == snapshot(b) == edits
         a.send("GO Meadow")
@@ -235,13 +256,13 @@ def run(stage, folder):
         # A failed disk write must leave both physics and subscribers alone.
         log.chmod(stat.S_IREAD)
         try:
-            a.send(brush(0, ground))
+            a.send(brush(3, ground))
             assert "save" in " ".join(receive(a, "NOTE"))
         finally:
             log.chmod(stat.S_IWRITE | stat.S_IREAD)
         accepted = paint(a, b, edits, brush(0, a.foot, 24))
         assert abs(math.hypot(*map(float, accepted[2:5])) - radius) < .001
-        assert log.read_bytes().startswith(original) and b"TERRAIN 2 123" not in log.read_bytes()
+        assert log.read_bytes().startswith(original) and b"TERRAIN 3 123" not in log.read_bytes()
     # Exercise the bounded replay queue with a large history. Append a live
     # edit while the other client is still receiving its initial snapshot.
     repeated = b"TERRAIN 0 0 45000 0 8 0\n"
@@ -253,9 +274,9 @@ def run(stage, folder):
         a.send("GO Meadow")
         a.read("ARRIVE")
         assert abs(math.hypot(*a.foot) - radius - .35) < .001
-        b.send("WATCHTERRAIN")
+        b.send("WATCHTERRAIN CLEAR")
         assert b.read("TERRAIN") == edits[0]
-        a.send(brush(1, a.foot))
+        a.send(brush(3, a.foot))
         last = receive(a, "TERRAIN")
         for edit in edits[1:]:
             assert b.read("TERRAIN") == edit
@@ -265,14 +286,14 @@ def run(stage, folder):
         assert b.read("TERRAIN") == last
         b.read("TERRAIN_READY")
         time.sleep(.1)
-        a.send(brush(0, a.foot))
+        a.send(brush(3, a.foot))
         assert "limit" in " ".join(receive(a, "NOTE"))
     print("PASS  Ordered replay and concurrent live edit across 65,536 brush records")
     log.write_bytes(original)
     edit_pack(pack, {"blocks.yaml": lambda text: text.replace("allow_remove: true", "allow_remove: false")})
     with host(folder, port) as (a, b):
         assert snapshot(a) == snapshot(b) == edits[:-1]
-        a.send(brush(1, a.foot))
+        a.send(brush(3, a.foot))
         assert "disabled" in " ".join(receive(a, "NOTE"))
         b.send("PING")
         receive(b, "PONG")

@@ -12,6 +12,7 @@ static void* find(const char* name, bool optional = false) {
     return reinterpret_cast<void*>(p);
 }
 static void(APIENTRY* clipControl)(GLenum, GLenum) = nullptr;
+static void(APIENTRY* drawBaseInstance)(GLenum,GLint,GLsizei,GLsizei,GLuint)=nullptr;
 static bool hasClipControl() {
     constexpr GLenum majorVersion = 0x821B, minorVersion = 0x821C, numExtensions = 0x821D;
     GLint major = 0, minor = 0, count = 0;
@@ -38,6 +39,11 @@ void start() {
     SKYBOX_GL_FUNCTIONS(LOAD)
 #undef LOAD
     clipControl = hasClipControl() ? reinterpret_cast<decltype(clipControl)>(find("glClipControl", true)) : nullptr;
+    GLint major=0,minor=0;
+    glGetIntegerv(0x821B,&major);
+    glGetIntegerv(0x821C,&minor);
+    if (major>4 || (major==4 && minor>=2))
+        drawBaseInstance=reinterpret_cast<decltype(drawBaseInstance)>(find("glDrawArraysInstancedBaseInstance",true));
     swapInterval(1);
 }
 void swapInterval(int interval) {
@@ -56,7 +62,7 @@ static GLuint compile(const char* path, GLenum type) {
     std::ostringstream ss;
     ss << file.rdbuf();
     auto source = ss.str();
-    for (const char* name : {"stage.glsl", "vegetation.glsl", "swell.glsl", "architecture.glsl", "city.glsl", "surface.glsl",
+    for (const char* name : {"stage.glsl", "spray.glsl", "vegetation.glsl", "swell.glsl", "architecture.glsl", "city.glsl", "surface.glsl", "ground_scans.glsl",
                              "camera_depth.glsl", "littoral.glsl", "basin.glsl"}) {
         auto tag = std::string("#include \"") + name + "\"";
         auto pos = source.find(tag);
@@ -157,14 +163,60 @@ bool Geometry::stream(const Mesh& mesh, size_t& offset, size_t budget) {
     count = GLsizei(mesh.indices.size());
     return true;
 }
-void Geometry::hide(const PlantRange& range) {
-    // Degenerate just this plant's triangles. No vertex re-upload, GPU readback
-    // or extra draw calls. The next moving terrain ring drops the root entirely.
-    if (!vao || size_t(range.first)+range.count>size_t(count)) return;
-    std::vector<uint32_t> empty(range.count,0);
+// Instanced unit strips share all four corners via gl_VertexID. Use
+// normalized bytes for normals, just as the mesh uses bytes for paint.
+static void sprayLayout(size_t first) {
+    auto input=[&](int slot, size_t offset, GLenum type=GL_FLOAT) {
+        VertexAttribPointer(slot,type==GL_UNSIGNED_BYTE ? 4 : 3,type,type!=GL_FLOAT,
+            sizeof(PlantCard),reinterpret_cast<void*>(first*sizeof(PlantCard)+offset));
+    };
+    input(0,offsetof(PlantCard,base));
+    input(1,offsetof(PlantCard,width));
+    input(2,offsetof(PlantCard,bottom));
+    input(3,offsetof(PlantCard,uv));
+    input(4,offsetof(PlantCard,paint),GL_UNSIGNED_BYTE);
+    input(5,offsetof(PlantCard,rise));
+    input(6,offsetof(PlantCard,top));
+    for(int i=0;i<4;++i) input(7+i,offsetof(PlantCard,normals)+4*i,GL_BYTE);
+}
+bool Sprays::stream(const std::vector<PlantCard>& cards,size_t& offset,size_t budget) {
+    size_t size=cards.size()*sizeof(PlantCard);
+    if (offset==size) return true;
+    if (!vao) {
+        GenVertexArrays(1,&vao);
+        GenBuffers(1,&buffer);
+        BindVertexArray(vao);
+        BindBuffer(arrayBuffer,buffer);
+        for (int i=0;i<=10;++i) {
+            EnableVertexAttribArray(i);
+            VertexAttribDivisor(i,1);
+        }
+        sprayLayout(0);
+        BindVertexArray(0);
+    }
+    BindBuffer(arrayBuffer,buffer);
+    if (capacity<size) {
+        capacity=size+size/4;
+        BufferData(arrayBuffer,capacity,nullptr,0x88E8);
+    }
+    auto amount=std::min(size-offset,budget);
+    BufferSubData(arrayBuffer,offset,amount,reinterpret_cast<const uint8_t*>(cards.data())+offset);
+    offset+=amount;
+    return offset==size;
+}
+void Sprays::draw(uint32_t first,uint32_t count) const {
     BindVertexArray(vao);
-    BufferSubData(elementBuffer,range.first*sizeof(uint32_t),empty.size()*sizeof(uint32_t),empty.data());
-    BindVertexArray(0);
+    if (drawBaseInstance) {
+        drawBaseInstance(GL_TRIANGLE_STRIP,0,4,count,first);
+        return;
+    }
+    BindBuffer(arrayBuffer,buffer);
+    sprayLayout(first);
+    DrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,count);
+}
+Sprays::~Sprays() {
+    if (vao) DeleteVertexArrays(1,&vao);
+    if (buffer) DeleteBuffers(1,&buffer);
 }
 void Geometry::draw() const {
     if (!count)

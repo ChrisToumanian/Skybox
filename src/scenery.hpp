@@ -73,6 +73,10 @@ void scatterCells(const Planet& p, Vec direction, double grid, double range, int
                 if (type == boulderLayer && patch < .17)
                     continue;
                 Vec n = pt / p.radius;
+                // Both the loose rock mesh and boulder support use this root.
+                // Plant siblings are checked individually after their offsets.
+                if ((type == 0 || type == boulderLayer) && p.terrain && sceneryCleared(p,n))
+                    continue;
                 // Two signed 21-bit coordinates cover a 500 km radius at
                 // the finest plant spacing. Four low bits identify siblings.
                 if (type>=2) {

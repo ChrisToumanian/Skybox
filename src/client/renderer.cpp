@@ -60,6 +60,9 @@ Renderer::Renderer() {
     edges.init("screen.vert", "edges.frag");
     sky.init("screen.vert", "sky.frag");
     scene.init("scene.vert", "scene.frag");
+    occlusion.init("occlusion.vert","occlusion.frag");
+    plantDepth.init("scene.vert","plant_depth.frag");
+    GenQueries(GLsizei(occlusionQueries.size()),occlusionQueries.data());
     depth.init("depth.vert", "depth.frag");
     overlay.init("ui.vert", "ui.frag");
     tags.init("tags.vert", "tags.frag");
@@ -67,18 +70,18 @@ Renderer::Renderer() {
     shelter.init(512);
     travelerShadow.init(768);
     canopy.init(1024);
-    for (auto& layer : shadows) {
-        layer[0].init(2048);
-        layer[1].init(3072);
-    }
+    for (auto& map : shadows[0].maps) map.init(2048);
+    for (auto& map : shadows[1].maps) map.init(3072);
     GenVertexArrays(1, &emptyVAO);
     glGenTextures(1, &foliageMap);
     texture(3, foliageMap);
     const auto& leaves = plants::foliageAtlas();
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::textureSize, plants::atlasHeight, 0, 0x8227,
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::atlasWidth, plants::atlasHeight, 0, 0x8227,
                  GL_UNSIGNED_BYTE, nullptr);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, plants::textureSize, plants::textureSize, 0x8227,
                     GL_UNSIGNED_BYTE, leaves.data());
+    glTexSubImage2D(GL_TEXTURE_2D, 0, plants::textureSize, 0, plants::textureSize, plants::textureSize,
+                    0x8227, GL_UNSIGNED_BYTE, plants::crownAtlas().data());
     GenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -86,7 +89,8 @@ Renderer::Renderer() {
     detailTexture(cloudMap, 4, 0x8227, textures::clouds());
     detailTexture(groundMap, 5, GL_RGBA, textures::ground());
     detailTexture(rockMap, 11, GL_RGBA, textures::strata());
-    detailTexture(mossMap, 4, GL_RGBA, textures::moss());
+    ActiveTexture(texture0+4);
+    mossMap=loadGroundMaps();
     glGenTextures(1,&forecastMap);
     glGenTextures(1,&dustMap);
     for (GLuint tex:{forecastMap,dustMap}) {
@@ -115,6 +119,7 @@ Renderer::Renderer() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 }
 Renderer::~Renderer() {
+    DeleteQueries(GLsizei(occlusionQueries.size()),occlusionQueries.data());
     DeleteFramebuffers(1, &target);
     DeleteFramebuffers(1, &eyeTarget);
     DeleteFramebuffers(1, &glowTarget);
@@ -164,16 +169,25 @@ void Renderer::resize(int w, int h) {
     FramebufferTexture2D(framebuffer,0x8CE0,GL_TEXTURE_2D,glow,0);
     BindFramebuffer(framebuffer,target);
 }
+static std::vector<CabinFootprint> cabinFootprints(const Blocks& blocks,Vec focus) {
+    std::vector<CabinFootprint> result;
+    // Low plants are only generated within the near landscape ring.
+    for (const auto& b : blocks) if (aFrameCabin(b.finish/2) && b.withinReach(focus,120.)) {
+        const Vec half=b.halfExtents();
+        result.push_back({b.center-b.axes.y*half.y,half,b.axes});
+    }
+    return result;
+}
 void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     if (job.valid())
         job.get();
     planet = p;
     editing = {};
     modelNormals = smoothModel(model);
-    whileBuilding.clear();
+    stream=makeLandscapeStream();
     landscapeFocus = body.foot;
     refreshLandscape = refreshCards = false;
-    stagedCards=plants::packAtlas(planet.foliageRules);
+    stagedCards=plants::packAtlas(planet.foliageRules,true);
     incoming.reset();
     staged.clear();
     drivers.clear();
@@ -185,8 +199,12 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     rebasing = true;
     frameSeconds = 1./60.;
     pendingVegetation=vegetation;
-    auto initial = buildLandscape(planet, {body.axes, body.foot}, {}, *cleared,pendingVegetation);
+    pendingVegetation.cabins=cabinFootprints(blocks,landscapeFocus);
+    auto initial = buildLandscape(planet, {body.axes, body.foot}, {}, *cleared,pendingVegetation,stream.get());
     terrain[active].upload(initial.terrain);
+    cardBytes=0;
+    sprays[active].stream(initial.cards,cardBytes,initial.cards.size()*sizeof(PlantCard));
+    movingRing=false;
     accept(std::move(initial), blocks);
     for (auto& entry : batches) buildBatch(entry.second, chart);
     activePending = false;
@@ -203,46 +221,23 @@ ClearedPlants& Renderer::editGarden() {
 }
 bool Renderer::removePlant(uint64_t id, bool live) {
     if (!id || cleared->size()>=maxClearedPlants || !editGarden().insert(id).second) return false;
-    if (live) {
-        if (job.valid() || incoming) whileBuilding.push_back(id);
-        for (const auto& range : plantRanges) {
-            if (range.id!=id) continue;
-            terrain[active].hide(range);
-            dirty=true;
-            break;
-        }
-    }
+    // Only older servers send individual updates. Rebuild a snapshot
+    // instead of carrying a per-root GPU index for every seeded plant.
+    if (live) refreshLandscape=true;
     return true;
 }
-bool Renderer::restorePlant(uint64_t id, Vec point) {
+bool Renderer::restorePlant(uint64_t id, Vec) {
     if (!id || !editGarden().erase(id)) return false;
-    // If the worker started before removal, its original mesh already
-    // contains the plant. Cancel the queued index-buffer patch.
-    auto queued = std::find(whileBuilding.begin(), whileBuilding.end(), id);
-    if (queued != whileBuilding.end()) {
-        whileBuilding.erase(queued);
-        return true;
-    }
-    // Otherwise the indices were zeroed or the root was omitted altogether.
-    // Rebuild the latest requested ring asynchronously, even while stationary.
-    // Include crowns attached to distant terrain rings. Allow a margin
-    // for contacts on branches away from their roots.
-    const auto layer=(id>>46)/6;
-    double reach=treeRange;
-    if (planet.basin && layer==5) reach=std::max(treeRange,alpineReach*vegetation.treeScale());
-    if (planet.basin && !planet.regional && layer==3) reach=std::max(treeRange,woodlandReach*vegetation.treeScale());
-    if ((unit(point) - unit(landscapeFocus)).length() * planet.radius < reach+30.)
-        refreshLandscape = true;
+    refreshLandscape=true;
     return true;
 }
 void Renderer::accept(Landscape&& result, const Blocks& blocks) {
-    visibleVegetation=pendingVegetation;
     // Publish the masks with the matching mesh. A pack reload may reorder
     // the layer IDs while the previous ring is still being drawn.
     if (!stagedCards.empty()) {
         texture(3,foliageMap);
-        int rows=int(stagedCards.size()/(2*plants::textureSize));
-        glTexSubImage2D(GL_TEXTURE_2D,0,0,plants::textureSize,plants::textureSize,rows,0x8227,
+        int rows=int(stagedCards.size()/(2*plants::atlasWidth));
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,plants::textureSize,plants::atlasWidth,rows,0x8227,
                         GL_UNSIGNED_BYTE,stagedCards.data());
         GenerateMipmap(GL_TEXTURE_2D);
         stagedCards.clear();
@@ -270,18 +265,12 @@ void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     texture(4,riverMap);
     glTexSubImage2D(GL_TEXTURE_2D,0,0,0,RiverMask::size,RiverMask::size,GL_RED,GL_UNSIGNED_BYTE,
                     result.rivers.values.data());
-    plantRanges=std::move(result.plants);
-    plantPatches=std::move(result.plantPatches);
+    patches[active]={std::move(result.plantPatches),std::move(result.cardPatches)};
+    handover=movingRing && !refreshLandscape ? clock : -1.;
+    stats.cards=result.cards.size();
+    stats.sampled=result.samplesBuilt;
+    stats.reused=result.samplesReused;
     ridges=std::move(result.ridges);
-    // Edits may arrive during CPU generation or partway through a GPU
-    // upload. Patch the new index buffer before it can draw a single frame.
-    for (auto id : whileBuilding)
-        for (const auto& range : plantRanges)
-            if (range.id == id) {
-                terrain[active].hide(range);
-                break;
-            }
-    whileBuilding.clear();
     if (rebasing) { batches.clear(); boatCache.clear(); boats.upload({}); }
     // Carry over the last good meshes for deferred updates in the same chart.
     for (auto it = staged.begin(); it != staged.end();) {
@@ -301,7 +290,7 @@ bool Renderer::Instance::operator==(const Instance& other) const {
     const auto& a = block;
     const auto& b = other.block;
     auto equal = [](Vec x, Vec y) { return x.x == y.x && x.y == y.y && x.z == y.z; };
-    return a.id == b.id && a.finish == b.finish && a.paint == b.paint && a.size == b.size &&
+    return a.id == b.id && a.finish == b.finish && a.loftOpen == b.loftOpen && a.paint == b.paint && a.size == b.size &&
            headlights == other.headlights && distant == other.distant && entrance==other.entrance &&
            cockpit==other.cockpit &&
            equal(a.center,b.center) && equal(a.stretch,b.stretch) &&
@@ -344,11 +333,37 @@ bool Renderer::Clip::sees(const Bounds& box) const {
     return inside(front) && inside(x+right) && inside(x-right) && inside(y+up) && inside(y-up);
 }
 
+// Glazing follows the authored outward normal after stretching and hinge
+// rotation. Keep the preview and committed building on the same material.
+static void buildingPanes(Mesh& mesh,size_t first,const Chart& basis,const Block& b,bool preview=false) {
+    int type=b.finish/2;
+    if (!architecture(type) && !door(type)) return;
+    const bool cabin=aFrameCabin(type);
+    const bool rotunda=assets[type].name=="Rotunda Storey";
+    const Vec center=basis.toLocal(b.center);
+    for (size_t i=first;i<mesh.vertices.size();++i) {
+        auto& v=mesh.vertices[i];
+        auto& mat=v.material;
+        if (mat.x<=4.5 || mat.x>=4.7 || (mat.y!=0 && mat.y!=60)) continue;
+        // The rotunda pack models each lite as a thick box. Its inward
+        // wall would otherwise put an opaque mirror behind the clear face.
+        if (rotunda && dot(Vec(v.pos)-center,v.normal)<0.) mat.y=-3;
+        else if (cabin || preview) { // Single blended sheet, visible from both sides.
+            mat.y=0;
+            mat.z=1.25f;
+        }
+        else {
+            if (mat.y==60) mat.z=0; // Architectural privacy glass, no room texture.
+            mat.y=-1;
+        }
+    }
+}
 static void splitGlass(Mesh& m, Mesh& glass) {
     size_t solid=0;
     for (size_t i=0;i<m.indices.size();i+=3) {
         auto mat=m.vertices[m.indices[i]].material;
         if (mat.x>4.5 && mat.x<4.7 && mat.y<.5) {
+            if (mat.y< -2.5) continue;
             for (int j=0;j<3;++j) {
                 glass.indices.push_back(uint32_t(glass.vertices.size()));
                 auto vertex=m.vertices[m.indices[i+j]];
@@ -427,14 +442,9 @@ void Renderer::buildBatch(Batch& batch, const Chart& basis) {
             addBlock(m, basis, b);
         if (foliage(type) && !b.paint)
             plants::settleSnow(m,first,snowAt(planet,b.center));
-        if (architecture(type) || door(type) || (b.paint && !automobile(type))) {
-            for (size_t i=first;i<m.vertices.size();++i) {
-                auto& vertex=m.vertices[i];
-                if (b.paint) vertex.paint=paints[b.paint];
-                auto& mat=vertex.material;
-                if ((architecture(type) || door(type)) && mat.x>4.5 && mat.x<4.7 && mat.y==0) mat.y=-1;
-            }
-        }
+        buildingPanes(m,first,basis,b);
+        if (b.paint && !automobile(type))
+            for (size_t i=first;i<m.vertices.size();++i) m.vertices[i].paint=paints[b.paint];
         if (building(type) && !structural(type)) snowCap(m,planet,basis,b);
     }
     // Actual vertex bounds include stretched beams, imported models and
@@ -460,19 +470,117 @@ void Renderer::buildBatch(Batch& batch, const Chart& basis) {
 }
 
 void Renderer::drawLandscape(const Clip& clip) {
-    const auto& mesh=terrain[active];
-    landscapeCounts.clear();
-    landscapeOffsets.clear();
-    landscapeRanges(plantPatches,uint32_t(mesh.count),
-        [&](const PlantPatch& patch) {return clip.sees({patch.lo,patch.hi});},
-        [&](uint32_t first,uint32_t count) {
-            landscapeCounts.push_back(GLsizei(count));
-            landscapeOffsets.push_back(reinterpret_cast<const void*>(first*sizeof(uint32_t)));
-        });
-    if (landscapeCounts.empty()) return;
-    BindVertexArray(mesh.vao);
-    MultiDrawElements(GL_TRIANGLES,landscapeCounts.data(),GL_UNSIGNED_INT,
-                      landscapeOffsets.data(),GLsizei(landscapeCounts.size()));
+    const bool camera=clip.span==0.;
+    const auto& program=camera ? scene : depth;
+    auto append=[&](uint32_t first,uint32_t count) {
+        landscapeCounts.push_back(GLsizei(count));
+        landscapeOffsets.push_back(reinterpret_cast<const void*>(size_t(first)*sizeof(uint32_t)));
+    };
+    auto submit=[&](int page) {
+        if (landscapeCounts.empty()) return;
+        BindVertexArray(terrain[page].vao);
+        MultiDrawElements(GL_TRIANGLES,landscapeCounts.data(),GL_UNSIGNED_INT,
+                          landscapeOffsets.data(),GLsizei(landscapeCounts.size()));
+        landscapeCounts.clear();
+        landscapeOffsets.clear();
+    };
+    // Opaque ground first. The camera's actual depth buffer is now a
+    // conservative occluder, including when the player turns or teleports.
+    landscapeRanges(patches[active].mesh,uint32_t(terrain[active].count),
+        [](const PlantPatch&) {return false;},append);
+    submit(active);
+    auto foliage=[&](int page,bool test,double weight) {
+        stands.clear();
+        projectedStands.clear();
+        unsigned queries=0;
+        auto collect=[&](const std::vector<PlantPatch>& groups,std::vector<Stand>& visible,
+                         uint32_t threshold) {
+            for (auto& group:groups) {
+                Bounds box{group.lo,group.hi};
+                if (!clip.sees(box)) continue;
+                GLuint query=0;
+                if (test && group.count>=threshold && queries<occlusionQueries.size() &&
+                    box.distance2(clip.origin)>18.*18.) {
+                    if (!queries) {
+                        occlusion.use();
+                        glDepthMask(GL_FALSE);
+                        glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+                        BindVertexArray(emptyVAO);
+                    }
+                    query=occlusionQueries[queries++];
+                    occlusion.set("boxLow",box.lo);
+                    occlusion.set("boxHigh",box.hi);
+                    constexpr GLenum anySamplesPassed=0x8C2F;
+                    BeginQuery(anySamplesPassed,query);
+                    glDrawArrays(GL_TRIANGLE_STRIP,0,14);
+                    EndQuery(anySamplesPassed);
+                }
+                if (!query && !visible.empty() && !visible.back().query &&
+                    visible.back().first+visible.back().count==group.first)
+                    visible.back().count+=group.count;
+                else visible.push_back({group.first,group.count,query});
+            }
+        };
+        collect(patches[page].mesh,stands,4200);
+        collect(patches[page].cards,projectedStands,400);
+        if (queries) {
+            glDepthMask(GL_TRUE);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            program.use();
+        }
+        if (test) stats.queries=queries;
+        // No readback, no stale previous-frame decisions. Busy GPUs can
+        // conservatively draw a patch whose query is still in flight.
+        auto drawPatches=[&](const Program& pass) {
+            constexpr GLenum queryNoWait=0x8E14;
+            for (auto& s:stands) if (!s.query) append(s.first,s.count);
+            submit(page);
+            if (queries) {
+                BindVertexArray(terrain[page].vao);
+                for (auto& s:stands) if (s.query) {
+                    BeginConditionalRender(s.query,queryNoWait);
+                    glDrawElements(GL_TRIANGLES,s.count,GL_UNSIGNED_INT,
+                                   reinterpret_cast<const void*>(size_t(s.first)*sizeof(uint32_t)));
+                    EndConditionalRender();
+                }
+            }
+            if (projectedStands.empty()) return;
+            pass.set("instanced",1);
+            for (auto& s:projectedStands) {
+                if (s.query) BeginConditionalRender(s.query,queryNoWait);
+                sprays[page].draw(s.first,s.count);
+                if (s.query) EndConditionalRender();
+            }
+            pass.set("instanced",0);
+        };
+        // At high density, reject overlapping branches with a cheap
+        // coverage-only pass before running the full lighting shader.
+        const bool prepass=camera && stats.cards>5000;
+        if (prepass) {
+            glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+            plantDepth.use();
+            plantDepth.set("plantBlend",weight);
+            drawPatches(plantDepth);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            glDepthFunc(GL_EQUAL);
+            glDepthMask(GL_FALSE);
+            program.use();
+        }
+        if (camera) program.set("plantBlend",weight);
+        drawPatches(program);
+        if (prepass) {
+            glDepthMask(GL_TRUE);
+            glDepthFunc(reversedZ() ? GL_GREATER : GL_LESS);
+        }
+    };
+    // Only blend ordinary movement in one chart. Never show stale plants
+    // after clearing, a pack change or a new coordinate frame.
+    if (camera && handover>=0. && clock>=handover && clock-handover<.30) {
+        const double weight=std::max(.00001,smooth(0.,.30,clock-handover));
+        foliage(1-active,false,-weight);
+        foliage(active,true,weight);
+        scene.set("plantBlend",0.);
+    } else foliage(active,camera,0.);
 }
 
 void Renderer::drawObjects(const Clip& clip) {
@@ -627,6 +735,8 @@ bool Renderer::service(Batches& pages, const Chart& basis, const View& v, double
 
 void Renderer::changed(const Blocks& blocks, int refreshedSlot) {
     ++ui.buildRevision;
+    // Edits can arrive mid-build or while the viewer is standing still.
+    if (cabinFootprints(blocks,landscapeFocus)!=pendingVegetation.cabins) refreshLandscape=true;
     if (refreshedSlot >= 0) {
         boatCache.clear();
         boats.upload({});
@@ -678,7 +788,7 @@ void Renderer::lighting(const Program& p) {
         if(planet.basin) p.set("cloudSeed",double(hash32(planet.seed+1381u)%8192u)/8192.);
     }
     p.set("weather", weather);
-    if (weather.z>.01 && (p.id==particles.id || p.id==scene.id || p.id==depth.id)) {
+    if (weather.z>.01 && (p.id==particles.id || p.id==scene.id || p.id==depth.id || p.id==plantDepth.id)) {
         // Follow the wall's noise advection in finish.frag, projected onto
         // the planet's tangent plane, independently of camera yaw and roll.
         const Vec flow=chart.axes.local({-4.6,0.,-6.81});
@@ -709,12 +819,13 @@ void Renderer::lighting(const Program& p) {
             p.set("eastB",chart.axes.local(axes.x));
             p.set("upB",chart.axes.local(axes.y));
             p.set("southB",chart.axes.local(axes.z*-1.));
-            if(p.id==scene.id) {
-                p.set("worldOrigin",chart.origin);
-                p.set("worldX",chart.axes.x);
-                p.set("worldY",chart.axes.y);
-                p.set("worldZ",chart.axes.z);
-            }
+        }
+        if(p.id==scene.id) {
+            p.set("worldOrigin",chart.origin);
+            p.set("worldX",chart.axes.x);
+            p.set("worldY",chart.axes.y);
+            p.set("worldZ",chart.axes.z);
+            p.set("groundOrigin",Vec{fmod(chart.origin.x,256.),fmod(chart.origin.y,256.),fmod(chart.origin.z,256.)});
         }
     }
     if (p.id==finish.id || p.id==particles.id) {
@@ -833,7 +944,7 @@ void Renderer::project(const Program& p, const View& v, double aspect) {
     p.set("eye", chart.toLocal(projected.offset));
     p.set("scale", slope);
     p.set("aspect", aspect);
-    lighting(p);
+    if (p.id!=occlusion.id) lighting(p);
 }
 // Channel positions depend only on the shared strike, not the camera.
 // Extrude toward the viewer after shifting into the local floating origin.
@@ -910,13 +1021,16 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         incoming = job.get();
         stageDirty = true;
-        uploaded = 0;
+        uploaded = cardBytes = 0;
     }
     // Keep drawing the old ring during transfer. Only the render thread
     // owns the GL context, and only a complete ring can replace it.
     constexpr size_t uploadBudget = 4 * 1024 * 1024;
     const bool objectsReady = incoming && stageObjects(blocks,v,aspect);
-    if (incoming && terrain[1-active].stream(incoming->terrain, uploaded, uploadBudget) && objectsReady) {
+    if (incoming) handover=-1.; // the old buffer is about to be reused
+    const auto previousUpload=uploaded;
+    if (incoming && terrain[1-active].stream(incoming->terrain, uploaded, uploadBudget) &&
+        sprays[1-active].stream(incoming->cards,cardBytes,uploadBudget-(uploaded-previousUpload)) && objectsReady) {
         active = 1-active;
         accept(std::move(*incoming), blocks);
         // Drop the vectors in the worker body. Merely capturing them would
@@ -1078,22 +1192,25 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     Vec center = chart.toLocal(v.body.foot);
     if (state.page!=Page::Connecting && !job.valid() && !incoming &&
         (refreshLandscape || (center - lastCenter).length() > 9.)) {
+        movingRing=!refreshLandscape && (center-lastCenter).length()<32.;
         landscapeFocus = v.body.foot;
         refreshLandscape = false;
         if (refreshCards) {
-            stagedCards=plants::packAtlas(planet.foliageRules);
+            stagedCards=plants::packAtlas(planet.foliageRules,true);
             refreshCards=false;
         }
         rebasing = center.length() > std::min(850., planet.radius * .072);
+        movingRing=movingRing && !rebasing;
         Chart next = rebasing ? Chart{v.body.axes, v.body.foot} : chart;
         // Ordinary movement reuses the large stationary mesh. If the
         // floating origin or a brush changes, prepare a matching snapshot
         // off the render thread and swap both surfaces on the same frame.
-        bool detail=basinMeshActive(planet,next) && (rebasing || basinEdits!=planet.terrain);
+        bool detail=basinMeshActive(planet,next) && (rebasing || !sameElevation(basinEdits,planet.terrain));
         pendingVegetation=vegetation;
+        pendingVegetation.cabins=cabinFootprints(blocks,landscapeFocus);
         job = std::async(std::launch::async,
-            [p=planet, next, focus=rebasing ? Vec{} : center, removals=cleared,detail,settings=pendingVegetation] {
-                auto result=buildLandscape(p, next, focus, *removals,settings);
+            [p=planet, next, focus=rebasing ? Vec{} : center, removals=cleared,detail,settings=pendingVegetation,cache=stream] {
+                auto result=buildLandscape(p, next, focus, *removals,settings,cache.get());
                 if(detail) {
                     result.basinDetail=basinMesh(p,next);
                     result.basinEdits=p.terrain;
@@ -1106,18 +1223,36 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
     texture(3, foliageMap);
-    if (dirty || (planet.dayMinutes > 0 && clock - lastLight >= interval)) {
-        bool reset = dirty || clock - lastLight > interval * 3.;
-        shadowIndex = 1 - shadowIndex;
-        shadowDirs[shadowIndex] = sun;
-        shadowBlend = !reset;
-        lastLight = reset ? clock : std::max(lastLight + interval, clock - .3 * interval);
+    // The distant map covers hundreds of metres per side. Reuse it until
+    // the sun has moved about 0.04 to 0.10 degrees. Grazing rays and the
+    // compressed vertical projection need the tighter end of that range.
+    const auto& nearCascade=shadows[0];
+    const auto& farCascade=shadows[1];
+    const double tolerance=mix(.00068,.00174,smooth(.04,.52,fabs(sun.y)));
+    const double drift=(sun-farCascade.axes[farCascade.current].z).length2();
+    const bool resetMaps=dirty || clock<nearCascade.captured || clock<farCascade.captured;
+    const bool updateClose=resetMaps || (planet.dayMinutes>0. && clock-nearCascade.captured>=interval);
+    // Even an accelerated day should not redraw the larger atlas more
+    // often than the contact map.
+    const bool updateFar=resetMaps || (planet.dayMinutes>0. && clock-farCascade.captured>=interval &&
+                                       drift>=tolerance*tolerance);
+    if (updateClose || updateFar) {
         shadowFocus = lastCenter;
         depth.use();
         lighting(depth);
         depth.set("leaves", 3);
         for (int i = 0; i < 2; ++i) {
-            auto& map = shadows[shadowIndex][i];
+            if (!(i ? updateFar : updateClose)) continue;
+            auto& cascade=shadows[i];
+            const double elapsed=clock-cascade.captured;
+            const bool reset=resetMaps || (elapsed>3.*interval && (!i || drift>9.*tolerance*tolerance));
+            cascade.current=1-cascade.current;
+            // Record the exact projection, including the alternate axis
+            // under a vertical sun. Never blend across edits or a rebase.
+            cascade.axes[cascade.current]={lightX,lightY,sun};
+            cascade.captured=(i || reset) ? clock : std::max(cascade.captured+interval,clock-.3*interval);
+            cascade.blend=reset ? 0. : i ? std::min(.32,.67*elapsed) : interval;
+            auto& map = cascade.maps[cascade.current];
             BindFramebuffer(framebuffer, map.fbo);
             glViewport(0, 0, map.res, map.res);
             glClear(GL_DEPTH_BUFFER_BIT);
@@ -1125,6 +1260,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             // the divide. Keep the contact cascade anchored to the player.
             bool valley=i==1 && basinSurface.count;
             Vec focus=valley ? chart.toLocal(basinAxes.y*(planet.radius+basin::datum+96.)-basinAxes.z*1110.) : shadowFocus;
+            cascade.focus=focus;
             // Reuse the far cascade across ordinary mountain ranges. The
             // vertical span contracts as the sun drops towards the horizon.
             bool broad=i==1 && planet.basin && !planet.regional;
@@ -1136,7 +1272,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             if (basinSurface.count) basinSurface.draw();
             drawObjects({focus,sun,lightX,lightY,0,span});
         }
-        if (basinSurface.count) {
+        if (basinSurface.count && updateClose) {
             // A shallow third projection resolves the sun's grazing angle
             // on the dune faces without expanding the planet-wide maps.
             if (!sandShadow) {
@@ -1276,7 +1412,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                 if (!camera.sees(box)) continue;
                 Vec vertical=unit(pos);
                 auto basis=northFrame(vertical);
-                Vec forward=chart.axes.local(basis.x*sin(a.yaw)+basis.z*cos(a.yaw));
+                const double yaw=a.facing(v.seconds);
+                Vec forward=chart.axes.local(basis.x*sin(yaw)+basis.z*cos(yaw));
                 Vec up=chart.axes.local(vertical);
                 if (a.startNormal.length2()>.5) {
                     up=chart.axes.local(unit(a.startNormal*(1.-t)+a.endNormal*t));
@@ -1314,7 +1451,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                 } else if (species.kind) {
                     drawMammal(avatars,species.kind,foot,forward,up,color(a.coat),t,speed,idle,distant,a.size,(pos-v.eye()).length()/a.size);
                 } else if (species.parts.empty()) {
-                    drawRabbit(avatars,foot,forward,up,color(a.coat),t,speed,idle,distant,a.size,species.ears,species.tail);
+                    drawRabbit(avatars,foot,forward,up,color(a.coat),t,speed,idle,distant,a.size,
+                               species.ears,species.tail,sqrt(range2)/a.size);
                 } else {
                     auto right=cross(forward,up);
                     for (auto& part:species.parts) {
@@ -1396,22 +1534,35 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     BindVertexArray(emptyVAO);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glEnable(GL_DEPTH_TEST);
+    occlusion.use();
+    project(occlusion,v,aspect);
+    plantDepth.use();
+    project(plantDepth,v,aspect);
+    plantDepth.set("leaves",3);
+    plantDepth.set("localFoot",chart.toLocal(v.body.foot));
+    plantDepth.set("thirdPerson",int(thirdPerson));
     scene.use();
     project(scene, v, aspect);
-    int prior = shadowBlend ? 1 - shadowIndex : shadowIndex;
-    texture(1, shadows[shadowIndex][0].depth);
-    texture(2, shadows[shadowIndex][1].depth);
-    texture(7, shadows[prior][0].depth);
-    texture(8, shadows[prior][1].depth);
+    texture(1, nearCascade.maps[nearCascade.current].depth);
+    texture(2, farCascade.maps[farCascade.current].depth);
+    texture(7, nearCascade.maps[nearCascade.previous()].depth);
+    texture(8, farCascade.maps[farCascade.previous()].depth);
     scene.set("oldNearMap", 7);
     scene.set("oldFarMap", 8);
-    const double shadowWeight=shadowBlend ? std::clamp((clock - lastLight) / interval, 0., 1.) : 1.;
+    const double shadowWeight=nearCascade.weight(clock);
+    const double farWeight=farCascade.weight(clock);
     scene.set("shadowMix",shadowWeight);
+    scene.set("farShadowMix",farWeight);
+    scene.set("farCenter",farCascade.focus);
     for (int j = 0; j < 2; ++j) {
-        Vec direction = shadowDirs[j ? shadowIndex : prior], right = unit(cross(direction, {0, 1, 0}));
-        scene.set(j ? "currentSun" : "previousSun", direction);
-        scene.set(j ? "currentX" : "previousX", right);
-        scene.set(j ? "currentY" : "previousY", cross(right, direction));
+        const Frame& closeAxes=nearCascade.axes[j ? nearCascade.current : nearCascade.previous()];
+        scene.set(j ? "currentSun" : "previousSun", closeAxes.z);
+        scene.set(j ? "currentX" : "previousX", closeAxes.x);
+        scene.set(j ? "currentY" : "previousY", closeAxes.y);
+        const Frame& farAxes=farCascade.axes[j ? farCascade.current : farCascade.previous()];
+        scene.set(j ? "farSun" : "oldFarSun", farAxes.z);
+        scene.set(j ? "farX" : "oldFarX", farAxes.x);
+        scene.set(j ? "farY" : "oldFarY", farAxes.y);
     }
     concert.bind(scene,chart,clock,v.studio);
     furniture.bind(scene, clock);
@@ -1522,7 +1673,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     texture(5, groundMap);
     scene.set("groundMap", 5);
     // The sky is complete, so reuse its cloud texture unit.
-    texture(4,mossMap);
+    ActiveTexture(texture0+4);
+    glBindTexture(0x8C1A,mossMap);
     scene.set("mossMap",4);
     texture(11,rockMap);
     scene.set("rockMap",11);
@@ -1561,11 +1713,13 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         // Moving shadows remain available when driving into the dunes.
         texture(8,sandShadow->depth);
         scene.set("shadowMix",1.);
+        scene.set("farShadowMix",1.);
         scene.set("detailPass",1);
         basinSurface.draw();
         scene.set("detailPass",0);
-        texture(8,shadows[prior][1].depth);
+        texture(8,farCascade.maps[farCascade.previous()].depth);
         scene.set("shadowMix",shadowWeight);
+        scene.set("farShadowMix",farWeight);
     }
     if (crowdFirst) people.draw();
     drawObjects(Clip::camera(v,chart,aspect));
@@ -1604,6 +1758,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         if (type >= tv && (!building(type) || structural(type))) {
             furniture.add(m, chart, b);
             if (tower(type) && hasDoor(b)) towerEntrance(m,chart,b,doorOpen(b) ? doorArc : 0.);
+            buildingPanes(m,0,chart,b,true);
             if (display(type)) furniture.bind(scene,clock,type);
         } else if (type == 3) addLight(m,chart,b);
         else if (type == 4 && !model.empty()) addImported(m,chart,b,model,modelNormals);

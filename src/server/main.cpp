@@ -38,6 +38,8 @@ class Save {
     fs::path path;
 
 public:
+    // Read and preserve individual plant IDs from earlier OWB1 saves.
+    // All new clearings use the terrain journal.
     ClearedPlants cleared;
     size_t terrainCheckpoint = 0;
     explicit Save(const Planet& p) {
@@ -71,6 +73,9 @@ public:
                 for (auto& b : blocks)
                     if (!(in >> b.stretch) || !validStretch(b.stretch))
                         throw std::runtime_error("Corrupt object dimensions");
+            } else if (trailer=="LOFT") {
+                for (auto& b : blocks)
+                    if (!(in >> b.loftOpen)) throw std::runtime_error("Corrupt loft door state");
             } else if (trailer=="TERRAIN") {
                 if (!(in >> terrainCheckpoint) || terrainCheckpoint > maxTerrainEdits)
                     throw std::runtime_error("Invalid terrain checkpoint");
@@ -104,6 +109,11 @@ public:
             for (const auto& b : blocks) out << ' ' << b.stretch;
             out << '\n';
         }
+        if (std::any_of(blocks.begin(), blocks.end(), [](auto& b) { return b.loftOpen; })) {
+            out << "LOFT";
+            for (const auto& b : blocks) out << ' ' << b.loftOpen;
+            out << '\n';
+        }
         if (!cleared.empty()) {
             out << "CLEARED " << cleared.size() << '\n';
             for (auto id : cleared) out << id << '\n';
@@ -116,14 +126,12 @@ public:
 };
 struct BuildUndo {
     Block piece{};
-    uint64_t plant = 0;
-    Vec point{};
     std::vector<uint32_t> contacts;
     Block edited{};
 };
 struct Peer {
     Channel net;
-    bool watchesPlants = false, watchesWild = false, watchesFish = false, watchesBiomes = false;
+    bool watchesWild = false, watchesFish = false, watchesBiomes = false;
     Vec wildCenter{};
     double wildNext=0.;
     std::unordered_map<unsigned,unsigned> seenWild;
@@ -143,7 +151,7 @@ struct Peer {
     uint64_t mapRevision = 0;
     Body body;
     std::string name, label;
-    bool refused = false;
+    std::optional<Clock::time_point> disconnectAfter;
     double yaw = 0, pitch = 0, stride = 0;
     Clock::time_point lastTravel{};
     uint32_t id = 0, seq = 0, sync = 0;
@@ -849,7 +857,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE", "CAMERA", "TPPOLICY");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE", "CAMERA", "TPPOLICY", "CLEAR");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -938,11 +946,19 @@ class Server {
             return {};
         return eye+offset;
     }
+    // A protocol 14 terrain subscriber can still play on an unmodified
+    // world. Stop both replay and live delivery before its first unknown
+    // edit, leaving time for the old client to display the upgrade notice.
+    void checkClearSupport(Peer& p) {
+        if (!p.terrain.watching || p.terrain.clearCapable || !world.terrain.hasClear) return;
+        p.terrain = {};
+        p.net.sendLine("NOTE", "Update Skybox to join this world. It uses the Clear brush.");
+        p.disconnectAfter = Clock::now() + std::chrono::seconds(3);
+    }
     void sculpt(Peer& p, TerrainTool tool, Vec point, double radius, uint32_t stroke, std::optional<Vec> camera) {
         if (!p.terrain.ready || p.vehicleId || p.last-p.action < std::chrono::milliseconds(85) ||
-            !(tool >= TerrainTool::Raise && tool <= TerrainTool::Flatten &&
-              radius >= minBrushRadius && radius <= maxBrushRadius &&
-              fabs(point.length()-world.planet.radius) < 500.)) return;
+            (tool == TerrainTool::Clear && !p.terrain.clearCapable) ||
+            !validTerrainBrush(tool,radius) || !(fabs(point.length()-world.planet.radius) < 500.)) return;
         p.action = p.last;
         if (!cfg.enabled || !cfg.allowClear)
             return p.net.sendLine("NOTE", "Terrain editing is disabled.");
@@ -988,39 +1004,10 @@ class Server {
         } else p.flattenStroke.reset();
         for (auto& other : players) if (other.ready) {
             other.checkFloor = true;
+            if (tool == TerrainTool::Clear) checkClearSupport(other);
             if (other.terrain.ready) other.net.out += world.terrain.records.back();
         }
         carryTerrainObjects(moves);
-    }
-    void clearPlant(Peer& p, uint64_t id, Vec point, std::optional<Vec> camera) {
-        Vec eye=p.body.eye();
-        double reach=camera ? editReach : 7.01;
-        auto& cleared = world.save.cleared;
-        if (!cfg.allowClear || !id || !((point-eye).length2()<=reach*reach) ||
-            Clock::now()-p.action < std::chrono::milliseconds(50) || cleared.count(id)) return;
-        p.action = Clock::now();
-        if (cleared.size() >= maxClearedPlants) {
-            p.net.sendLine("NOTE","The world has reached its plant removal limit.");
-            return;
-        }
-        // Never accept an arbitrary cell or a click through a wall. Recreate
-        // the requested root from this world's seed at the authoritative pose.
-        auto origin=buildEye(p,camera);
-        if (!origin) return;
-        const Vec delta=point-*origin;
-        const double distance=delta.length();
-        if (!(distance>.001) || (distance>.035 &&
-            pickSurface(world.planet,world.blocks,*origin,delta/distance,distance-.035).valid)) return;
-        if (!wildPlant(world.planet,{p.body.axes,p.body.foot},eye,point,{},0.,cleared,id).id) return;
-        cleared.insert(id);
-        if (!writePlacements(world.blocks,world.nextObject)) {
-            cleared.erase(id);
-            p.net.sendLine("ERROR","World save failed");
-            return;
-        }
-        p.remember({{},id,point});
-        for (auto& other : players)
-            if (other.ready) other.net.sendLine("UPROOT",id,point);
     }
     // Undo only the submitting player's accepted edit. A later edit by
     // somebody else, an occupied car or a new obstruction takes priority.
@@ -1028,7 +1015,7 @@ class Server {
         const auto& before=entry.piece;
         const auto& after=entry.edited;
         auto it=std::find_if(world.blocks.begin(),world.blocks.end(),[&](const auto& b){return b.id==before.id;});
-        if (it==world.blocks.end() || it->finish!=after.finish || it->paint!=after.paint ||
+        if (it==world.blocks.end() || it->finish!=after.finish || it->loftOpen!=after.loftOpen || it->paint!=after.paint ||
             it->size!=after.size || (it->stretch-after.stretch).length2()>1.e-14 ||
             (it->center-after.center).length2()>1.e-14 || (it->axes.x-after.axes.x).length2()>1.e-14 ||
             (it->axes.y-after.axes.y).length2()>1.e-14) {
@@ -1061,16 +1048,6 @@ class Server {
         auto& last=p.history.back();
         if (last.edited.id) {
             if (!restoreEdit(p,last)) return;
-        } else if (last.plant) {
-            if (!cfg.allowClear || !world.save.cleared.erase(last.plant)) return;
-            if (!writePlacements(world.blocks,world.nextObject)) {
-                world.save.cleared.insert(last.plant);
-                p.net.sendLine("ERROR","World save failed");
-                return;
-            }
-            for (auto& other : players)
-                if (other.ready && other.watchesPlants)
-                    other.net.sendLine("RESTORE_PLANT",last.plant,last.point);
         } else {
             auto& b=last.piece;
             int material=b.finish/2;
@@ -1148,14 +1125,18 @@ class Server {
             p.last-p.action<std::chrono::milliseconds(180)) return;
         p.action=p.last;
         auto it=std::find_if(world.blocks.begin(),world.blocks.end(),[id](const Block& b){return b.id==id;});
-        if (it==world.blocks.end() || !hasDoor(*it) || !assets[it->finish/2].ready || doorOpen(*it)==wantOpen) return;
+        if (it==world.blocks.end() || !hasDoor(*it) || !assets[it->finish/2].ready) return;
         auto hit=aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.size,actionReach);
-        if (hit.target!=id || !doorHit(*it,hit.point)) return;
+        if (hit.target!=id) return;
+        // Identify the entry from the server's actual ray, keeping each
+        // floor independent and requiring line of sight to the chosen pair.
+        const bool loft=doorHit(*it,hit.point,true);
+        if ((!loft && !doorHit(*it,hit.point)) || doorOpen(*it,loft)==wantOpen) return;
         for (const auto& player:players)
-            if (player.ready && !player.sync && doorBlocked(*it,player.body.foot)) return;
-        it->finish^=1;
+            if (player.ready && !player.sync && doorBlocked(*it,player.body.foot,loft)) return;
+        toggleDoor(*it,loft);
         if (!writePlacements(world.blocks,world.nextObject)) {
-            it->finish^=1;
+            toggleDoor(*it,loft);
             p.net.sendLine("ERROR","World save failed");
             return;
         }
@@ -1339,7 +1320,7 @@ class Server {
         if (building(change.finish/2) && !supportsDrivers(updated)) return false;
         if (!writePlacements(updated, world.nextObject))
             return false;
-        p.remember({*it,0,{},{},change});
+        p.remember({*it,{},change});
         world.blocks.swap(updated);
         ++world.revision;
         world.regions.update(change);
@@ -1661,7 +1642,7 @@ class Server {
                     return false;
                 if (occupied(p.name)) {
                     p.net.sendLine("BUSY");
-                    p.refused = true;
+                    p.disconnectAfter = Clock::now();
                     return true;
                 }
                 p.label = p.name;
@@ -1807,12 +1788,15 @@ class Server {
             }
             return true;
         }
-        if (kind == "WATCHPLANTS") {
-            p.watchesPlants=true;
-            return true;
-        }
+        // Legacy plant commands no longer mutate the save or undo history.
+        if (kind == "WATCHPLANTS" || kind == "UPROOT") return true;
         if (kind == "WATCHTERRAIN") {
-            p.terrain.watching = true;
+            if (!p.terrain.watching) {
+                std::string capability;
+                p.terrain.clearCapable = bool(s >> capability) && capability == "CLEAR";
+                p.terrain.watching = true;
+                checkClearSupport(p);
+            }
             return true;
         }
         if (kind == "SCULPT") {
@@ -2118,14 +2102,6 @@ class Server {
             undoBuild(p);
             return true;
         }
-        if (kind == "UPROOT") {
-            uint64_t id;
-            Vec point;
-            std::optional<Vec> camera;
-            if (!(s>>id>>point) || !readCamera(s,camera)) return false;
-            clearPlant(p,id,point,camera);
-            return true;
-        }
         if (kind == "DOOR") {
             uint32_t id;
             double yaw,pitch;
@@ -2238,7 +2214,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.19.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.20.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -2364,7 +2340,7 @@ public:
                 // First connection to a full catalogue can enqueue over 100 FETCH
                 // requests at once. Keep the per-pass budget and service any
                 // remaining complete lines on the next pass of the server loop.
-                for (int n = 0; n < 100 && ok && !p.refused && p.net.line(line); ++n)
+                for (int n = 0; n < 100 && ok && !p.disconnectAfter && p.net.line(line); ++n)
                     ok = message(p, line, moved);
                 // Clients predict active ticks. Take over gravity if input stops,
                 // including while a menu is open or another player removes a floor.
@@ -2418,9 +2394,10 @@ public:
                         p.terrain.pump(world.terrain,p.net);
                         p.stream.pump(world.regions,p.net,p.body.foot);
                     }
-                    sendVisuals(p);
+                    if (!p.disconnectAfter) sendVisuals(p);
                     // The initial catalogue and cleared-plant IDs still share this queue.
-                    ok = p.net.pump(snapshotLimit) && !(p.refused && p.net.out.empty());
+                    ok = p.net.pump(snapshotLimit) &&
+                         !(p.disconnectAfter && now >= *p.disconnectAfter && p.net.out.empty());
                 }
                 if (!ok && p.ready) {
                     leaveVehicle(p);

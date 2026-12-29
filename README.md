@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Walk around a planet, host it yourself and build with friends.</strong><br>
-  Skybox 0.19.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.20.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.19.0-windows-x64.zip">Download stable 0.19.0 for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.20.0-windows-x64.zip">Download stable 0.20.0 for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -23,15 +23,15 @@
 
 Press **M** to follow sunset around the globe or turn on the cloud layer to find local storms. Rain falls in the valleys while snow drifts over the alpine passes. Your structures and last position stay with the world.
 
-## What's new in 0.19.0
+## What's new in 0.20.0
 
-- **Explore fractured rock.** Look for cracks and missing slabs on high ridges and exposed mesas. The world seed and local climate shape the rock through simulated freeze-thaw cycles.
-- **Walk under a natural arch.** Dry uplands can have sandstone bridges and towers with undercut sides. Walk across a span, build on top or [clear the formation with a terrain brush](#shape-the-ground).
-- **Keep your vegetation settings.** The renderer now skips groups of plants outside the camera view and checks their shadows separately. Your density and distance settings still control how much grows and how far you can see it.
-- **See the updated female explorer.** Press **P** and choose **Type 2**. The cheeks and nose have less red tint, and the clothing and backpack straps follow a narrower waist and slightly wider hips.
-- **Travel from the map.** Everyone can teleport by default. Press **M**, click a spot and choose **Teleport**. Admins can use `/admin teleport off` to reserve all teleporting for admins and `/admin teleport on` to reopen it. Upgrades keep explicit settings. An existing `allow_teleport: false` now also restricts Spawn and named markers.
+- **Make a clearing.** Press **C** in Build mode, scroll to set a radius of 3–24 metres, then click or drag. Clear permanently removes wild plants and loose rocks in a circle, keeping the ground height and everything you placed. It replaces individual removal of generated scenery.
+- **Build an A-frame.** Choose **Backpack → Building → A-Frame Cabin** and place it on a level 8 × 12 metre site. In Play, click either front door to open the pair. Walk upstairs and try the balcony doors. Each floor remembers its own door position. Window glass across buildings now reflects the sky outside and has a light tint inside.
+- **Look underfoot.** Fine grass stays visible farther away at high density. Fallen leaves, twigs and stones break up the ground, with scanned textures adding depth to soil, gravel and snow. Sand looks less repetitive and snow blends more gradually around rocks.
+- **Look across the valley.** Haze extends across the valley floor and the bases of mesas. The wisps around summits are whiter, and dust fronts stay closer to the ground and fade into the landscape at night.
+- **Watch the rabbits.** Nine coat variations, shorter hops, twitching ears and pauses to graze give rabbits a more natural gait.
 
-Back up your worlds and settings before [upgrading](#portable-folders-and-upgrades). Use the matching client, server and `engine` folder. Existing saves keep their original terrain. To explore the new formations, start a fresh world with the supplied settings or enable [weathering](#world-settings) and choose an unused seed.
+**Before upgrading**, [back up entire world folders](#portable-folders-and-upgrades), including `data/asset-ids.json`. Use the 0.20.0 client, server, engine and bundled packs together. Older versions cannot load saves containing new clearings or open loft doors. Keep your backup if you plan to switch back.
 
 ![Early light over the sandstone mesas and Joshua trees](https://www.zipfx.net/images/skybox/guide/sunrise.jpg)
 
@@ -89,13 +89,15 @@ This gallery town uses 7,017 placed objects for 47 houses, a bell tower and the 
 
 ![Looking out from the lantern-lit villa through open doors](https://www.zipfx.net/images/skybox/guide/villa-interior.jpg)
 
+The **A-Frame Cabin** is a single object in **Backpack → Building**. Clear and flatten a site at least 8 × 12 metres, then place the cabin facing you. In Play, left-click either leaf to open or close the pair on that floor. Take the stairs to the loft to open the balcony doors. Each floor saves its own door position. Adapted from [Ali-Nasiri’s wooden cabin in forest](https://www.cgtrader.com/items/3406095/download-page) with procedural timber finishes and two-sided glazing.
+
 Three starter packs furnish the buildings pictured above. The [Cabin Starter Pack](https://www.zipfx.net/skybox-downloads.html#cabin-starter-pack) includes 14 pieces, from cut firewood and a ski rack to a pair of enamel cups and a coffee pot. The [Seaside Villa Starter Pack](https://www.zipfx.net/skybox-downloads.html#seaside-villa-starter-pack) adds 15 pieces for the terrace and bar. The [Desert Lookout Starter Pack](https://www.zipfx.net/skybox-downloads.html#desert-lookout-starter-pack) includes 14 pieces, with stone arches, a brass spyglass and a striped awning. Each pack contains individual objects you can place and combine with building materials. The [Entrances pack](https://www.zipfx.net/skybox-downloads.html#entrances) groups all eight framed single and double doors.
 
 These examples use the materials in the Windows download. They were assembled in the in-game screenshot gallery. New worlds start with the starter pier unless the host turns it off.
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.19.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.19.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.20.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.20.0`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. For the local server, enter `127.0.0.1:25565` and choose **Continue** or press **Enter**. Skybox remembers the last server you successfully joined, including any custom port. Startup always waits for you to continue, even when an address or `--local world.yaml` fills the field for you.
@@ -253,7 +255,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.19.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.20.0\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -272,7 +274,7 @@ Watch a deer lower its head to forage or a rabbit twitch its ears. Birds make lo
 
 Dive near the shore to look for schools of small fish. They turn together, scatter when a swimmer approaches and gradually regroup. Larger fish and rays appear less often and swim alone. The server chooses the paths, so nearby players see the same animals move. A fish needs room between the seabed and the surface to spawn.
 
-The sixteen imported mammals and ten fish use three levels of mesh detail. The client includes the meshes and maps under `engine/assets/wildlife` so it can show them even if its local server has a different pack selection. Editing `critter.json` changes behavior and coat tints on the server. Replacing the built-in geometry requires rebuilding the client. The offline tools are `tools/wildlife.py` and `tools/biome_animals.py` for mammals and `tools/fish.py` for fish.
+The seventeen imported mammals and ten fish use three levels of mesh detail. The client includes the meshes and maps under `engine/assets/wildlife` so it can show them even if its local server has a different pack selection. Editing `critter.json` changes behavior and coat tints on the server. Replacing the built-in geometry requires rebuilding the client. Use `tools/rabbit.py` with the original `Realistic+Rabbit_FBX.zip` to rebuild the rabbit meshes and extract their shared coat. The other offline tools are `tools/wildlife.py` and `tools/biome_animals.py` for mammals and `tools/fish.py` for fish.
 
 Each species has its own pack. Open `assets/Rabbits.skypack` as a ZIP and edit `critter.json`. Change `spawnrate` from **0.5** to **0.25** to halve the rabbit population target, or use **0** to disable rabbits. Replace the archive in `assets/` with both JSON files at its root. The server picks up the change while players are connected.
 
@@ -429,10 +431,11 @@ The mask is a plain ASCII file at the archive root with 32 lines of eight hexade
 | 1 while building | Select the placement tool for the current item |
 | 2–6 while building | Select, Move, Rotate, Stretch, Paint |
 | 7 / 8 / 9 while building | Raise / Lower / Flatten terrain |
+| C while building | Clear generated plants and rocks inside the brush |
 | Wheel with a terrain tool selected | Adjust the brush radius between 2 and 24 metres |
 | Left click in Building | Place the selected item or pick an existing object with a control |
 | Wheel over the build bar / Inventory | Cycle tools / scroll the grid |
-| Right click in Building | Mint corners mark an editable object. Hold the right button to see the trash can. Release on the same object or wild plant to remove it. Drag to turn the camera and cancel removal. |
+| Right click in Building | Mint corners mark an editable object. Hold the right button to see the trash can. Release on the same placed object to remove it. Drag to turn the camera and cancel removal. |
 | Left-click a nearby chair, sofa, stool, lounger or bench in Play | Sit down. Start walking to stand up. |
 | Ctrl + left click in Build | Align compatible pieces at a bridge or timber joint |
 | R in Building | Switch TV power, toggle table glow, change a finish or cycle wood colors |
@@ -461,9 +464,11 @@ Objects follow the ground beneath their centers. A floor can carry furniture and
 
 For a level foundation, start **Flatten** at the height you want and drag across the site. Release the button before choosing a different height. Select an object tool or press **Tab** to finish.
 
-**Keep the brush clear of any natural arch or tower you want to save.** Raise, Lower and Flatten remove the whole formation when the brush overlaps its footprint, even if you only touch one side. The stroke shapes the ground underneath. Flatten uses the underlying ground height when you start on an arch. **Ctrl+Z cannot restore the formation.**
+For a building site, press **C** or choose **Clear** between Flatten and Grid Snap. Scroll to set a 3–24 metre radius, then click or drag. Clear removes wild vegetation and loose rocks rooted inside the circle while preserving ground height and player-placed objects. It reaches trees across all graphics settings. Both the host and client need a version that supports Clear.
 
-Update both the server and the client to 0.13 or later to share terrain changes. The server saves strokes in a separate `.terrain` file alongside the planet’s objects and locations. Back up the entire world folder together. The original seed stays the same. Each world holds up to 65,536 brush applications, with a height range of 64 metres above or below the original surface. **Ctrl+Z** applies to object edits and plant removal only.
+**Keep the brush clear of any natural arch or tower you want to save.** All four brushes remove the whole formation when the brush overlaps its footprint, even if you only touch one side. Only Raise, Lower and Flatten shape the ground underneath. Flatten uses the underlying ground height when you start on an arch. **Ctrl+Z cannot restore the formation.**
+
+Update both the server and the client to 0.13 or later to share terrain changes. The server saves strokes in a separate `.terrain` file alongside the planet’s objects and locations. Back up the entire world folder together. The original seed stays the same. Each world holds up to 65,536 brush applications, with a height range of 64 metres above or below the original surface. **Ctrl+Z** applies only to placed objects. Clearing and sculpting are permanent.
 
 ## Building and equipment
 
@@ -500,7 +505,7 @@ Press **Esc** on desktop or **B** in VR to open a centered menu with Settings, E
 - For **Wood Plank**, click a labeled finish or tap **R** to cycle through teak, maple, oak, cedar, cherry, walnut and ebony. Use the paint tool to restain a plank.
 - Aim at the tabletop to set the **CRT TV** on it. The screen faces you on placement. In third-person Play, stand within three metres and move the pointer over the TV. Left-click when the power icon appears. The picture, light and receiver hiss switch together for everyone. The server saves the power state. The bundled CRT plays animated static and its directional hiss fades out over ten metres. **R** in Build also switches TV power or toggles the table’s glow. The renderer shares eight nearby light sources among TVs, tables and pier lights.
 - [**Foliage**](https://www.zipfx.net/images/skybox/guide/foliage.jpg) has 54 kinds of trees, shrubs, flowers, grasses and aquatic plants. Pick a plant and left-click to place it. You can move, rotate or scale it like any other placed object.
-- To clear a building site, enter third-person Build mode with **Tab** and right-click a wild plant within building reach. Everyone sees it disappear. It stays gone when you leave the area or restart the server. Dragging with the right button still turns the camera. Hosts can disable removal using `allow_remove: false` in the Blocks pack.
+- Hosts can disable clearing and removal using `allow_remove: false` in the Blocks pack. Clearing applies to all players and persists when the server restarts.
 - **Functional** includes the [Rustic Bench](https://www.zipfx.net/images/skybox/guide/bench.jpg). Place it, switch to Play with **Tab**, then stand beside the seat. When the chair icon appears, left-click to sit. You can click seats from up to 2.65 m away horizontally. Start walking to stand up and walk away.
 - **Equipment** holds the backpack and flashlight. Drag the pack off **Back** to stow it without changing your jacket. **E** still opens your inventory. Equip the flashlight in **Accessory** and press **F** to draw or put it away. The beam follows the lamp in your hand.
 - **Clothing** contains a hat, shirt, jacket, gloves, pants and shoes. New players start with the hat in their backpack. Existing outfits are preserved. Drag an item to its matching slot or click its card to toggle it. Check marks indicate equipped items. Nearby travelers see your outfit.
@@ -541,7 +546,7 @@ On dry ground a moving bank of dust can obscure one side of the horizon before i
 
 Weather sound follows the camera. In first person, a closed cabin muffles wind, rain and thunder. Switch to the outside camera to hear the storm at full volume. Open-top vehicles leave both views exposed.
 
-For repeatable comparisons, run `build/python/python.exe tests/basin_gallery.py dist/Skybox-0.19.0 --weather` with the path to a local package. The first two pairs show the same seeded lookout in clear air and under a local storm or shower. The fifth shot uses the automatic forecast.
+For repeatable comparisons, run `build/python/python.exe tests/basin_gallery.py dist/Skybox-0.20.0 --weather` with the path to a local package. The first two pairs show the same seeded lookout in clear air and under a local storm or shower. The fifth shot uses the automatic forecast.
 
 | Day and night | Weather radar |
 | --- | --- |
@@ -615,11 +620,11 @@ Tree shapes and leaf colors follow the world seed and climate. The client genera
 
 Start `SkyboxServer.exe`. Remote players can use a fresh package or a copy of `Skybox.exe` with `engine/assets`, `engine/audio`, `engine/shaders` and `engine/LICENSE`. Keep your server settings and saves private. In the connection screen enter the server's IPv4 address or hostname, optionally followed by the TCP port. For example, use `127.0.0.1:25565` for a local server. You can also pass an address directly to `Skybox.exe`.
 
-Update the client and server together. The protocol number remains 14, but weathered worlds require a 0.19.0 client. Existing saves retain player edits and their original layouts.
+Update the client and server together. Protocol 14 is unchanged. Weathered worlds require at least 0.19.0. Use 0.20.0 for Clear and the cabin’s stairs and doors. Existing saves retain player edits and their original layouts.
 
 **Placement streaming.** The server keeps the world save and streams nearby placements to each player. A landing starts with up to 128 of the closest pieces within 48 metres. More objects arrive in batches, with a longer view for large buildings and towers. Moving away drops distant placements. The client builds terrain from the seed, fetches models as needed and stores reusable artwork in the world's cache. Opening the backpack requests previews. Opening the map requests a coarse summary of dense builds.
 
-A world currently holds up to 16,384 placed objects. Pack descriptions and the IDs of cleared wild plants still travel at join. Large builds, uncached models and the host's upload connection all affect how quickly scenery appears.
+A world currently holds up to 16,384 placed objects. Clients receive pack descriptions, terrain strokes and any earlier individual plant removals at join. Large builds, uncached models and the host's upload connection all affect how quickly scenery appears.
 
 New servers listen on all IPv4 interfaces (`bind: 0.0.0.0`, TCP port `25565`). Omitting `bind` uses the same default. For local-only play, set `bind: 127.0.0.1` in `world.yaml` before starting the server. Names identify players and grant admin privileges without account authentication. Anyone can choose an unused name, including an admin name. All players can edit shared structures. Use a trusted network.
 
@@ -684,7 +689,7 @@ The server reloads `allow_flight` and `allow_teleport` every second. Set either 
 | allow_flight | false | Let all players fly |
 | allow_teleport | true | Allow everyone to teleport to map coordinates, Spawn, named markers and landmarks. Set to false for admins only. |
 
-Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Keep the matching `.terrain` file with the object save to preserve shaped ground and the objects it supports. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section records only the IDs of removed wild plants, up to 65,536 per world. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets.
+Each combination of seed, radius and terrain mode uses its own files in `worlds/<world name>/data`. Object edits go to `.owb` before broadcast. Keep the matching `.terrain` file with the object save to preserve shaped ground and the objects it supports. Optional `COLORS` and `STRETCH` sections store paint and dimensions. The optional `CLEARED` section preserves older individual plant removals. New clearings use one circular mask per brush application in `.terrain`. Earlier saves load at the original size. Player positions, the spawn point and any legacy landmarks are stored in `.places`. Back up the folder with the YAML settings and assets.
 
 Weathered worlds use the `-relief3` suffix. With `basin` enabled and `weathered` off, new climate worlds use `-relief2`. With `basin` off they use `-climate`. The server checks for existing saves before applying these settings, including when switching back to an earlier seed. Older `-relief`, `-basin`, `-continents` and `-coast` saves retain their original terrain. A 0.1 YAML remains compatible.
 
@@ -736,6 +741,7 @@ worlds/
 
 Stop both applications and keep a backup before upgrading. Extract the new build into a fresh folder.
 
+- From 0.19.0, use both new programs with the new `engine` and bundled `assets`. Copy your own worlds, YAML settings and custom packs from the backup. Preserve each world’s `data/asset-ids.json` alongside its saves. To go back, restore the backup you made before using Clear or opening loft doors.
 - From 0.18.0, keep the new executables and `engine` folder together. Bring over your world folders, custom packs and YAML files. Your old `world.yaml` leaves weathering off for fresh seeds. To enable it, add `weathered: true` alongside `ocean: true`, `climate: true` and `basin: true`. Keep the original save filenames.
 - From 0.14.1 or earlier, copy your `engine/profile*.txt` files into the new `engine` folder once to bring over existing settings. Starting with 0.14.2, saving a profile also updates the Windows copy for future upgrades.
 
@@ -758,18 +764,20 @@ Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CM
 .\build.ps1
 ```
 
+A clean source build uses the procedural timber cabin and rabbit. The Windows release also includes adaptations of [Ali-Nasiri’s cabin](https://www.cgtrader.com/free-3d-models/exterior/house/wooden-cabin-in-forest) and [pixelcgstudio2025’s rabbit](https://www.cgtrader.com/free-3d-models/animal/mammal/realistic-rabbit-3d-model-wildlife-game-asset). These artists’ works are excluded from the MIT license. See [artwork credits](ARTWORK.txt). To build with your own licensed copies, run `tools/import_cabin.py` with the GLB and `tools/rabbit.py` with Blender as documented in those scripts before configuring CMake. The optional models and coat are compiled into the client. The server packs remain editable.
+
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.19.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.20.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.19.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.19.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.19.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.19.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.19.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py` and `tools/entertainment.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.20.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.20.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The packaged example comes from `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.20.0 --views 22 --catalog`. The output goes to `build/manhattan`. The packaged city comes from `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.20.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.20.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.19.0"
+$package = ".\dist\Skybox-0.20.0"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package

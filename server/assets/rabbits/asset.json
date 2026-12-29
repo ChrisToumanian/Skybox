@@ -3,5 +3,6 @@
   "id": "skybox.rabbits",
   "name": "Rabbits",
   "kind": "critter",
-  "config": "critter.json"
+  "config": "critter.json",
+  "credit": "Optional rabbit art adapted from pixelcgstudio2025, CGTrader item 7715984"
 }

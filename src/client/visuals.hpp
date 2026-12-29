@@ -1,7 +1,10 @@
 #pragma once
 #include "furniture.hpp"
 
+#include <string_view>
+
 namespace skybox {
+std::string assetDigest(std::string_view data);
 // The client understands a fixed binary layout only. No archive members,
 // scripts, server-defined paths or code are ever written to the client.
 class Visuals {

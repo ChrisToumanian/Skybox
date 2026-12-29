@@ -3,6 +3,7 @@
 
 namespace skybox {
 GLuint loadCoatMaps(bool aquatic=false);
+GLuint loadGroundMaps();
 // One GPU copy of each model, texture and animation per session, independent
 // of how many instances of the object have been placed in the world.
 class Furniture {

@@ -28,8 +28,9 @@ float sandVisibility(vec3 n,float z) {
     float weight=smoothstep(236.,295.,z)*(1.-smoothstep(792.,860.,z))*(1.-smoothstep(.44,.48,edge));
     return mix(visibility(n),smoothstep(.29,.65,light/9.),weight);
 }
-bool reliefGround(out float weight) {
+bool reliefGround(out float weight,out vec4 layerColor) {
     weight=0.;
+    layerColor=vec4(0.);
     float dist=length(pos-eye);
     bool pine=mat.x< -1.;
     bool regional=highBasin!=0;
@@ -277,27 +278,28 @@ bool reliefGround(out float weight) {
         c=mix(c,c*daylight,high);
         c=mix(lowland,c,foothill);
     }
-    // Aerial perspective separates the parallel ridges while maintaining
-    // contrast on the low, wind-exposed sand.
-    float layers=smoothstep(680.,1680.,regional?p.z:dist);
-    float mist=1.-exp(-dist*(.000065+.00021*layers+.00032*weather.x));
-    vec3 haze=mix(vec3(.695,.705,.748),vec3(.59,.688,.817),high);
-    haze+=vec3(.044,.015,-.014)*(1.-high)*smoothstep(.0,.7,dot(normalize(pos-eye),sun));
     if(night>0.) {
         // Match the ground underfoot as the two terrain passes overlap.
         // The distant pass already contains the sand's diffuse shading.
         vec3 tint=mix(vec3(.19,.27,.46),vec3(.36,.45,.52),sandCover);
         c=mix(c,landscapeNight(c*tint,dot(n,sun)),night);
-        haze=mix(haze,nightAir(),night);
     }
-    c=mix(c,haze,mist);
+    // Only the standalone basin has its own atmosphere. Procedural relief
+    // is a material layer under the same air as the surrounding ground.
+    if(regional) {
+        float layers=smoothstep(680.,1680.,p.z);
+        float mist=1.-exp(-dist*(.000065+.00021*layers+.00032*weather.x));
+        vec3 haze=mix(vec3(.695,.705,.748),vec3(.59,.688,.817),high);
+        haze+=vec3(.044,.015,-.014)*(1.-high)*smoothstep(.0,.7,dot(normalize(pos-eye),sun));
+        c=mix(c,mix(haze,nightAir(),night),mist);
+    }
     // Texture is attached to the slope, including through a jump or zoom.
     // The finer grains already drop out as their footprint becomes subpixel.
     c+=mix(.012,.046,climate.x)*fine*(1.-smoothstep(210.,810.,dist));
-    if(broadShadows!=0) {
+    if(regional && broadShadows!=0) {
         float peak=max(c.r,max(c.g,c.b));
         if(peak>.79) c*=(.79+.21*(1.-exp(-4.7619*(peak-.79))))/peak;
     }
-    color=vec4(c,.90);
+    layerColor=vec4(c,.90);
     return true;
 }

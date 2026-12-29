@@ -74,15 +74,18 @@ void checkEdits(const Planet& p, const arenite::Formation& f, Vec contact) {
     const TerrainEdit remote{TerrainTool::Raise, f.base + f.axes.z * 18., minBrushRadius};
     Planet before = p;
     check(applyTerrain(before, remote) && present(before, f), "Distant brush removed rock");
-    for (auto tool : {TerrainTool::Raise, TerrainTool::Lower, TerrainTool::Flatten}) {
+    for (auto tool : {TerrainTool::Raise, TerrainTool::Lower, TerrainTool::Flatten, TerrainTool::Clear}) {
         // Even flattening to the existing floor leaves a persistent stamp.
-        const TerrainEdit local{tool, contact, minBrushRadius, sample(before, up).height};
+        const TerrainEdit local{tool, contact, tool == TerrainTool::Clear ? minClearRadius : minBrushRadius,
+                                tool == TerrainTool::Flatten ? sample(before, up).height : 0.};
         Planet edited = before, replay = p;
         check(applyTerrain(edited, local) && applyTerrain(replay, remote) && applyTerrain(replay, local),
               "Brush rejected a rock contact");
         check(!present(edited, f) && !present(replay, f) && present(before, f),
               "Rock removal failed to replay or changed an earlier snapshot");
         check(sample(edited, up).height == sample(replay, up).height, "Replayed soil differs");
+        if (tool == TerrainTool::Clear)
+            check(sample(edited, up).height == sample(before, up).height, "Clearing rock shifted the soil");
         for (const auto* world : {&edited, &replay}) {
             const auto hit = pickSurface(*world, {}, contact + up * 12., up * -1., 30.);
             check(hit.valid && !hit.outcrop && hit.point.length() < contact.length(),

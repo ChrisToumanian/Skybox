@@ -5,6 +5,7 @@
 #include "environment.hpp"
 #include "wardrobe.hpp"
 #include "seating.hpp"
+#include "doors.hpp"
 #include "xr.hpp"
 #include "vr_panels.hpp"
 #include <map>
@@ -105,7 +106,7 @@ enum Button {
     TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
     ActionSlot = 240,
     TerrainButton = 250,
-    GridToggle = 253, MapClose,
+    GridToggle = TerrainButton + int(TerrainTool::Clear) + 1, MapClose,
     GeneralTab=7900, GraphicsTab, GroundDensityBar, TreeVisibilityBar,
     AudioTab=8000, MicSelect, SpeakerSelect, MicToggle, AudioUp, AudioDown, AudioRow,
     VrKey = 10000
@@ -173,20 +174,22 @@ struct UiState {
         for (int i = 0; i < int(bindings.size()); ++i)
             if (bindings[i] == code)
                 return defaultKeys[i];
-        return bindable(code) ? 0 : code;
+        // Clear has a fixed shortcut like 7-9. An explicit binding to C wins.
+        return code != 'C' && bindable(code) ? 0 : code;
     }
 
     Page page = Page::Welcome;
     bool backpackOpen = false, playerOpen = false, toolsOpen = false;
-    static constexpr int actionCount = 10, toolCount = 5, terrainCount = 3;
-    static constexpr unsigned terrainColors[terrainCount] = {0xff84edbb,0xffffac81,0xff8edaff};
+    static constexpr int actionCount = 10, toolCount = 5, terrainCount = GridToggle - TerrainButton;
+    bool canClearScenery = false;
+    static constexpr unsigned terrainColors[terrainCount] = {0xff84edbb,0xffffac81,0xff8edaff,0xffffd477};
     bool terrainReady = false;
     bool canSnap = false, gridSnap = false;
     int terrainTool = -1;
     double brushRadius = 8.;
     bool hasTerrainTools() const { return toolsOpen && !inVehicle && terrainReady && hasBlocks && labels[2]!="-"; }
     bool sculpting() const { return page == Page::Build && hasTerrainTools() && terrainTool >= 0; }
-    int buildSlots() const { return toolCount + (hasTerrainTools() ? terrainCount : 0); }
+    int buildSlots() const { return toolCount + (hasTerrainTools() ? terrainCount-int(!canClearScenery) : 0); }
     static int buildButton(int slot) {
         return slot < toolCount ? Control+slot : TerrainButton+slot-toolCount;
     }
@@ -282,6 +285,7 @@ struct UiState {
     static Button materialTab(int slot) {
         if (foliage(slot)) return FoliageTab;
         if (vehicle(slot)) return VehiclesTab;
+        if (aFrameCabin(slot)) return BuildingTab;
         if (seating(slot) || door(slot) || eventRole(slot)) return FunctionalTab;
         return building(slot) ? BuildingTab : DecorationsTab;
     }

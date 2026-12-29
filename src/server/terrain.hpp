@@ -15,6 +15,8 @@ struct TerrainMove {
 template<class Airborne>
 std::vector<TerrainMove> terrainMoves(const Planet& before, const Planet& after, const Blocks& blocks,
                                       const TerrainEdit& edit, Airborne airborne) {
+    // Removing a natural support must never reposition the player's builds.
+    if (edit.tool == TerrainTool::Clear) return {};
     struct Piece {
         size_t index;
         double bottom, top;
@@ -109,7 +111,7 @@ class TerrainSave {
     }
 public:
     std::vector<std::string> records;
-    bool dirty = false;
+    bool dirty = false, hasClear = false;
     void load(Planet& planet, Blocks& blocks, size_t checkpoint) {
         path = fs::path("data") / (worldName(planet) + ".terrain");
         if (!fs::exists(path)) return;
@@ -132,12 +134,14 @@ public:
                     || tag != "TERRAIN") invalid();
                 edit.tool = TerrainTool(tool);
                 if (!applyTerrain(planet, edit)) invalid();
+                if (edit.tool == TerrainTool::Clear) hasClear = true;
                 records.push_back(encode(edit));
                 if (!(in >> std::ws).eof()) {
                     // Exact centres make recovery idempotent. The ordinary
                     // object save may already contain some or all of them.
                     size_t total;
-                    if (!(in >> tag >> total) || tag != "MOVE" || total > 16384) invalid();
+                    if (edit.tool == TerrainTool::Clear || !(in >> tag >> total) ||
+                        tag != "MOVE" || total > 16384) invalid();
                     for (size_t i=0; i<total; ++i) {
                         uint32_t id;
                         Vec center;
@@ -170,6 +174,7 @@ public:
             save += out.str() + '\n';
         }
         if (!commit(save)) return false;
+        if (edit.tool == TerrainTool::Clear) hasClear = true;
         if (!moved.empty()) {
             dirty = true;
             motionBytes += save.size();
@@ -197,7 +202,7 @@ public:
 };
 
 struct TerrainStream {
-    bool watching = false, ready = false;
+    bool watching = false, ready = false, clearCapable = false;
     size_t cursor = 0;
     // The history grows while this subscriber drains. Include all edits in
     // order, then switch to live broadcasts on the same simulation thread.

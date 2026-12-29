@@ -24,6 +24,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.clear_capable = self.world[-1] == "CLEAR"
+        if self.clear_capable:
+            self.world.pop()
         self.tp_policy = self.world[-1] == "TPPOLICY"
         if self.tp_policy:
             self.world.pop()

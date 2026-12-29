@@ -67,8 +67,13 @@ struct FoliageRule {
         return true;
     }
 };
-enum class TerrainTool { Raise, Lower, Flatten };
-inline constexpr double minBrushRadius = 2., maxBrushRadius = 24.;
+enum class TerrainTool { Raise, Lower, Flatten, Clear };
+inline constexpr double minBrushRadius = 2., minClearRadius = 3., maxBrushRadius = 24.;
+inline constexpr bool validTerrainBrush(TerrainTool tool, double radius) {
+    return tool >= TerrainTool::Raise && tool <= TerrainTool::Clear &&
+           radius >= (tool == TerrainTool::Clear ? minClearRadius : minBrushRadius) &&
+           radius <= maxBrushRadius;
+}
 inline constexpr size_t maxTerrainEdits = 65536;
 struct TerrainEdit {
     TerrainTool tool = TerrainTool::Raise;
@@ -96,6 +101,10 @@ struct Planet {
 };
 // Existing copies (including landscape workers) retain the previous surface.
 bool applyTerrain(Planet&, const TerrainEdit&);
+// Test a generated root on the reference sphere, independent of soil height.
+bool sceneryCleared(const Planet&, Vec unitDirection);
+// Mask-only edits leave the raw terrain sample cache valid.
+bool sameElevation(const std::shared_ptr<const TerrainLayer>&,const std::shared_ptr<const TerrainLayer>&);
 inline double hourAt(const Planet& p, double seconds) {
     return std::fmod(p.hour + (p.dayMinutes > 0 ? seconds * .4 / p.dayMinutes : 0.), 24.);
 }
@@ -306,6 +315,7 @@ struct Block {
     int finish = 0;
     unsigned paint = 0;
     Vec stretch{1,1,1};
+    bool loftOpen = false; // Independent balcony pair on a two-level cabin.
     bool stretched() const { return (stretch-Vec{1,1,1}).length2()>1.e-14; }
     bool furniture() const { return display(finish / 2) || diffuser(finish / 2); }
     bool prop() const { return !building(finish / 2); }

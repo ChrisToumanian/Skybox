@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driving import sync
 from integration import Client, host, edit_pack
+from terrain import brush, snapshot
 
 
 def run(stage, path):
@@ -26,8 +27,8 @@ def run(stage, path):
     if not exe.exists():
         exe = Path(__file__).resolve().parents[1] / "build/Release/PlantTests.exe"
     with host(path, port, "Watcher") as (a, b):
-        # Ask a separate subscriber for the exact species, rates and scale
-        # factors that this server uses to reproduce a clicked plant.
+        assert snapshot(a) == snapshot(b) == []
+        # Construct well-formed legacy clicks against this host's actual packs.
         with closing(Client(port, "Botanist")) as probe:
             probe.send("WATCHWILD")
             growth = [r for r in sync(probe) if r[0].startswith("GROWTH")]
@@ -37,9 +38,7 @@ def run(stage, path):
         rules = "\n".join(" ".join(r[1:]) for r in growth[1:-1])
         lines = subprocess.check_output([exe, "--growth"], input=rules, text=True).splitlines()
         hits = [line for line in lines if line.startswith("UPROOT ")]
-        wanted = {line.split()[1] for line in hits[:-1]}
-        assert len(wanted) >= 2
-        # A real key from the meadow cannot clear a plant from across the planet.
+        assert len({line.split()[1] for line in hits}) >= 2
         a.send("GO Cove")
         a.read("ARRIVE")
         a.send(hits[0] + "\nPING")
@@ -50,28 +49,29 @@ def run(stage, path):
             client.read("ARRIVE")
         initial = list(a.blocks)
         assert initial == b.blocks
-        for line in hits[:-1]:
-            time.sleep(.08)
-            a.send(line + "\nPING")
-            assert a.read("UPROOT") == b.read("UPROOT")
-            a.read("PONG")
-        time.sleep(.08)
-        a.send(hits[0] + "\nPING")
+        # Even a real local plant key can no longer create a tombstone.
+        a.send("WATCHPLANTS\n" + "\n".join(hits) + "\nPING")
         a.read("PONG")
         b.send("PING")
         b.read("PONG")
+        a.send(brush(3, a.foot, 3))
+        clear = a.read("TERRAIN")
+        assert clear == b.read("TERRAIN") and clear[1] == "3" and clear[5:] == ["3", "0"]
+        time.sleep(.2)
         # A placed tree still gets an ordinary editable object and a save ID.
         spruce = next(r[1] for r in a.assets.values() if r[9:] == ["Spruce"])
         a.send(f"ACT 0 0 -.82 {spruce}")
         tree = a.read("BLOCK")
         assert int(tree[12]) == int(spruce)*2 and b.read("BLOCK") == tree
     with host(path, port, "Watcher") as (a, b):
-        assert a.cleared == b.cleared == wanted
+        assert snapshot(a) == snapshot(b) == [clear]
+        assert not a.cleared and not b.cleared
         assert a.blocks == b.blocks and a.blocks[:-1] == initial and a.blocks[-1][1:5] == tree[1:5]
     # Exercise both limits in one dense region using the meadow tree, so
     # both saved players must receive every object across multiple batches.
     save, = (path / "worlds").rglob("*.owb")
     original = save.read_bytes()
+    assert b"CLEARED" not in original
     record = next(row.split(maxsplit=1)[1] for row in original.decode().splitlines()
                   if row.startswith(tree[1] + " "))
     with save.open("w") as file:
@@ -88,18 +88,22 @@ def run(stage, path):
         assert len(a.cleared) == 65536 and a.cleared == b.cleared
         assert str((1 << 64) - 1) in a.cleared
     save.write_bytes(original)
-    print("PASS: two clients streamed a dense 16,384-object region with 65,536 clearings")
+    print("PASS  Two clients streamed 16,384 objects with 65,536 legacy plant IDs")
     pack = path / "assets" / "Blocks.skypack"
     edit_pack(pack, {"blocks.yaml": lambda text: text.replace("allow_remove: true", "allow_remove: false")})
     with host(path, port) as (a, b):
+        assert snapshot(a) == snapshot(b) == [clear]
         a.send("GO Meadow")
         a.read("ARRIVE")
         a.send(hits[-1] + "\nPING")
         a.read("PONG")
+        a.send(brush(3, a.foot))
+        assert "disabled" in " ".join(a.read("NOTE"))
     (path / "world.yaml").write_text((path / "world.yaml").read_text().replace("3081991", "3081992"))
     with host(path, port) as (a, b):
+        assert snapshot(a) == snapshot(b) == []
         assert not a.cleared and not b.cleared
-    print("PASS: remote and duplicate clicks ignored, clearing replicated, persisted and scoped to the seed")
+    print("PASS  Single-plant clicks ignored, brush persisted per seed, placed spruce retained")
 
 
 if __name__ == "__main__":

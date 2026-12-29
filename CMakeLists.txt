@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Skybox VERSION 0.19.0 LANGUAGES CXX)
+project(Skybox VERSION 0.20.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The first build targets 64-bit Windows.")
 endif()
@@ -42,10 +42,42 @@ if(NOT opus_POPULATED)
     set_property(DIRECTORY "${opus_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 endif()
 install(FILES "${opus_SOURCE_DIR}/COPYING" DESTINATION engine RENAME Opus-LICENSE.txt)
-add_executable(Skybox WIN32 src/client/main.cpp src/client/renderer.cpp src/client/xr.cpp src/client/xr_platform.cpp
+add_executable(Skybox WIN32 src/client/main.cpp src/client/renderer.cpp src/client/rabbit.cpp src/client/xr.cpp src/client/xr_platform.cpp
     src/client/client.rc src/client/furniture.cpp src/client/visuals.cpp src/client/forms.cpp src/client/ui.cpp src/client/gl.cpp src/client/sound.cpp)
 target_link_libraries(Skybox PRIVATE scenery opengl32 gdiplus gdi32 shell32 user32 xaudio2 ole32 shlwapi bcrypt winmm opus)
 target_include_directories(Skybox PRIVATE third_party)
+
+# Local licensed inputs are baked into executable resources only. Keep
+# clean source checkouts buildable without the artist's files or Blender.
+add_executable(SkyboxArt EXCLUDE_FROM_ALL tools/pack_art.cpp)
+target_link_libraries(SkyboxArt PRIVATE gdiplus cabinet)
+function(skybox_art target name id)
+    set(rc "${CMAKE_CURRENT_BINARY_DIR}/art/${name}.rc")
+    add_custom_command(OUTPUT "${rc}"
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/art/${name}.bin"
+        COMMAND SkyboxArt "${rc}" "${id}" ${ARGN}
+        DEPENDS SkyboxArt ${ARGN}
+        VERBATIM)
+    target_sources(${target} PRIVATE "${rc}")
+    target_link_libraries(${target} PRIVATE cabinet)
+endfunction()
+set(rabbit "${CMAKE_CURRENT_SOURCE_DIR}/server/assets/rabbits")
+if(EXISTS "${rabbit}/body.owm" AND EXISTS "${rabbit}/middle.owm" AND
+   EXISTS "${rabbit}/far.owm" AND EXISTS "${rabbit}/coat.png")
+    skybox_art(Skybox rabbit_lods 311 "${rabbit}/body.owm" "${rabbit}/middle.owm" "${rabbit}/far.owm")
+    skybox_art(Skybox rabbit_coat 312 "${rabbit}/coat.png")
+    target_compile_definitions(Skybox PRIVATE SKYBOX_RABBIT_ART)
+else()
+    message(STATUS "Using the procedural rabbit")
+endif()
+set(cabin "${CMAKE_CURRENT_SOURCE_DIR}/server/assets/aframe")
+if(EXISTS "${cabin}/licensed.owm")
+    # Only customize the stock mesh. Server-authored replacements still win.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${cabin}/model.owm")
+    file(SHA256 "${cabin}/model.owm" cabin_digest)
+    skybox_art(Skybox cabin 321 "${cabin}/licensed.owm")
+    target_compile_definitions(Skybox PRIVATE SKYBOX_CABIN_ART="${cabin_digest}")
+endif()
 enable_testing()
 add_executable(WorldTests tests/world_tests.cpp)
 target_link_libraries(WorldTests PRIVATE world)
@@ -89,6 +121,7 @@ install(FILES server/world.yaml server/admins.yaml DESTINATION . COMPONENT Examp
 install(DIRECTORY src/client/shaders DESTINATION engine)
 install(FILES src/client/assets/skybox.png DESTINATION engine/assets)
 install(DIRECTORY src/client/assets/gear DESTINATION engine/assets)
+install(DIRECTORY src/client/assets/ground DESTINATION engine/assets)
 # Native wildlife models are also available to clients joining a remote world
 # whose local server packs have been removed. Both use the same source art.
 foreach(species bears wolves mountain-lions foxes squirrels deer
@@ -99,7 +132,7 @@ foreach(species bears wolves mountain-lions foxes squirrels deer
           FILES_MATCHING PATTERN "*.owm" PATTERN "*.jpg" PATTERN "coat.png")
 endforeach()
 install(DIRECTORY src/client/audio DESTINATION engine)
-install(FILES LICENSE DESTINATION engine)
+install(FILES LICENSE ARTWORK.txt DESTINATION engine)
 install(FILES third_party/openxr/LICENSE.txt DESTINATION engine RENAME OpenXR-LICENSE.txt)
 # The client resolves OpenXR at runtime only for --vr. Stage the official
 # Windows loader if tools/openxr.ps1 has populated the local build cache.
@@ -127,6 +160,7 @@ list(REMOVE_DUPLICATES guide_images)
 install(FILES ${guide_images} DESTINATION engine/assets/guide)
 string(REPLACE "src/client/assets/" "engine/assets/" guide "${guide}")
 string(REPLACE "server/assets/yucca/asset.json" "assets/Yucca.skypack" guide "${guide}")
+string(REPLACE "(ARTWORK.txt)" "(engine/ARTWORK.txt)" guide "${guide}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/README.md" "${guide}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/README.md" DESTINATION .)
 install(DIRECTORY "${CMAKE_BINARY_DIR}/python/" DESTINATION engine/runtime PATTERN "*.exe" EXCLUDE)

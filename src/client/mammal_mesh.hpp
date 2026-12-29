@@ -80,6 +80,10 @@ struct Skin {
     Skin(const char* name,int lod) {
         const char* file[]={"body.owm","middle.owm","far.owm"};
         std::ifstream f(home()/"assets"/"wildlife"/name/file[lod],std::ios::binary);
+        readMesh(f);
+    }
+    explicit Skin(std::istream& f) { readMesh(f); }
+    void readMesh(std::istream& f) {
         uint32_t header[3]{};
         auto read=[&](void* ptr,size_t bytes){return bool(f.read(static_cast<char*>(ptr),bytes));};
         if (!read(header,sizeof header) || header[0]!=0x314d574f || !header[1] ||

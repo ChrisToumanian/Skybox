@@ -67,8 +67,12 @@ void main(){
                  +vec2(-axis.y,axis.x)*shape.y*halfWidth;
         v+=rightDir*delta.x+upDir*delta.y;
         float strength=length(sandWind);
-        vec3 grain=mix(vec3(.32,.17,.09),vec3(1.,.78,.51),seed.x);
-        grain*=mix(vec3(.18,.20,.24),vec3(1.),climate.x)+climate.z;
+        vec3 sand=mix(vec3(.32,.17,.09),vec3(1.,.78,.51),seed.x);
+        float value=dot(sand,vec3(.27,.62,.11));
+        float cover=max(weather.x,weather.y);
+        float sunlit=smoothstep(.57,.98,climate.x)*(1.-.78*cover);
+        vec3 grain=mix(vec3(.17,.214,.279)*value,mix(vec3(value),sand,sunlit),climate.x);
+        grain=grain*(1.-.27*cover)+climate.z*value*vec3(.68,.79,1.);
         alpha*=strength*width/halfWidth*(veil ? .22*ground : .48+.46*size);
         pigment=vec4(grain,alpha);
         gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,cameraClipZ(z),z);

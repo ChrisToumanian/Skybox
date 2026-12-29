@@ -1,6 +1,7 @@
 #include "world.hpp"
 #include "seating.hpp"
 #include "doors.hpp"
+#include "aframe.hpp"
 #include "inset.hpp"
 #include "scenery.hpp"
 #include "geography.hpp"
@@ -111,9 +112,26 @@ struct TerrainLayer {
         TerrainTool tool;
         unsigned repeats = 1;
     };
-    using Page = std::unordered_map<uint64_t, std::vector<Stamp>>;
+    // Keep masks out of height sampling and elevation edits out of scatter
+    // queries. Both invalidate any solid formation touching their footprint.
+    struct Cell {
+        std::vector<Stamp> elevation, masks;
+        bool touches(Vec center, double radius) const {
+            auto overlaps = [&](const Stamp& s) {
+                const double reach = s.radius + radius;
+                return (center-s.center).length2() < reach*reach;
+            };
+            return std::any_of(masks.begin(),masks.end(),overlaps) ||
+                   std::any_of(elevation.begin(),elevation.end(),overlaps);
+        }
+    };
+    using Page = std::unordered_map<uint64_t, Cell>;
     std::array<std::shared_ptr<Page>, 128> pages;
-    size_t count = 0;
+    size_t count = 0, masks = 0;
+    // Mask-only edits share a token, even across copy-on-write snapshots.
+    // The first change in elevation forks the cached height field.
+    struct ElevationRevision {};
+    std::shared_ptr<const ElevationRevision> elevationRevision;
 
     static int cell(double metres) { return int(floor(metres / maxBrushRadius)); }
     static uint64_t key(int x, int y, int z) {
@@ -123,8 +141,21 @@ struct TerrainLayer {
     static unsigned page(uint64_t id) {
         return hash32(uint32_t(id) ^ (uint32_t(id >> 32) * 0x9e3779b1u)) % 128;
     }
+    const Cell* find(int x, int y, int z) const {
+        auto id = key(x,y,z);
+        const auto& part = pages[page(id)];
+        if (!part) return nullptr;
+        auto found = part->find(id);
+        return found == part->end() ? nullptr : &found->second;
+    }
+    const Cell* find(Vec pos) const {
+        return find(cell(pos.x),cell(pos.y),cell(pos.z));
+    }
     void append(const Stamp& stamp) {
         ++count;
+        const bool clear = stamp.tool == TerrainTool::Clear;
+        if (clear) ++masks;
+        else elevationRevision=std::make_shared<const ElevationRevision>();
         const Vec c = stamp.center;
         const double r = stamp.radius;
         for (int z = cell(c.z-r); z <= cell(c.z+r); ++z)
@@ -134,7 +165,8 @@ struct TerrainLayer {
                     auto& part = pages[page(id)];
                     if (!part) part = std::make_shared<Page>();
                     else if (part.use_count() > 1) part = std::make_shared<Page>(*part);
-                    auto& list = (*part)[id];
+                    auto& bucket = (*part)[id];
+                    auto& list = clear ? bucket.masks : bucket.elevation;
                     // A held brush at one spot costs one distance test per sample.
                     if (!list.empty() && list.back().tool == stamp.tool &&
                         list.back().level == stamp.level && list.back().radius == r &&
@@ -144,13 +176,10 @@ struct TerrainLayer {
                 }
     }
     double height(Vec pos, double base) const {
-        auto id = key(cell(pos.x),cell(pos.y),cell(pos.z));
-        const auto& part = pages[page(id)];
-        if (!part) return base;
-        auto found = part->find(id);
-        if (found == part->end()) return base;
+        const auto* bucket = find(pos);
+        if (!bucket) return base;
         double h = base;
-        for (const auto& s : found->second) {
+        for (const auto& s : bucket->elevation) {
             const double d2 = (pos-s.center).length2();
             if (d2 >= s.radius*s.radius) continue;
             const bool flat = s.tool == TerrainTool::Flatten;
@@ -166,6 +195,20 @@ struct TerrainLayer {
     }
 };
 
+bool sameElevation(const std::shared_ptr<const TerrainLayer>& a,const std::shared_ptr<const TerrainLayer>& b) {
+    return (a ? a->elevationRevision.get() : nullptr)==(b ? b->elevationRevision.get() : nullptr);
+}
+
+bool sceneryCleared(const Planet& planet, Vec up) {
+    if (!planet.terrain || !planet.terrain->masks) return false;
+    const Vec root = up*planet.radius;
+    const auto* bucket = planet.terrain->find(root);
+    if (!bucket) return false;
+    for (const auto& mask : bucket->masks)
+        if ((root-mask.center).length2() <= mask.radius*mask.radius) return true;
+    return false;
+}
+
 bool arenite::shaped(const Planet& planet, Vec up, double radius) {
     if (!planet.terrain) return false;
     // Stamps already occupy every cell crossed by their brush. Search the
@@ -175,21 +218,13 @@ bool arenite::shaped(const Planet& planet, Vec up, double radius) {
     for (int z=Layer::cell(c.z-radius); z<=Layer::cell(c.z+radius); ++z)
         for (int y=Layer::cell(c.y-radius); y<=Layer::cell(c.y+radius); ++y)
             for (int x=Layer::cell(c.x-radius); x<=Layer::cell(c.x+radius); ++x) {
-                auto id=Layer::key(x,y,z);
-                const auto& page=planet.terrain->pages[Layer::page(id)];
-                if (!page) continue;
-                auto it=page->find(id);
-                if (it==page->end()) continue;
-                for (const auto& dab:it->second) {
-                    const double overlap=dab.radius+radius;
-                    if ((c-dab.center).length2()<overlap*overlap) return true;
-                }
+                auto bucket=planet.terrain->find(x,y,z);
+                if (bucket && bucket->touches(c,radius)) return true;
             }
     return false;
 }
 bool applyTerrain(Planet& p, const TerrainEdit& e) {
-    if (!(e.tool >= TerrainTool::Raise && e.tool <= TerrainTool::Flatten &&
-          e.radius >= minBrushRadius && e.radius <= maxBrushRadius &&
+    if (!(validTerrainBrush(e.tool,e.radius) &&
           fabs(e.center.length()-p.radius) < 500. && fabs(e.level) < 500.) ||
         (p.terrain && p.terrain->count >= maxTerrainEdits)) return false;
     auto layer = p.terrain ? std::make_shared<TerrainLayer>(*p.terrain) : std::make_shared<TerrainLayer>();
@@ -464,7 +499,7 @@ static Sample seededSample(const Planet& planet, Vec n) {
 #include "basin.inl"
 Sample sample(const Planet& planet, Vec n) {
     Sample result = planet.basin && planet.regional ? basin::landform(planet,n) : seededSample(planet,n);
-    if (planet.terrain)
+    if (planet.terrain && planet.terrain->count != planet.terrain->masks)
         result.height = planet.terrain->height(n*planet.radius, result.height);
     return result;
 }
@@ -508,7 +543,7 @@ constexpr double gravity = 20., jumpSpeed = 6.9, terminalSpeed = 26.;
 // Doorways are compound solids. Generated boxes never enter a world save,
 // the stream or the spatial index. Each query retains its parent object ID.
 Block doorLeaf(const Block& b, const Doorway& d, double side) {
-    const Frame local=d.swing(side,doorOpen(b) ? doorArc : 0.);
+    const Frame local=d.swing(side,doorOpen(b,d.loft) ? doorArc : 0.);
     const Vec center=d.pivot(side)+local.world({-side*d.leafWidth()*.5,d.bottom()+d.height*.5,0});
     const Frame axes{b.axes.world(local.x),b.axes.y,b.axes.world(local.z)};
     return {b.id,b.center+b.axes.world(center),axes,1.,0,0,{d.leafWidth(),d.height,.3*d.wall}};
@@ -522,29 +557,36 @@ bool eachSolid(const Block& b, const Predicate& test) {
         return test(Block{b.id,b.center+b.axes.world((lo+hi)*.5),b.axes,1.,0,0,hi-lo});
     };
     const double front=d.z-d.wall, edge=d.width*.5;
-    if (tower(b.finish/2)) {
-        if (box({-h.x,-h.y,-h.z},{h.x,d.bottom(),h.z}) ||
-            box({-h.x,towerCeiling(b),-h.z},h) ||
-            box({-h.x,-h.y,-h.z},{h.x,h.y,-h.z+d.wall}) ||
-            box({-h.x,-h.y,-h.z},{-h.x+d.wall,h.y,h.z}) ||
-            box({h.x-d.wall,-h.y,-h.z},h)) return true;
-    } else if (box({-h.x,-h.y,front},{h.x,d.bottom(),h.z})) return true;
-    if (box({-h.x,-h.y,front},{-edge,h.y,h.z}) ||
-        box({edge,-h.y,front},h) ||
-        box({-edge,d.bottom()+d.height,front},{edge,h.y,h.z})) return true;
+    if (aFrameCabin(b.finish/2)) {
+        if (cabinShell(b,d,test)) return true;
+    } else {
+        if (tower(b.finish/2)) {
+            if (box({-h.x,-h.y,-h.z},{h.x,d.bottom(),h.z}) ||
+                box({-h.x,towerCeiling(b),-h.z},h) ||
+                box({-h.x,-h.y,-h.z},{h.x,h.y,-h.z+d.wall}) ||
+                box({-h.x,-h.y,-h.z},{-h.x+d.wall,h.y,h.z}) ||
+                box({h.x-d.wall,-h.y,-h.z},h)) return true;
+        } else if (box({-h.x,-h.y,front},{h.x,d.bottom(),h.z})) return true;
+        if (box({-h.x,-h.y,front},{-edge,h.y,h.z}) ||
+            box({edge,-h.y,front},h) ||
+            box({-edge,d.bottom()+d.height,front},{edge,h.y,h.z})) return true;
+    }
     // Use a continuous closed surface so the centre seam remains clickable
     // even after rounding on a distant part of a large planet.
-    if (!doorOpen(b))
-        return box({-edge,d.bottom(),d.hinge()-.15*d.wall},
-                   {edge,d.bottom()+d.height,d.hinge()+.15*d.wall});
-    return test(doorLeaf(b,d,-1.)) || (!d.single && test(doorLeaf(b,d,1.)));
+    auto leaves=[&](const Doorway& frame) {
+        if (!doorOpen(b,frame.loft))
+            return box({-edge,frame.bottom(),frame.hinge()-.15*frame.wall},
+                       {edge,frame.bottom()+frame.height,frame.hinge()+.15*frame.wall});
+        return test(doorLeaf(b,frame,-1.)) || (!frame.single && test(doorLeaf(b,frame,1.)));
+    };
+    return leaves(d) || (aFrameCabin(b.finish/2) && leaves(doorway(b,true)));
 }
 
 // The extended panel can project well beyond the original thin frame.
 double solidRadius2(const Block& b) {
-    if (!doorOpen(b)) return b.halfExtents().length2();
+    if (!doorOpen(b) && !doorOpen(b,true)) return b.halfExtents().length2();
     const auto d=doorway(b);
-    const double z=d.z+d.leafWidth();
+    const double z=std::max(d.half.z,d.z+d.leafWidth());
     return d.half.x*d.half.x+d.half.y*d.half.y+z*z;
 }
 
@@ -732,24 +774,24 @@ bool slide(Vec& target, const Blocks& blocks, double step) {
     return false;
 }
 } // namespace
-bool doorHit(const Block& b, Vec worldPoint) {
-    if (!hasDoor(b)) return false;
-    const auto d=doorway(b);
+bool doorHit(const Block& b, Vec worldPoint,bool loft) {
+    if (loft ? !aFrameCabin(b.finish/2) : !hasDoor(b)) return false;
+    const auto d=doorway(b,loft);
     const auto p=b.axes.local(worldPoint-b.center);
     if (p.y<d.bottom()-.06 || p.y>d.bottom()+d.height+.12) return false;
     // Either jamb remains operable when the leaves are seen edge-on.
     if (fabs(p.x)<=d.width*.5+.14 && p.z>=d.z-d.wall-.02 && p.z<=d.z+.02) return true;
-    if (!doorOpen(b)) return false;
+    if (!doorOpen(b,loft)) return false;
     return doorLeaf(b,d,-1.).withinReach(worldPoint,.065) ||
            (!d.single && doorLeaf(b,d,1.).withinReach(worldPoint,.065));
 }
-bool doorBlocked(const Block& b, Vec feet) {
-    if (!hasDoor(b)) return false;
-    const auto d=doorway(b);
+bool doorBlocked(const Block& b, Vec feet,bool loft) {
+    if (loft ? !aFrameCabin(b.finish/2) : !hasDoor(b)) return false;
+    const auto d=doorway(b,loft);
     // Instant switch. Only a body at the *destination* of a panel
     // obstructs it. Somebody directly in front can always open it.
     Block next=b;
-    next.finish^=1;
+    toggleDoor(next,loft);
     return doorLeaf(next,d,-1.).overlaps(feet) ||
            (!d.single && doorLeaf(next,d,1.).overlaps(feet));
 }
@@ -2180,7 +2222,7 @@ static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, doubl
     // Most camera rays miss the building entirely. Reject them before
     // testing the separate walls, door frame, floor, roof and movable leaves.
     Vec face;
-    const double extra=doorOpen(block) ? doorway(block).leafWidth() : 0.;
+    const double extra=doorOpen(block) || doorOpen(block,true) ? doorway(block).leafWidth() : 0.;
     if (raySolid(block,origin,dir,face,margin+extra,collision)>=1.e9) return 1.e9;
     double first=1.e9;
     eachSolid(block,[&](const Block& piece) {
@@ -2419,6 +2461,9 @@ static Hit aimRay(const Body& b, Vec o, Vec dir, Vec forward, const Planet& p, c
         if (east.length2() < 1.e-8) east = cross(forward, up);
         return turned(orient(up, east));
     };
+    // A cabin needs a supporting floor. Its entrance must never cut a
+    // wall opening or snap the entire house onto the side of a block.
+    if (aFrameCabin(material) && !terrain && dot(h.normal,unit(point))<.96) return h;
     if (join && !terrain && (door(material) || glazing(material)) && std::abs(dot(h.normal,unit(h.point)))<.35) {
         h.target=found->id;
         if (!wallOpening(*found,h)) return h;

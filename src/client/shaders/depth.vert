@@ -1,14 +1,14 @@
 #version 330 core
 #include "vegetation.glsl"
-layout(location=0) in vec3 position;
-layout(location=2) in vec3 material;
-layout(location=3) in vec3 coords;
+#include "spray.glsl"
 uniform vec3 lightX,lightY,sun,center,weather;
 uniform float span,phase;
 uniform int valley;
 
 out vec3 cutout;
 void main(){
+    vec3 position,normal,material,coords;
+    expandSpray(position,normal,material,coords);
     // Reflective window backing hides the room from outside but still
     // lets the sun enter. Drop the whole triangle before rasterization.
     if(material.x>4.5 && material.x<4.7 && material.y<-.5){

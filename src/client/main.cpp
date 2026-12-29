@@ -335,12 +335,11 @@ class Game {
     int turnWheel = 0;
     struct BuildPick {
         uint32_t object = 0;
-        WildHit plant{};
         double yaw = 0, pitch = 0;
         Vec point{};
-        explicit operator bool() const { return object || plant.id; }
+        explicit operator bool() const { return object!=0; }
         bool same(const BuildPick& other) const {
-            return *this && object==other.object && plant.id==other.plant.id;
+            return *this && object==other.object;
         }
     } pressedBuild;
     int pressedSeat = 0;
@@ -1157,6 +1156,7 @@ class Game {
             }
             cameraBuild=styleCapable && bool(data>>capability) && capability=="CAMERA";
             ui.teleportPolicy=cameraBuild && bool(data>>capability) && capability=="TPPOLICY";
+            ui.canClearScenery=ui.teleportPolicy && bool(data>>capability) && capability=="CLEAR";
             if (planet.basin && !(planet.ocean && planet.continents && planet.climate)) return false;
             ui.gridSnap = ui.canSnap && preferSnap;
             planet.foliageRules.clear();
@@ -1169,7 +1169,7 @@ class Game {
         } else if (key=="TERRAIN" && terrainCapable && ui.inWorld) {
             int tool;
             TerrainEdit edit;
-            if (!(data>>tool>>edit.center>>edit.radius>>edit.level) || tool<0 || tool>=UiState::terrainCount)
+            if (!(data>>tool>>edit.center>>edit.radius>>edit.level) || tool<0 || tool>=UiState::terrainCount-int(!ui.canClearScenery))
                 return false;
             edit.tool=TerrainTool(tool);
             if (!applyTerrain(planet,edit)) return false;
@@ -1432,7 +1432,11 @@ class Game {
             if (!data.eof()) {
                 if (!(data >> b.paint) || b.paint >= std::size(paints)) return false;
                 data >> std::ws;
-                if (!data.eof() && (!(data >> b.stretch) || !validStretch(b.stretch))) return false;
+                if (!data.eof()) {
+                    if (!(data >> b.stretch) || !validStretch(b.stretch)) return false;
+                    std::string extra;
+                    if (data >> extra) b.loftOpen=extra=="LOFT";
+                }
             }
             visuals.need(*net,renderer->furniture,b.finish/2);
             auto& pieces = arrivingRegion ? arrivingRegion->pieces : blocks;
@@ -1512,7 +1516,6 @@ class Game {
             uint64_t id;
             Vec point;
             if (!(data>>id>>point)) return false;
-            if (pressedBuild.plant.id == id) pressedBuild = {};
             double d=(point-view.body.eye()).length();
             if (!renderer->removePlant(id,true)) return false;
             if (d<22.) sound.edit(false,d);
@@ -1553,7 +1556,7 @@ class Game {
             // LOAD and STREAMED can already arrive. Stay on the loading
             // screen until the first landscape and collision agree.
             if (key=="READY" && terrainCapable) {
-                net->sendLine("WATCHTERRAIN");
+                net->sendLine(ui.canClearScenery ? "WATCHTERRAIN CLEAR" : "WATCHTERRAIN");
                 return true;
             }
             ui.terrainReady=terrainCapable;
@@ -1568,7 +1571,7 @@ class Game {
             if (ui.voiceAvailable) net->sendLine("VOICE ON");
             if (motionCapable) net->sendLine("XRPOSE ON");
             if (wildCapable) net->sendLine("WATCHWILD FISH BIOMES");
-            if (canUndo) net->sendLine("WATCHPLANTS");
+            if (canUndo && !ui.canClearScenery) net->sendLine("WATCHPLANTS");
             if (ui.spawnCapable) net->sendLine("WATCHSPAWN");
             if (ui.travelCapable) net->sendLine("WATCHTP");
             if (ui.canShareLight)
@@ -2320,8 +2323,10 @@ class Game {
         if (brushing && (press || t>=nextDab)) {
             // A single flatten stamp levels its core completely. Repeating
             // it in place would only steepen the blended edge.
-            if (!press && ui.terrainTool==int(TerrainTool::Flatten) && ui.brushRadius==lastBrushRadius &&
-                (brushDirection-lastBrushDirection).length()*planet.radius<.04*ui.brushRadius) return;
+            const bool clearing=ui.terrainTool==int(TerrainTool::Clear);
+            if (!press && (clearing || ui.terrainTool==int(TerrainTool::Flatten)) &&
+                ui.brushRadius==lastBrushRadius &&
+                (brushDirection-lastBrushDirection).length()*planet.radius<(clearing ? .25 : .04)*ui.brushRadius) return;
             sendBuild(offset,"SCULPT",ui.terrainTool,point,ui.brushRadius,strokeId);
             nextDab=t+.125;
             lastBrushDirection=brushDirection;
@@ -2420,7 +2425,8 @@ class Game {
         // person camera can see a car around a corner the player can't.
         const int slot=it->finish/2;
         const bool entrance=hasDoor(*it);
-        if (entrance && (!doorHit(*it,contact.point) || doorBlocked(*it,view.body.foot))) return 0;
+        const bool loft=entrance && doorHit(*it,contact.point,true);
+        if (entrance && ((!loft && !doorHit(*it,contact.point)) || doorBlocked(*it,view.body.foot,loft))) return 0;
         const double limit=vehicle(slot) ? vehicleReach : actionReach;
         double yaw=0.,pitch=0.;
         auto visible=[&](Vec point) {
@@ -2430,11 +2436,11 @@ class Game {
             yaw=atan2(d.x,-d.z);
             pitch=asin(std::clamp(d.y,-1.,1.));
             const Hit actual=aim(view.body,yaw,pitch,planet,blocks,cell,limit);
-            return actual.target==id && (!entrance || doorHit(*it,actual.point));
+            return actual.target==id && (!entrance || doorHit(*it,actual.point,loft));
         };
         if (!visible(contact.point)) {
             if (entrance) {
-                auto d=doorway(*it);
+                auto d=doorway(*it,loft);
                 auto jamb=[&](double sign) {
                     return visible(it->center+it->axes.world({sign*.51*d.width,d.bottom()+d.height*.54,d.hinge()}));
                 };
@@ -2443,7 +2449,7 @@ class Game {
         }
         int seat=0;
         if (entrance) {
-            if (pressed==id && net) net->sendLine("DOOR",id,yaw,pitch,int(!doorOpen(*it)));
+            if (pressed==id && net) net->sendLine("DOOR",id,yaw,pitch,int(!doorOpen(*it,loft)));
         } else if (vehicle(slot)) {
             if (automobile(slot) && flooded(planet,*it)) return 0;
             if (canoe(slot) && (!planet.ocean || fabs(it->center.length()-planet.radius-canoeFreeboard*it->size)>.15)) return 0;
@@ -2462,7 +2468,7 @@ class Game {
             if (pressed==id) rest(1,id);
         }
         if (seatOut) *seatOut=seat;
-        if (cursor) *cursor=interactionGlyph(slot,entrance ? doorOpen(*it) : it->finish%2==0,seat!=0,entrance);
+        if (cursor) *cursor=interactionGlyph(slot,entrance ? doorOpen(*it,loft) : it->finish%2==0,seat!=0,entrance);
         return id;
     }
     BuildPick pickBuild(bool removing) const {
@@ -2473,21 +2479,6 @@ class Game {
         const bool fromCamera=buildOffset().has_value();
         auto contact=pickSurfaceFrom(view.body,origin,ray,planet,blocks,limit,preview,true);
         const bool clearing=!ui.hasBlocks || ui.labels[2]!="-";
-        // The target under the edit cursor wins over wild vegetation.
-        // A foreground branch must not steal a placed object's delete click.
-        if (removing && !contact.target && clearing && renderer->canClearPlant()) {
-            const double plantReach=fromCamera ? editReach : 7.;
-            const auto ground=pickSurfaceFrom(view.body,origin,ray,planet,blocks,plantReach,preview);
-            const double distance=(ground.point-origin).length();
-            const auto plant=renderer->pickPlant(eye,origin,ray,distance);
-            if (plant.id) {
-                Vec delta=plant.point-eye;
-                double d=delta.length();
-                if (d<=.001 || d>plantReach+.01 ||
-                    (!fromCamera && d>.035 && pickSurface(planet,blocks,eye,delta/d,d-.035).valid)) return {};
-                return {0,plant};
-            }
-        }
         if (!contact.target) return {};
         auto row=blockRows.find(contact.target);
         if (row==blockRows.end()) return {};
@@ -2507,12 +2498,10 @@ class Game {
         auto actual=pickSurfaceFrom(view.body,source,direction,planet,blocks,range,nullptr,true);
         if (actual.target!=piece.id || (!selected && (actual.point-contact.point).length2()>=.0025)) return {};
         auto local=view.body.axes.local(direction);
-        return {piece.id,{},atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),actual.point};
+        return {piece.id,atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),actual.point};
     }
     void removePick(const BuildPick& target) {
-        if (target.plant.id)
-            sendBuild(buildOffset(),"UPROOT",target.plant.id,target.plant.point);
-        else if (target.object && targetedRemove)
+        if (target.object && targetedRemove)
             sendBuild(buildOffset(),"ACT",1,target.yaw,target.pitch,ui.material,"TARGET",target.object);
         else if (target.object)
             net->sendLine("ACT",1,target.yaw,target.pitch,ui.material);
@@ -2529,9 +2518,7 @@ class Game {
             if (!cameraButton && pickBuild(false)) glyph=CursorGlyph::Edit;
             if (cameraButton==WM_RBUTTONDOWN && pressedBuild) {
                 if (turning || !overPress(ui.mx,ui.my) || !buildPointerFree() ||
-                    (pressedBuild.object && !pressedBuild.same(pickBuild(false))) ||
-                    (pressedBuild.plant.id && (pressedBuild.plant.point-view.body.eye()).length()>
-                     (buildOffset() ? editReach : 7.01)))
+                    !pressedBuild.same(pickBuild(false)))
                     pressedBuild={};
                 else glyph=CursorGlyph::Trash;
             }
@@ -3422,12 +3409,14 @@ class Game {
                 unsigned choice = id - Swatch;
                 rememberPreview();
                 ui.edit.preview.paint = ui.woodPalette() ? woodPaint(choice) : choice;
-            } else if (id>=TerrainButton && id<TerrainButton+UiState::terrainCount && ui.hasTerrainTools()) {
+            } else if (id>=TerrainButton && id<TerrainButton+ui.buildSlots()-UiState::toolCount) {
                 saveEdit();
                 drop();
                 clearPreview();
                 ui.tool=false;
                 ui.terrainTool=id-TerrainButton;
+                if (ui.terrainTool==int(TerrainTool::Clear))
+                    ui.brushRadius=std::max(ui.brushRadius,minClearRadius);
                 wheel=0;
             } else if (id >= Control && id < Control + UiState::toolCount && ui.canBuild()) {
                 if (brushing) drop();
@@ -3825,7 +3814,9 @@ class Game {
                 button(GridToggle);
             else if (key == '1' && ui.attached)
                 button(AttachedItem);
-            else if (key >= '2' && key < '2'+ui.buildSlots())
+            else if (key=='C' && ui.hasTerrainTools() && ui.canClearScenery)
+                button(TerrainButton+int(TerrainTool::Clear));
+            else if (key >= '2' && key <= '9' && key < '2'+ui.buildSlots())
                 button(UiState::buildButton(key-'2'));
             else if (key == VK_F2)
                 snap = Photo::Frame;
@@ -4160,7 +4151,8 @@ class Game {
                         pointer(ui.mx, ui.my);
                     }
                 } else if (ui.sculpting()) {
-                    ui.brushRadius=std::clamp(ui.brushRadius+n,minBrushRadius,maxBrushRadius);
+                    ui.brushRadius=std::clamp(ui.brushRadius+n,
+                        ui.terrainTool==int(TerrainTool::Clear) ? minClearRadius : minBrushRadius,maxBrushRadius);
                     saveViewAt=now()+.5;
                 } else if (ui.buildMode() && (ui.hover == BarBody || ui.hover == AttachedItem || ui.hover == GridToggle ||
                                                (ui.hover >= Control && ui.hover < Control+UiState::toolCount) ||
@@ -5123,43 +5115,25 @@ class Game {
         keyDown(VK_ESCAPE);
         keyDown(VK_ESCAPE);
         simulate(.02);
-        // Exercise an actual right-click, including third-person projection,
-        // alpha-tested picking, server validation and the GPU index update.
         setBuilding(true);
-        bool pruned=false;
-        // The meadow destination and growth masks vary with the generation.
-        // Search several distances instead of a single ring around the player.
-        for (int i=0;i<144 && !pruned;++i) {
-            view.yaw=(i%36)*.174532925 + (i/36)*.047;
-            view.pitch=-.38-.15*(i/36);
-            updateCamera(1.);
-            int x=win.w/2, y=win.h/2;
-            pointer(x,y);
-            auto cam=camera();
-            auto floor=aim(cam,view.yaw,view.pitch,planet,blocks,cell,zoom+7.);
-            if (!floor.valid || floor.target) continue;
-            double distance=(floor.point-cam.eye()).length();
-            auto pick=[&]{return renderer->pickPlant(view.body.eye(),cam.eye(),cursorRay(),distance);};
-            auto plant=pick();
-            if (!plant.id) continue;
-            capture("before-clearing");
-            dispatch(WM_RBUTTONDOWN,0,MAKELPARAM(x,y));
-            updateHandCursor();
-            if (handHover!=renderer->ui.actionCursor(CursorGlyph::Trash) || pressedBuild.plant.id!=plant.id)
-                throw std::runtime_error("Wild plant removal cursor");
-            dispatch(WM_RBUTTONUP,0,MAKELPARAM(x,y));
-            waitFor([&]{return pick().id!=plant.id;});
-            capture("after-clearing");
-            pruned=true;
-        }
-        if (!pruned) {
-            const auto site=sample(planet,unit(view.body.foot));
-            report<<"No plant found in "<<habitatNames[int(habitatOf(site))]<<" at "<<site.height
-                  <<" m with "<<planet.foliageRules.size()<<" recipes"<<std::endl;
-            capture("empty-meadow");
-            throw std::runtime_error("Could not click a wild plant");
-        }
-        report << "PASS: right-click cleared a meadow plant in Build mode" << std::endl;
+        view.pitch=-.72;
+        updateCamera(1.);
+        auto meadow=MAKELPARAM(win.w/2,win.h/2);
+        dispatch(WM_MOUSEMOVE,0,meadow);
+        dispatch(WM_RBUTTONDOWN,0,meadow);
+        if (pressedBuild) throw std::runtime_error("Seed foliage stole a delete click");
+        dispatch(WM_RBUTTONUP,0,meadow);
+        keyDown('C');
+        if (ui.terrainTool!=int(TerrainTool::Clear)) throw std::runtime_error("Missing Clear tool");
+        simulate(tick);
+        capture("before-clearing");
+        auto oldTerrain=planet.terrain;
+        dispatch(WM_LBUTTONDOWN,MK_LBUTTON,meadow);
+        dispatch(WM_LBUTTONUP,0,meadow);
+        waitFor([&]{frame();return planet.terrain!=oldTerrain && renderer->landscapeReady();},15.);
+        capture("after-clearing");
+        keyDown('2');
+        report << "PASS: circular clearing in Build mode" << std::endl;
         setBuilding(false);
         view.yaw = 3.62;
         view.pitch = -.20;
@@ -6836,9 +6810,30 @@ class Game {
                     || cross(unit(up),unit(right)).length2()<.9 || planet.study)
                     throw std::runtime_error("Invalid survey frame");
                 site=orient(unit(up),unit(right));
+            } else if (fs::exists(folder/"cabin.visual")) {
+                site=northFrame(unit(destination(planet,Region::Forest).foot));
             } else {
                 if(!basin::available(planet)) throw std::runtime_error("No suitable dry catchment");
                 site=basin::lookout(planet).axes;
+            }
+            // A disposable builder's site for checking actual downloaded
+            // glazing, exterior, loft and entry, without editing a save.
+            if (std::ifstream cabin{folder/"cabin.visual",std::ios::binary};cabin) {
+                constexpr int slot=litTable+1;
+                auto& a=assets[slot];
+                a.kind=25;
+                a.name="A-Frame Cabin";
+                a.half={4.,4.2,6.};
+                a.ready=renderer->furniture.load(slot,std::string(std::istreambuf_iterator<char>(cabin),{}));
+                if (!a.ready) throw std::runtime_error("Invalid cabin asset");
+                const Vec ground=surface(planet,site.y);
+                if (!fs::exists(folder/"location.plan")) {
+                    applyTerrain(planet,{TerrainTool::Flatten,ground,14.,ground.length()-planet.radius});
+                    applyTerrain(planet,{TerrainTool::Clear,ground,7.5});
+                }
+                if (UiState::materialTab(slot)!=BuildingTab) throw std::runtime_error("Missing cabin in Building");
+                blocks={{1,ground+site.y*(a.half.y-.05),site,1.,slot*2+int(fs::exists(folder/"open.plan"))}};
+                blocks.back().loftOpen=fs::exists(folder/"loft-open.plan");
             }
             double x,z,lift,magnification,localTime;
             // Optional weather replay uses the game's own dynamic field and
@@ -6889,6 +6884,36 @@ class Game {
                 draw(&file);
                 if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("OpenGL error in basin gallery");
                 if (benchmark) capture("benchmark-"+std::to_string(index));
+                if (index==1 && fs::exists(folder/"stream.plan")) {
+                    // Walk one ordinary update across the same seed. Verify
+                    // the asynchronous upload and both sides of the handover.
+                    auto saved=view;
+                    auto previous=renderer->streamStats().landscapes;
+                    view.body.foot=view.body.foot+view.body.axes.x*10.5;
+                    double start=now();
+                    do {
+                        view.seconds=saved.seconds+now()-start;
+                        draw();
+                        glFinish();
+                        if (now()-start>20.) throw std::runtime_error("Landscape upload timeout");
+                    } while(renderer->streamStats().landscapes==previous);
+                    view.seconds+=.15;
+                    auto shot=folder/"handover.png";
+                    draw(&shot);
+                    view.seconds+=.2;
+                    shot=folder/"settled.png";
+                    draw(&shot);
+                    glFinish();
+                    auto stats=renderer->streamStats();
+                    size_t hidden=renderer->occludedStands();
+                    if (!stats.reused || glGetError()!=GL_NO_ERROR)
+                        throw std::runtime_error("Invalid streamed landscape");
+                    std::ofstream(folder/"stream.txt")<<stats.reused<<" reused, "<<stats.sampled
+                        <<" sampled, "<<stats.cards<<" instances, "<<hidden<<"/"<<stats.queries
+                        <<" queried groups hidden"<<std::endl;
+                    view=saved;
+                    renderer->reset(planet,view.body,blocks);
+                }
             }
             return;
         }

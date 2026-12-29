@@ -26,6 +26,7 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::ex
     constexpr double clockTime=2., idleTime=clockTime+1.61;
     const bool motionStudy=fs::exists(folder/"motion.plan");
     int phase=0,level=0;
+    const bool rabbits=fs::exists(folder/"rabbit.plan");
     auto poseAnimal=[&](Mesh& mesh,int kind) {
         if (aquatic::fish(kind)) {
             double heading=(kind%2 ? 1.22 : -1.19);
@@ -47,7 +48,17 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::ex
         unsigned rgb=s.coat;
         Vec coat=Vec{double(rgb>>16),double(rgb>>8&255),double(rgb&255)}/255.;
         Vec forward{sin(s.yaw),0.,cos(s.yaw)}, up{0.,1.,0.};
-        if (!kind) drawRabbit(mesh,{},forward,up,coat,1.,0.,idleTime,false,1.);
+        if (!kind && rabbits) {
+            constexpr unsigned coats[]={0xb68a68,0x87624b,0xf1f3f1,0xa59890,0xdcb88b};
+            constexpr double cycle[]={.15,.43,.70,.96};
+            unsigned c=coats[level];
+            double yaw=phase<0 ? -.84 : 1.25;
+            drawRabbit(mesh,{},{sin(yaw),0.,cos(yaw)},up,
+                Vec{double(c>>16),double(c>>8&255),double(c&255)}/255.,
+                phase<0 ? 1. : cycle[phase], phase<0 ? 0. : 4.6,
+                idleTime+level*.53,false,1.);
+        }
+        else if (!kind) drawRabbit(mesh,{},forward,up,coat,1.,0.,idleTime,false,1.);
         else if (kind<=6) {
             if (motionStudy) {
                 double yaw=phase<3 ? 1.14 : 2.31;
@@ -111,6 +122,34 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::ex
     view.lens=.174/viewScale;
     view.cameraOffset=site.world({0,.94-1.68,3.});
     renderer->reset(planet,view.body,blocks);
+    if (rabbits) {
+        phase=-1;
+        for(level=0; level<5; ++level) {
+            Mesh mesh;
+            frameAnimal(mesh,0,.14,.148,.148);
+            view.studioGear=&mesh;
+            capture("rabbit-"+std::to_string(level));
+            view.studioGear=nullptr;
+        }
+        Mesh mesh;
+        level=0;
+        for (phase=0;phase<4;++phase)
+            frameAnimal(mesh,0,.08,.074,.074,phase%2-.5,.5-phase/2);
+        view.studioGear=&mesh;
+        capture("hop");
+        Mesh coats;
+        phase=-1;
+        win.w=1400;
+        win.h=280;
+        for (level=0;level<5;++level)
+            frameAnimal(coats,0,.14,.155,.155,2.*level-4.);
+        view.studioGear=&coats;
+        capture("coats");
+        view.studioGear=nullptr;
+        level=0;
+        // Continue through the ordinary wildlife renderer for a check of
+        // ground contact and daylight response at actual game scale.
+    }
     if (fs::exists(folder/"habitats.plan")) {
         const bool store=!motionStudy && fs::exists(folder/"store.plan");
         if (store) { win.w=1024; win.h=576; }
@@ -234,7 +273,7 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::ex
         }
         return;
     }
-    for (int index=0;index<=count;++index) {
+    for (int index=0;!rabbits && index<=count;++index) {
         Mesh mesh;
         if (index<count) frameAnimal(mesh,index,species[index].studioAngle,.153,.153);
         else {
@@ -263,7 +302,7 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::ex
     wildlife.models.resize(count);
     for (int i=0;i<count;++i) wildlife.models[i].kind=i;
     view.wildlife=&wildlife;
-    for (int index=0;index<=count;++index) {
+    for (int index=0;index<=(rabbits ? 0 : count);++index) {
         wildlife.animals.clear();
         const auto& s=species[index<count?index:6];
         view.body=destination(planet,s.habitat);
@@ -283,7 +322,7 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::ex
             const double lens=.225;
             auto frame=frameAnimal(mesh,index,s.fieldAngle,lens*1.24,lens*.73);
             double distance=std::max(frame.distance,.84);
-            if (index==7 || index==8 || index==9 || index==5) {
+            if (rabbits || index==7 || index==8 || index==9 || index==5) {
                 // Short animals need a flat patch so the ground doesn't
                 // swallow a tail. Sample in metres around the chosen site.
                 double best=1e6;
@@ -296,10 +335,9 @@ if (fs::exists(folder/"wild.plan") || fs::exists(folder/"school.plan") || fs::ex
                     if (tilt<best) { best=tilt; ground=at; }
                 }
             }
-            // Stage a small clearing with the same removable grass and
-            // flower clumps used in build mode. A single buttercup can
-            // otherwise hide an entire animal at these camera heights.
-            if (!s.lift) {
+            // Legacy store shots hide plants in front of the subject.
+            // Keep all live vegetation when checking rabbit contact.
+            if (!s.lift && !rabbits) {
                 for (int layer:{2,4}) {
                     scenery::scatterCells(planet,unit(ground),layer==4?.66:3.7,distance+1.,layer,
                         [&](Vec n,double,double,double,scenery::Random cell) {

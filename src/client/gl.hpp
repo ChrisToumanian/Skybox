@@ -30,6 +30,15 @@ namespace skybox::gl {
     X(void, DeleteVertexArrays, GLsizei, const GLuint*)                                                  \
     X(void, EnableVertexAttribArray, GLuint)                                                             \
     X(void, VertexAttribPointer, GLuint, GLint, GLenum, GLboolean, GLsizei, const void*)                 \
+    X(void, VertexAttribDivisor, GLuint, GLuint)                                                         \
+    X(void, DrawArraysInstanced, GLenum, GLint, GLsizei, GLsizei)                                        \
+    X(void, GetQueryObjectuiv, GLuint, GLenum, GLuint*)                                                  \
+    X(void, GenQueries, GLsizei, GLuint*)                                                                \
+    X(void, DeleteQueries, GLsizei, const GLuint*)                                                       \
+    X(void, BeginQuery, GLenum, GLuint)                                                                  \
+    X(void, EndQuery, GLenum)                                                                            \
+    X(void, BeginConditionalRender, GLuint, GLenum)                                                      \
+    X(void, EndConditionalRender)                                                                        \
     X(void, GenBuffers, GLsizei, GLuint*)                                                                \
     X(void, BindBuffer, GLenum, GLuint)                                                                  \
     X(void, BufferData, GLenum, ptrdiff_t, const void*, GLenum)                                          \
@@ -78,13 +87,19 @@ struct Geometry {
     void upload(const Mesh&);
     // Write only to an inactive terrain buffer. The caller publishes it when complete.
     bool stream(const Mesh&, size_t& offset, size_t budget);
-    void hide(const PlantRange&);
     void draw() const;
     void release();
     ~Geometry();
 private:
     size_t capacity[2]{};
     void bind();
+};
+struct Sprays {
+    GLuint vao=0, buffer=0;
+    size_t capacity=0;
+    bool stream(const std::vector<PlantCard>&,size_t& offset,size_t budget);
+    void draw(uint32_t first,uint32_t count) const;
+    ~Sprays();
 };
 struct Shadow {
     GLuint fbo = 0, depth = 0;

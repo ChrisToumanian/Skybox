@@ -160,15 +160,27 @@ struct Painter {
             P old = start;
             double shade = .42 + rand() * .36;
             double width = heads ? 2.5 : (fine ? 1.83 : 2.59) * (.77 + .72 * rand());
+            // An occasional folded tip and half-lit blade break the fan's
+            // silhouette. Do not consume random draws used by other tiles.
+            double fold=heads ? 0. : smooth(.54,.92,hash32(id^0x59c4d623u)/4294967296.);
+            // Carry both margins across joints. The bright edge follows the
+            // blade as it twists, rolling into shadow on bent tips.
+            double previousWidth=width*(heads ? .8 : 1.17);
+            double roll=heads ? 0. : hash32(id^0x918fafe3u)/4294967296.;
+            P rim{previousWidth*.61,0.};
             for (int k = 1; k <= 8; k++) {
                 double t = k * .125;
                 P end = start + P{reach*t*(.48+.52*t)+side*droop*21.*t*t,
                                   (heads ? 392. : 493.)*l*t*(1.12-.12*t-droop*t*t*.35)};
+                double heel=fold*std::max(0.,t-.72);
+                end=end+P{side*57.,-345.*l}*heel;
                 double w=width*(heads ? .8 : 1.17-1.11*t);
-                double light=shade*(.46+t*.77);
-                stroke(old,end,w+.14*width,w,light);
-                P rim{.61*w,0.};
-                stroke(old+rim,end+rim,.27*w,.21*w,light+.19);
+                double light=shade*(.46+t*.77)+fold*.065*t-heel*.53;
+                stroke(old,end,previousWidth,w,light);
+                P nextRim{w*(.61-.99*roll*t-.24*fold*t),0.};
+                stroke(old+rim,end+nextRim,.25*previousWidth,.25*w,light+.19-heel*.54);
+                rim=nextRim;
+                previousWidth=w;
                 old = end;
             }
             if (heads) {
@@ -248,6 +260,110 @@ const std::vector<uint8_t>& foliageAtlas() {
     return atlas;
 }
 namespace {
+// Orthographically project a representative 3D specimen once, at two
+// samples per axis. Keep its real branch gaps, cutouts and visible surface
+// depth for self-shade. The resulting RG8 card needs just one texture read
+// in both colour and depth passes, including when viewed through a lens.
+void projectTree(Mesh& tree,uint8_t* out,int stride,const uint8_t* pack=nullptr) {
+    constexpr int size=2*cardSize;
+    struct Surface { float depth=-2.f, light=0.f; };
+    std::vector<Surface> surface(size*size);
+    // Centre the root and remove the specimen's overall lean. Individual
+    // trees reapply their own seeded lean and width when placing the quad.
+    double height=.001,left=0.,right=0.;
+    for(const auto& v:tree.vertices) {
+        height=std::max(height,double(v.pos.y));
+        left=std::min(left,double(v.pos.x));
+        right=std::max(right,double(v.pos.x));
+    }
+    double lean=(left+right)*.5/height, radius=.001;
+    for(const auto& v:tree.vertices)
+        radius=std::max(radius,fabs(v.pos.x-v.pos.y*lean));
+    for(auto& v:tree.vertices) {
+        const auto p=v.pos;
+        v.pos={size*(.5+.49*(p.x-p.y*lean)/radius)-.5,
+               size*(p.y/height+.1)/1.1-.5,p.z/height};
+    }
+    const auto& leaves=foliageAtlas();
+    for(size_t i=0;i<tree.indices.size();i+=3) {
+        const auto& a=tree.vertices[tree.indices[i]];
+        const auto& b=tree.vertices[tree.indices[i+1]];
+        const auto& c=tree.vertices[tree.indices[i+2]];
+        const Vec ab=Vec(b.pos)-a.pos, ac=Vec(c.pos)-a.pos;
+        double det=ab.x*ac.y-ab.y*ac.x;
+        if(fabs(det)<1.e-7) continue;
+        double scale=1./det;
+        int x0=std::max(0,int(ceil(std::min({a.pos.x,b.pos.x,c.pos.x}))));
+        int x1=std::min(size-1,int(std::max({a.pos.x,b.pos.x,c.pos.x})));
+        int y0=std::max(0,int(ceil(std::min({a.pos.y,b.pos.y,c.pos.y}))));
+        int y1=std::min(size-1,int(std::max({a.pos.y,b.pos.y,c.pos.y})));
+        int kind=int(a.material.x);
+        bool bark=kind==Bark || kind==PalmTrunk || kind>=SmoothBark;
+        for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
+            double u=((x-a.pos.x)*ac.y-(y-a.pos.y)*ac.x)*scale;
+            double v=(ab.x*(y-a.pos.y)-ab.y*(x-a.pos.x))*scale;
+            double w=1.-u-v;
+            if(u<0. || v<0. || w<0.) continue;
+            auto& hit=surface[y*size+x];
+            double depth=a.pos.z+ab.z*u+ac.z*v;
+            if(depth<=hit.depth) continue;
+            double pigment=.55;
+            if(kind<Blade || kind==Spray) {
+                const auto st=Vec(a.uv)*w+Vec(b.uv)*u+Vec(c.uv)*v;
+                int tile=kind==Spray ? Brush-Spruce : kind-Spruce;
+                auto texel=[](double t,int n){return std::clamp(int(t*n),0,n-1);};
+                const auto* sample=pack
+                    ? pack+2*(texel(st.y,cardSize)*stride+texel(st.x,cardSize))
+                    : leaves.data()+2*((512*(tile/4)+texel(st.y,512))*textureSize+
+                                       256*(tile%4)+texel(st.x,256));
+                if(sample[0]<(kind==Frond ? 110 : 83)) continue;
+                pigment=double(sample[1])/sample[0];
+            }
+            double facing=a.normal.y*w+b.normal.y*u+c.normal.y*v;
+            double exposure=.27+.46*pigment+.16*facing+.16*y/size;
+            hit={float(depth),bark ? .055f : float(exposure)};
+        }
+    }
+    // A fork directly over a spray blocks more sky than a gap between
+    // boughs. Store this local shade independent of the moving sun.
+    for(int y=0;y<cardSize;++y) for(int x=0;x<cardSize;++x) {
+        int count=0;
+        double sum=0.;
+        for(int j=2*y;j<=2*y+1;++j) for(int i=2*x;i<=2*x+1;++i) {
+            const auto& hit=surface[j*size+i];
+            if(hit.light<=0.) continue;
+            ++count;
+            int shade=0;
+            if(j+9<size) for(int dx:{-7,0,7})
+                if(i+dx>=0 && i+dx<size && surface[(j+9)*size+i+dx].depth>hit.depth+.013f)
+                    ++shade;
+            sum+=hit.light<.1 ? hit.light : std::clamp(hit.light-.082*shade,.2,.98);
+        }
+        int k=2*(y*stride+x);
+        out[k]=uint8_t(255.*count/4.+.5);
+        out[k+1]=uint8_t(255.*sum/4.+.5);
+    }
+}
+
+int cardOffset(int slot,int stride) {
+    int left=cardCell*(slot%cardColumns)+cardGutter;
+    int bottom=cardCell*(slot/cardColumns)+cardGutter;
+    return 2*(bottom*stride+left);
+}
+} // namespace
+std::vector<uint8_t> crownAtlas() {
+    std::vector<uint8_t> pixels(textureSize*textureSize*2);
+    Mesh tree;
+    for(int slot=0;slot<alpineCrowns+alpineVariants;++slot) {
+        tree.vertices.clear();
+        tree.indices.clear();
+        auto form=slot>=alpineCrowns ? TreeForm::Conifer : TreeForm(slot/2);
+        growTree(tree,{},10.,hash32(5731u+slot),19.,form,0.);
+        projectTree(tree,pixels.data()+cardOffset(slot,textureSize),textureSize);
+    }
+    return pixels;
+}
+namespace {
 // The pack describes the overall branching habit. Reconstruct the edge,
 // sprays and gaps once at upload time, never in a screen-space noise pass.
 struct Card {
@@ -305,21 +421,39 @@ bool cardHit(const FoliageRule& r,double u,double v) {
     double threshold=r.card==Frond-Spruce ? .43 : r.card==Oats-Spruce ? .195 : .349;
     return int(Card(r).sample(texel(u),texel(v)).x*255.+.5)>=threshold*255.;
 }
-std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules) {
+std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules,bool includeCrowns) {
     int rows=0;
     for (const auto& r:rules)
         if (hasCard(r)) rows=std::max(rows,1+r.layer/cardColumns);
-    std::vector<uint8_t> pixels(rows*cardCell*textureSize*2);
+    int stride=includeCrowns ? atlasWidth : textureSize;
+    std::vector<uint8_t> pixels(rows*cardCell*stride*2);
     for (const auto& r:rules) {
         if (!hasCard(r)) continue;
         const Card card(r);
-        int left=cardCell*(r.layer%cardColumns)+cardGutter;
-        int bottom=cardCell*(r.layer/cardColumns)+cardGutter;
+        auto* mask=pixels.data()+cardOffset(r.layer,stride);
         for (int y=0;y<cardSize;++y) for (int x=0;x<cardSize;++x) {
             auto sample=card.sample(x,y);
-            int k=2*((bottom+y)*textureSize+left+x);
-            pixels[k]=uint8_t(255.*sample.x+.5);
-            pixels[k+1]=uint8_t(pixels[k]*sample.y+.5);
+            int k=2*(y*stride+x);
+            mask[k]=uint8_t(255.*sample.x+.5);
+            mask[k+1]=uint8_t(mask[k]*sample.y+.5);
+        }
+        if(!includeCrowns || card.form==TreeForm::Empty) continue;
+        auto* projected=mask+2*textureSize;
+        if(card.form>=TreeForm::BlackSpruce) {
+            // Climate packs already include the stem and stilt roots.
+            for(int y=0;y<cardSize;++y)
+                std::copy_n(mask+2*y*stride,2*cardSize,projected+2*y*stride);
+        } else {
+            // Older packs describe one frond, bough or cluster of leaves.
+            // Render those same authored masks on the crossed-card tree.
+            Mesh tree;
+            treeCards(tree,{},10.,hash32(741u+r.species),card.form,0.,r.card);
+            // A horizontal fan looks edge-on from ground level. A slightly
+            // elevated view separates the radiating fronds from the hub.
+            if(card.form==TreeForm::Coconut || card.form==TreeForm::FanPalm ||
+               card.form==TreeForm::Pandanus || card.form==TreeForm::Joshua)
+                for(auto& v:tree.vertices) v.pos.y-=.57f*v.pos.z;
+            projectTree(tree,projected,stride,mask);
         }
     }
     return pixels;

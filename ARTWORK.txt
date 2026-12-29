@@ -1,0 +1,15 @@
+Skybox artwork credits
+
+The Windows release incorporates adaptations of two CGTrader works under
+the CGTrader Royalty Free License (no AI). The artists retain their rights.
+These works are part of the game and are excluded from the MIT license
+for Skybox code. Neither work is included in the standalone server packs.
+
+Wooden cabin in forest by Ali-Nasiri
+https://www.cgtrader.com/free-3d-models/exterior/house/wooden-cabin-in-forest
+
+Realistic Rabbit by pixelcgstudio2025
+https://www.cgtrader.com/free-3d-models/animal/mammal/realistic-rabbit-3d-model-wildlife-game-asset
+
+The ground scans are from Poly Haven (CC0). See assets/ground/SOURCES.txt
+in the installed engine folder for the individual sources.

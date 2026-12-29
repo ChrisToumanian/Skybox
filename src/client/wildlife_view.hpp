@@ -22,6 +22,12 @@ struct WildlifeView {
         Vec startNormal{}, endNormal{};
         Vec bend{};
         bool groundBird=false;
+        double turn=0.;
+        double facing(double clock) const {
+            // The host sends each bound .12 s before takeoff. Pivot while
+            // planted, then follow the exact transmitted heading in flight.
+            return clock>=start ? yaw : yaw-turn*(1.-smooth(start-.12,start,clock));
+        }
         // Terrain is static for a movement segment. Sample at the ends on
         // receipt so standing wildlife never queries heights every frame.
         void ground(const Planet& planet) {
@@ -85,6 +91,12 @@ struct WildlifeView {
                 a.to.length()-planet.radius-sample(planet,unit(a.to)).height<.16;
             if (a.groundBird && !a.lift) a.ground(planet);
         } else if (a.from.length2()>1. && a.to.length2()>1.) a.ground(planet);
+        if (!kind && models[a.type].parts.empty() && a.duration>0.) {
+            auto prev=animals.find(id);
+            if (prev!=animals.end() && prev->second.type==a.type &&
+                (prev->second.to-a.from).length2()<1.e-6)
+                a.turn=std::remainder(a.yaw-prev->second.yaw,6.283185307179586);
+        }
         animals[id]=a;
         return true;
     }

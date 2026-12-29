@@ -15,17 +15,30 @@ vec3 plantPosition(vec3 p, float material, float bend, float seconds, vec3 weath
     }
     return p+motion*bend;
 }
+const vec2 sprayScale=vec2(.125,.125);
+bool wholeTree(float material,float u){
+    return u>385.5 && (material< -1. || (material>=10. && material<18.));
+}
+float crownCutoff(vec2 footprint){
+    // Keep delicate leaders as the last mips average them with open sky.
+    return mix(.325,.205,smoothstep(.065,.32,max(footprint.x,footprint.y)));
+}
 vec2 foliageUV(float material,vec2 st){
     // U = 2*(layer+1) + local U on a distant pack card. Round in the
     // gap between intervals to keep vertices at both edges in one cell.
     if(material<18. && st.x>1.5){
         float index=floor((st.x+.5)*.5)-1.;
         st.x-=2.*(index+1.);
+        // The right half starts with 64 native tree projections followed
+        // by the complete tree for each of the 192 authored pack slots.
+        bool tree=index>=192.;
+        if(tree) index-=192.;
+        vec2 origin=tree ? vec2(1040.,16.) : vec2(16.,1040.);
         vec2 cell=vec2(mod(index,8.),floor(index/8.))*128.;
-        return (vec2(16.,1040.)+cell+96.*clamp(st,0.,1.))/vec2(1024.,4096.);
+        return (origin+cell+96.*clamp(st,0.,1.))/vec2(2048.,4096.);
     }
     float tile=floor(material)==26.?4.:floor(material)-10.;
-    return (vec2(mod(tile,4.),floor(tile*.25))+clamp(st,0.,1.))*vec2(.25,.125);
+    return (vec2(mod(tile,4.),floor(tile*.25))+clamp(st,0.,1.))*sprayScale;
 }
 
 // A fan catches powder across its upper surface, but hanging twigs expose
@@ -50,3 +63,24 @@ bool clippedLeaf(vec2 st){
     float lobes=.78+.19*cos(24.*(y-.29))+.033*cos(97.*y);
     return st.x>limit*lobes;
 }
+
+// Shared by the visibility pass and the shaded pass. Keep openings
+// identical so neither the player nor the ground sees phantom occlusion.
+float sprayCutoff(float kind) {
+    return kind==12.?.43:kind==16.?.195:.349;
+}
+#ifdef FOLIAGE_VIEW
+bool obscuresPlayer(vec3 v,vec3 foot) {
+    vec3 chest=foot+vec3(0.,1.04,0.);
+    float t=dot(v,chest)/max(.01,dot(chest,chest));
+    if(t>=.991 || t<=0.) return false;
+    float clearance=length(v-chest*t);
+    float keep=smoothstep(.28,.74,clearance/(.4+.6*t));
+    return keep<=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+}
+bool transitionHole(float weight) {
+    if (weight==0.) return false;
+    float rank=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
+    return weight>0. ? rank>=weight : rank< -weight;
+}
+#endif

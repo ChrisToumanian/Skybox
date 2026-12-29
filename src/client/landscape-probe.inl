@@ -27,9 +27,9 @@ if (fs::exists(folder/"landscape.probe")) {
     dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,-2*WHEEL_DELTA),0);
     settle(.1);
     capture("raise");
-    for (int mode=0;mode<3;++mode) {
+    for (int mode=0;mode<UiState::terrainCount;++mode) {
         if(mode==1) keyDown('8');
-        if(mode==2) mouseClick(TerrainButton+2);
+        if(mode>=2) mouseClick(TerrainButton+mode);
         if(ui.terrainTool!=mode)throw std::runtime_error("Brush selection");
         dispatch(WM_MOUSEMOVE,0,xy);
         settle(.1);
@@ -47,7 +47,7 @@ if (fs::exists(folder/"landscape.probe")) {
         waitFor([&]{return planet.terrain!=before;});
         settle(.35);
         waitFor([&]{frame();return renderer->landscapeReady();},12.);
-        capture(mode==0 ? "raised" : mode==1 ? "lower" : "flatten");
+        capture(mode==0 ? "raised" : mode==1 ? "lower" : mode==2 ? "flatten" : "clear");
         report<<"PASS: terrain button "<<mode<<std::endl;
     }
     keyDown('2');

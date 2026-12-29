@@ -15,7 +15,8 @@ class RegionStream {
     static constexpr double margin=32.;
 
     static void write(Channel& net, const Block& b, const char* tag) {
-        if (b.stretched()) net.sendLine(tag,b,b.paint,b.stretch);
+        if (b.loftOpen) net.sendLine(tag,b,b.paint,b.stretch,"LOFT");
+        else if (b.stretched()) net.sendLine(tag,b,b.paint,b.stretch);
         else if (b.paint) net.sendLine(tag,b,b.paint);
         else net.sendLine(tag,b);
     }

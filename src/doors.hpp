@@ -7,7 +7,7 @@ namespace skybox {
 struct Doorway {
     Vec half;
     double width, height, sill, wall, z;
-    bool single=false;
+    bool single=false, loft=false;
     double bottom() const { return sill-half.y; }
     double leafWidth() const { return single ? width : width*.5; }
     double hinge() const { return z-.375*wall; }
@@ -19,6 +19,11 @@ struct Doorway {
     }
 };
 constexpr double doorArc=1.5707963267948966;
+// Like the tower shells, this asset carries its own portal. Its door
+// pivot is recessed behind the porch, well inside the item's bounds.
+inline bool aFrameCabin(int slot) {
+    return door(slot) && assets[slot].name=="A-Frame Cabin";
+}
 inline double towerCeiling(const Block& b) {
     const double h=b.halfExtents().y;
     return h-std::min(.29*h,std::max(.16,2.*h-2.55));
@@ -29,9 +34,18 @@ inline bool hasDoor(const Block& b) {
     const Vec h=b.halfExtents();
     return h.x>=1. && h.y>=1.3 && h.z>=.4;
 }
-inline bool doorOpen(const Block& b) { return (b.finish&1) && hasDoor(b); }
-inline Doorway doorway(const Block& b) {
+inline bool doorOpen(const Block& b,bool loft=false) {
+    return loft ? b.loftOpen && aFrameCabin(b.finish/2) : (b.finish&1) && hasDoor(b);
+}
+inline void toggleDoor(Block& b,bool loft) {
+    if (loft) b.loftOpen=!b.loftOpen;
+    else b.finish^=1;
+}
+inline Doorway doorway(const Block& b,bool loft=false) {
     const Vec h=b.halfExtents();
+    if (aFrameCabin(b.finish/2))
+        return {h,1.8*h.x/4.,2.24*h.y/4.2,(loft ? 3.68 : .65)*h.y/4.2,
+                .16*h.z/6.,(loft ? 1.96 : 3.)*h.z/6.,false,loft};
     if (door(b.finish/2)) {
         const bool single=assets[b.finish/2].half.x<.78;
         const auto scale=b.stretch*b.size;
@@ -39,6 +53,6 @@ inline Doorway doorway(const Block& b) {
     }
     return {h,1.44,2.24,.05,.16,h.z};
 }
-bool doorHit(const Block&, Vec worldPoint);
-bool doorBlocked(const Block&, Vec feet);
+bool doorHit(const Block&, Vec worldPoint,bool loft=false);
+bool doorBlocked(const Block&, Vec feet,bool loft=false);
 } // namespace skybox

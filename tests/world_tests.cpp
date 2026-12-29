@@ -50,12 +50,60 @@ static void checkTerrainBrushes() {
             auto hit=pickSurface(edited,{},pad+up*5.,up*-1.,10.);
             check(hit.valid && !hit.target && (hit.point-pad).length()<.04,"placement on sculpted terrain");
         }
+        check(!sceneryCleared(edited,up),"ordinary sculpting cleared scenery");
+        const auto beforeClear=edited;
+        stroke={TerrainTool::Clear,pad,10.};
+        check(applyTerrain(edited,stroke),"clear scenery");
+        for (double m : {-10.1,-9.9,0.,9.9,10.1}) {
+            const Vec n=direction(m);
+            check(sceneryCleared(edited,n)==(fabs(m)<10.) && !sceneryCleared(beforeClear,n),
+                  "clear footprint or snapshot isolation");
+            check(sample(edited,n).height==sample(beforeClear,n).height,"clear changed elevation");
+        }
+        Vec corner=unit(up*seeded.radius+(along+cross(up,along))*8.);
+        check(!sceneryCleared(edited,corner) && !sceneryCleared(edited,up*-1.),
+              "clear reached outside its circular footprint");
+        check(applyTerrain(edited,{TerrainTool::Raise,pad,8.}) && sceneryCleared(edited,up) &&
+              sample(edited,up).height>sample(beforeClear,up).height,"sculpting lost clear mask");
         auto valid=edited.terrain;
+        check(!applyTerrain(edited,{TerrainTool(4),pad}) && valid==edited.terrain,"unknown terrain tool");
+        check(!applyTerrain(edited,{TerrainTool::Clear,pad,minClearRadius-.01}) &&
+              valid==edited.terrain,"undersized clear mask");
         stroke.radius=maxBrushRadius+1.;
         check(!applyTerrain(edited,stroke) && valid==edited.terrain,"invalid brush changed terrain");
-        stroke.radius=minBrushRadius;
+        stroke.radius=minClearRadius;
         stroke.center={};
         check(!applyTerrain(edited,stroke) && valid==edited.terrain,"invalid brush origin");
+    }
+}
+static void checkClearStones() {
+    Planet seeded;
+    const Vec focus=destination(seeded,Region::Meadow).axes.y;
+    Vec root;
+    scenery::scatterCells(seeded,focus,scenery::boulderGrid,125.,scenery::boulderLayer,
+        [&](Vec n,double,double,double,scenery::Random) {
+            if (!root.length2() && walkRadius(seeded,n)>surface(seeded,n).length()+.4) root=n;
+        });
+    check(root.length2()>.99,"missing climbable stone");
+    const Vec soil=surface(seeded,root), eye=soil+root*5.;
+    Planet cleared=seeded;
+    check(applyTerrain(cleared,{TerrainTool::Clear,soil,12.}),"clear boulder field");
+    check(fabs(walkRadius(cleared,root)-soil.length())<1.e-8 &&
+          walkRadius(seeded,root)>soil.length()+.4,"ghost boulder collision or stale snapshot");
+    const auto before=pickSurface(seeded,{},eye,root*-1.,6.);
+    const auto after=pickSurface(cleared,{},eye,root*-1.,6.);
+    check(before.valid && after.valid && (after.point-soil).length()<.001 &&
+          (before.point-soil).length()>.39,"cleared stone still intercepts picks");
+    for (int type : {0,scenery::boulderLayer}) {
+        auto count=[&](const Planet& p) {
+            std::array<int,2> totals{};
+            scenery::scatterCells(p,root,type ? scenery::boulderGrid : 1.05,50.,type,
+                [&](Vec,double distance,double,double,scenery::Random) { ++totals[distance>12.]; });
+            return totals;
+        };
+        const auto all=count(seeded), remaining=count(cleared);
+        check(all[0] && !remaining[0] && all[1] && all[1]==remaining[1],
+              "stone removal exceeded or missed the brush footprint");
     }
 }
 static void checkFacePlacement(const Planet& p, const Body& site) {
@@ -1595,6 +1643,81 @@ static void checkDoorways(const Planet& p) {
     assets[slot]=backup;
 }
 
+static void checkCabin(const Planet& p) {
+    const Body meadow=destination(p,Region::Meadow);
+    const Frame f=orient(meadow.axes.y,meadow.axes.forward(1.06));
+    const Vec base=meadow.foot+f.y*75.;
+    constexpr int slot=materialCount-1;
+    auto& asset=assets[slot];
+    const auto backup=asset;
+    asset.name="A-Frame Cabin";
+    asset.kind=25;
+    asset.half={4.,4.2,6.};
+    const Body builder{f,base+f.z*9.};
+    const Block platform{1,base-f.y*.5,f,1.,0,0,{50,1,50}};
+    const Block wall{2,base+f.y*5.,f,1.,0,0,{12.,10.,1.}};
+    auto placed=aim(builder,0.,-std::atan2(1.68,9.),p,{platform},1.,20.,slot);
+    check(placed.canPlace && dot(placed.preview.axes.z,f.z)>.99 &&
+          fabs(dot(placed.preview.center-base,f.y)-4.2)<.001,"cabin is not seated on its base");
+    for (bool join:{false,true}) {
+        auto side=aim(builder,0.,0.,p,{wall},1.,20.,slot,join);
+        check(side.valid && !side.canPlace && !side.inset,"cabin attached as a standalone door");
+    }
+    for (Vec s:{Vec{1,1,1},Vec{1.32,1.12,.92}}) {
+        auto at=[&](double x,double y,double z) {return base+f.world({x*s.x,y*s.y,z*s.z});};
+        auto person=[&](double x,double y,double z) {
+            const Vec foot=at(x,y,z);
+            return Body{orient(unit(foot),f.x),foot};
+        };
+        Blocks scene{platform,{2,at(0.,4.2,0.),f,1.,slot*2,0,s}};
+        auto& cabin=scene[1];
+        auto walker=person(0.,0.,7.);
+        auto pos=[&] {return f.local(walker.foot-base);};
+        auto walk=[&](int forward,int strafe,double metres) {
+            Motion motion;
+            motion.forward=forward;
+            motion.strafe=strafe;
+            for (int i=0;i<int(std::round(metres/(p.walk*tick)));++i) move(walker,motion,p,scene);
+        };
+        walk(1,0,4.5*s.z);
+        check(fabs(pos().y-.65*s.y)<.001 && pos().z>3.*s.z && pos().z<3.4*s.z,"entry steps and closed leaves");
+        auto hit=aim(person(0.,.6,4.6),0.,0.,p,scene,1.,4.);
+        check(hit.target==2 && doorHit(cabin,hit.point),"cabin door not clickable from deck");
+        check(!doorBlocked(cabin,walker.foot) && doorBlocked(cabin,at(.90,.6,3.38)),"opening sweep clearance");
+        ++cabin.finish;
+        check(doorBlocked(cabin,at(0.,.65,2.94)),"cabin should not close on a player");
+        auto leaf=aim(person(-.90,.6,4.65),0.,0.,p,scene,1.,4.);
+        check(leaf.target==2 && doorHit(cabin,leaf.point),"open cabin leaf not selectable");
+        walk(1,0,pos().z-1.3*s.z);
+        check(pos().z<1.4*s.z && fabs(pos().y-.6*s.y)<.001,"cabin entrance blocked");
+        check(canFit({3,at(1.,.6,0.)+f.y*.5,f},scene,p),"cabin interior does not accept furniture");
+        auto roof=pickSurface(p,scene,at(6.,4.5,-1.),f.x*(-1.),10.);
+        check(roof.target==2 && (roof.point-at(2.,4.5,-1.)).length()<.001,"pitched roof contact");
+        walk(0,-1,.67*s.x);
+        walk(1,0,6.15*s.z);
+        check(pos().z<-4.5*s.z && fabs(pos().y-3.68*s.y)<.001,"loft stairs blocked");
+        walk(0,1,1.26*s.x);
+        walk(-1,0,8.7*s.z);
+        check(pos().z<1.90*s.z && pos().z>1.5*s.z,"walked through closed balcony doors");
+        const auto upper=aim(person(0.,3.68,.90),3.14159,0.,p,scene,1.,4.);
+        check(upper.target==2 && doorHit(cabin,upper.point,true) && !doorHit(cabin,upper.point),
+              "balcony panel is not independently clickable");
+        toggleDoor(cabin,true);
+        check(doorBlocked(cabin,at(0.,3.68,1.90),true) &&
+              !doorBlocked(cabin,at(0.,.65,2.94),true),"balcony doors blocked by wrong occupant");
+        toggleDoor(cabin,false);
+        check(!doorOpen(cabin) && doorOpen(cabin,true),"entry reset the upper pair");
+        walk(-1,0,1.4*s.z);
+        check(pos().z>2.5*s.z && pos().z<2.92*s.z && fabs(pos().y-3.68*s.y)<.001,
+              "balcony access or guardrail");
+        walker=person(-.67,3.68,-4.95);
+        walk(-1,0,6.2*s.z);
+        check(pos().z>1.*s.z && fabs(pos().y-.6*s.y)<.001,"cannot descend loft stairs");
+    }
+    assets[slot]=backup;
+    std::cout << "A-frame placement, hinged entry, stair access, stretched roof and balcony passed.\n";
+}
+
 static void checkDunes(const Planet& p) {
     const Body site=destination(p,Region::Dunes);
     const auto sand=sample(p,site.axes.y);
@@ -1669,10 +1792,12 @@ int wmain() {
     try {
         Planet p{};
         checkTerrainBrushes();
+        checkClearStones();
         checkGroundGrid(p);
         checkBuildCamera(p);
         checkCanoe(p);
         checkDoorways(p);
+        checkCabin(p);
         checkDunes(p);
         checkAutomobile(p);
         checkCoastalDriving();

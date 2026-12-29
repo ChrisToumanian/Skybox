@@ -1,10 +1,13 @@
 #include "client/plants.hpp"
+#include "client/ground_cover.hpp"
 #include "scenery.hpp"
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 using namespace skybox;
 
@@ -75,7 +78,9 @@ static void riverMaskCheck() {
             "river texture missed the bank at the chart origin");
     bool found=false;
     for (const auto& v:landscape.terrain.vertices) {
-        if (v.material.x>=.5 || Vec(v.normal).length2()<.9 || Vec(v.pos).length2()>1.e-8) continue;
+        if (v.material.x>=.5 || Vec(v.normal).length2()<.9 ||
+            v.pos.x*v.pos.x+v.pos.z*v.pos.z>1.e-8) continue;
+        require(fabs(v.pos.y)<.021,"fine terrain relief displaced the river surface too far");
         double code=std::floor(.5*v.material.y);
         require(code==center && std::abs(v.material.y-2.*code-site.wash)<.00002,
                 "water and bank channels disagree or changed the wash");
@@ -107,6 +112,7 @@ static void landscapeCheck() {
         require(index<mesh.vertices.size(),"invalid terrain index");
         const auto& v=mesh.vertices[index];
         if (v.material.x>.5f) continue;
+        require(v.material.x>=0.f,"contact shading changed a terrain material");
         require(Vec(v.normal).length2()>.92 && Vec(v.pos).length()<12000,"invalid ground vertex");
         runoff+=bool(v.paint&255);
         debris+=bool(v.paint&65280);
@@ -115,6 +121,32 @@ static void landscapeCheck() {
     }
     require(runoff>100 && debris>100,"missing drainage or talus");
     require(hollows>100,"missing terrain occlusion");
+}
+
+// A partially snowy shelf with rock contacts. Negative material IDs used
+// to disable the snow mask and terrain shadow filter on entire triangles.
+static void snowContactCheck() {
+    Planet p;
+    p.climate=p.basin=p.weathered=true;
+    Vec n=unit({-.343917,.634761,-.691954});
+    Chart chart{northFrame(n),surface(p,n)};
+    auto scene=buildLandscape(p,chart,{});
+    int contacts=0;
+    for (const auto& v:scene.terrain.vertices) {
+        if (v.material.x>=.5 || v.material.x< -1. || v.uv.y>=-.5) continue;
+        require(v.material.x>=0.,"ground contact bypasses the winter material");
+        // Inside the finest ring the vertices are direct terrain samples.
+        double code=std::floor(.5*v.material.z);
+        if (!code || fabs(v.pos.x)>7. || fabs(v.pos.z)>7.) continue;
+        auto site=sample(p,unit(chart.toWorld(v.pos)));
+        double snow=(uint32_t(v.uv.z)>>16)/255.;
+        require(std::abs(v.material.z-2.*code-site.rock)<.0001 &&
+                std::abs(v.material.x-.25*site.dune)<.0001 &&
+                std::abs(snow-groundCover::snow(site))<.0021,
+                "contact changed the underlying rock, sand or snow");
+        if (snow>.05 && snow<.95) ++contacts;
+    }
+    require(contacts>0,"no contacts on partially snow-covered terrain");
 }
 
 static void groundFloraCheck() {
@@ -490,6 +522,50 @@ static void packAtlasCheck() {
     require(gaps>samples/50 && gaps<samples/3 && partial>samples/30,"missing crown sprays or porous tree");
 }
 
+static void projectedTreeCheck() {
+    using namespace plants;
+    auto atlas=crownAtlas();
+    require(atlas.size()==size_t(textureSize*textureSize*2) && atlas==crownAtlas(),
+            "missing or unstable tree projection atlas");
+    auto check=[&](const std::vector<uint8_t>& pixels,int width,int slot) {
+        const int left=cardCell*(slot%cardColumns)+(width-textureSize);
+        const int bottom=cardCell*(slot/cardColumns);
+        int leaves=0, wood=0, gaps=0;
+        for(int j=0;j<cardCell;++j) for(int i=0;i<cardCell;++i) {
+            int k=2*((bottom+j)*width+left+i);
+            int alpha=pixels.at(k), pigment=pixels.at(k+1);
+            require(pigment<=alpha,"unpremultiplied tree pigment");
+            int u=i-cardGutter,v=j-cardGutter;
+            if(u<0 || v<0 || u>=cardSize || v>=cardSize)
+                require(!alpha,"tree escaped mip gutter");
+            else if(alpha>82) {
+                if(pigment*10<alpha) ++wood;
+                else ++leaves;
+            } else ++gaps;
+        }
+        require(leaves>75 && wood>12 && gaps>500,"missing branches, trunk or gaps");
+    };
+    for(int i=0;i<alpineCrowns+alpineVariants;++i) check(atlas,textureSize,i);
+    const Vec base={.75,-3.,1.5};
+    for(int i=0;i<int(TreeForm::Empty);++i) {
+        Mesh tree;
+        treeCards(tree,base,9.,341,TreeForm(i),.22,-1,{1.,0.,0.});
+        require(tree.vertices.size()==4 && tree.indices.size()==6,"skyline exceeded one quad");
+        const auto& v=tree.vertices;
+        require((v[0].uv.x==crownU(2*i) || v[0].uv.x==crownU(2*i+1)) &&
+                v[1].uv.x==v[0].uv.x+1 && v[2].uv.x==v[0].uv.x && v[3].uv.x==v[1].uv.x,
+                "wrong native tree projection");
+        Vec root=(Vec(v[0].pos)+v[1].pos)*.5, leader=(Vec(v[2].pos)+v[3].pos)*.5;
+        require(((root+leader*.1)/1.1-base).length()<1.e-5,"tree projection moved the stem");
+    }
+    FoliageRule oak{2,511,1.,1.,0,4,std::string(256,'f')};
+    require(oak.assignLayer(191),"last tree layer rejected");
+    check(packAtlas({oak},true),atlasWidth,191);
+    Mesh tree;
+    treeCards(tree,base,9.,341,TreeForm::Oak,.22,oak.card,{1.,0.,0.},oak.layer);
+    require(tree.vertices[0].uv.x==crownU(nativeCrowns+191),"pack tree overlaps the native atlas");
+}
+
 static void perchCheck(const Planet& p, const Landscape& scene) {
     // Use an actual rendered parent, not its understory siblings.
     const PlantRange* parent=nullptr;
@@ -607,8 +683,12 @@ static void highlandGroveCheck() {
             const auto& v=scene.terrain.vertices.at(scene.terrain.indices.at(tree.first));
             require((v.paint&0xffff00u) && !(v.paint&0xff000000u),
                     "alpine tree lost root colour or changed paint opacity");
-            if(v.pos.z< -800 && v.pos.z> -2140 && fabs(v.pos.x)<-.27*v.pos.z && v.material.x==-4.)
+            if(v.pos.z< -800 && v.pos.z> -2140 && fabs(v.pos.x)<-.27*v.pos.z && v.material.x==-4.) {
+                require(tree.count==6 && v.uv.x>=plants::crownU(plants::alpineCrowns) &&
+                        v.uv.x<plants::crownU(plants::alpineCrowns+plants::alpineVariants),
+                        "alpine skyline lost its single projected fir");
                 ++visible;
+            }
         }
         require(visible>100,"missing distant firs in the highland viewing corridor");
         scene={};
@@ -786,6 +866,22 @@ static void growthCheck() {
         } else woody.emplace_back(plant.id,plant.count);
     }
     scene={};
+    // A rotated cabin hides a subset of low plants only while it is there.
+    // The density passes below must recover every original, uncleared root.
+    {
+        VegetationSettings settings{100,100};
+        const Frame cabin{b.axes.z,b.axes.y,b.axes.x*-1.};
+        settings.cabins.push_back({b.foot,{4.,4.2,6.},cabin});
+        require(settings.sheltered(b.foot+cabin.world({3.8,0,4.9})) &&
+                settings.sheltered(b.foot+cabin.world({1.,0,5.9})) &&
+                !settings.sheltered(b.foot+cabin.world({3.8,0,5.9})) &&
+                !settings.sheltered(b.foot-cabin.y*4.),"cabin missed deck, steps or open ground");
+        auto covered=buildLandscape(p,chart,{},{},settings);
+        size_t remaining=0;
+        for (const auto& plant:covered.plants)
+            if ((plant.id>>46)/6==4) ++remaining;
+        require(remaining>0 && remaining<roots.size(),"cabin failed to mask local grass");
+    }
     size_t previous=0;
     for(int density:{0,50,200,250,500}) {
         ClearedPlants cleared{*roots.begin()};
@@ -863,14 +959,171 @@ static void clearingCheck(bool report, bool configured=false) {
         wildPlant(p,chart,b.eye(),b.eye(),b.axes.forward(n*.18,-.77),7.,removed);
     std::cout<<"Average local pick (ms) "<<duration_cast<microseconds>(steady_clock::now()-start).count()/40000.<<'\n';
 }
+// Compare the production instance stream against the uncompressed mesh.
+// The two are sorted into different spatial bins, so match the first
+// corner by position and check the other three before consuming the match.
+static void cardStreamCheck(const Landscape& scene,const Landscape& reference) {
+    const auto& mesh=reference.terrain;
+    require(scene.cards.size()>100 && !scene.cardPatches.empty(),"missing plant instances");
+    require(scene.terrain.vertices.size()+4*scene.cards.size()==mesh.vertices.size() &&
+            scene.terrain.indices.size()+6*scene.cards.size()==mesh.indices.size(),
+            "instancing lost or duplicated geometry");
+    std::unordered_multimap<float,const Vertex*> candidates;
+    for(const auto& p:reference.plants) {
+        if(p.count>24 || p.count%6) continue;
+        for(unsigned i=p.first;i<p.first+p.count;i+=6) {
+            auto k=mesh.indices.at(i);
+            if(k+3<mesh.vertices.size() && mesh.indices[i+1]==k+1 && mesh.indices[i+2]==k+2)
+                candidates.emplace(mesh.vertices[k].pos.x,&mesh.vertices[k]);
+        }
+    }
+    size_t cursor=0,crowns=0;
+    for(const auto& patch:scene.cardPatches) {
+        require(patch.first==cursor && patch.count,"missing or overlapping instance patches");
+        for(unsigned j=0;j<patch.count;++j) {
+            const auto& card=scene.cards.at(cursor++);
+            if(card.uv.x>=plants::crownU(0)) ++crowns;
+            auto [it,end]=candidates.equal_range(card.base.x);
+            for(;it!=end;++it) {
+                auto v=it->second;
+                if((Vec(v[0].pos)-card.base).length2()==0 &&
+                   (Vec(v[1].pos)-card.base-card.width).length2()<1.e-6 &&
+                   (Vec(v[2].pos)-card.base-card.rise).length2()<1.e-6) break;
+            }
+            require(it!=end,"instance has no matching source quad");
+            for(int i=0;i<4;++i) {
+                const auto& v=it->second[i];
+                Vec point=Vec(card.base)+Vec(card.width)*(i%2)+Vec(card.rise)*(i/2);
+                require((point-v.pos).length2()<1.e-6 && v.paint==card.paint &&
+                        (Vec(v.material)-(i<2 ? card.bottom : card.top)).length2()==0 &&
+                        v.uv.x==card.uv.x+i%2 && v.uv.y==i/2 && v.uv.z==(i<2 ? 0.f : card.uv.z),
+                        "instance corner, colour, UV or bend changed");
+                auto component=[&](int shift) {
+                    int byte=(card.normals[i]>>shift)&255;
+                    return (byte>127 ? byte-256 : byte)/127.;
+                };
+                Vec n{component(0),component(8),component(16)};
+                require((n-v.normal).length()<.007,"packed foliage normal changed direction");
+                double wind=1.4*fabs(v.uv.z);
+                require(point.x-wind>=patch.lo.x && point.x+wind<=patch.hi.x &&
+                        point.y-wind>=patch.lo.y && point.y+wind<=patch.hi.y &&
+                        point.z-wind>=patch.lo.z && point.z+wind<=patch.hi.z,
+                        "animated instance escapes patch bounds");
+            }
+            candidates.erase(it);
+        }
+    }
+    require(cursor==scene.cards.size() && crowns>100,"incomplete skyline instance stream");
+}
+
+static void streamCheck(bool report) {
+    using namespace std::chrono;
+    Planet p;
+    p.climate=p.basin=true;
+    Body body=destination(p,Region::Forest);
+    Chart chart{body.axes,body.foot};
+    auto stream=makeLandscapeStream();
+    auto bytes=[](const Landscape& scene) {
+        return scene.terrain.vertices.size()*sizeof(Vertex)+scene.terrain.indices.size()*sizeof(uint32_t)
+               +scene.cards.size()*sizeof(PlantCard);
+    };
+    auto build=[&](const char* label,Vec center,LandscapeStream* cache) {
+        auto start=steady_clock::now();
+        auto scene=buildLandscape(p,chart,center,{},{},cache);
+        if(report) {
+            std::cout<<label<<"  "<<duration<double,std::milli>(steady_clock::now()-start).count()<<" ms, ";
+            if(cache) std::cout<<scene.samplesBuilt<<" new samples, "<<scene.samplesReused<<" reused, ";
+            std::cout<<scene.cards.size()<<" instances, "<<bytes(scene)<<" upload bytes\n";
+        }
+        return scene;
+    };
+    {
+        auto initial=build("Initial",{},stream.get());
+        require(initial.samplesBuilt && !initial.samplesReused,"fresh stream reused stale data");
+    }
+    // Opposite signs, non-integral shifts and different snap widths move
+    // the previous hole independently of the outer edge of each ring.
+    const Vec at{11.375,0.,-9.625};
+    auto warm=build("Moved",at,stream.get());
+    require(warm.samplesBuilt && warm.samplesReused>3*warm.samplesBuilt,
+            "camera movement did not reuse most terrain samples");
+    {
+        auto cold=build("Cold",at,makeLandscapeStream().get());
+        require(!cold.samplesReused && cold.samplesBuilt==warm.samplesBuilt+warm.samplesReused,
+                "cache sample counts disagree");
+        // These are the actual packed vertex and instance upload buffers.
+        auto same=[](const auto& a,const auto& b) {
+            return a.size()==b.size() && (a.empty() || !std::memcmp(a.data(),b.data(),a.size()*sizeof(a[0])));
+        };
+        require(same(cold.terrain.vertices,warm.terrain.vertices) && cold.terrain.indices==warm.terrain.indices &&
+                same(cold.cards,warm.cards) && same(cold.cardPatches,warm.cardPatches) &&
+                same(cold.plantPatches,warm.plantPatches),"shifted terrain differs from a fresh build");
+    }
+    {
+        auto full=build("Uncompressed",at,nullptr);
+        cardStreamCheck(warm,full);
+        require(bytes(warm)<bytes(full),"plant instances did not reduce geometry uploads");
+        if(report) std::cout<<"Upload savings  "<<bytes(full)-bytes(warm)<<" bytes\n";
+    }
+    auto height=[&](const Landscape& scene) {
+        for(const auto& v:scene.terrain.vertices)
+            if(v.material.x>=0. && v.material.x<.5 && fabs(v.pos.x-at.x)<.05 && fabs(v.pos.z-at.z)<.05)
+                return v.pos.y;
+        throw std::runtime_error("missing centre terrain sample");
+    };
+    const auto before=height(warm);
+    warm={};
+    require(applyTerrain(p,{TerrainTool::Raise,chart.toWorld(at),5.}),"stream edit rejected");
+    auto edited=build("Edited",at,stream.get());
+    require(edited.samplesBuilt && !edited.samplesReused && fabs(height(edited)-before-.35)<.04,
+            "terrain cache survived a height edit");
+
+    // Clear a stand in the projected ring, where the trunk foot extends
+    // below the soil. Recover the true stem position along its lean.
+    auto root=[&](const PlantCard& card) {
+        return unit(chart.toWorld(Vec(card.base)+Vec(card.width)*.5+Vec(card.rise)/11.));
+    };
+    auto target=std::find_if(edited.cards.begin(),edited.cards.end(),[&](const PlantCard& card) {
+        return card.uv.x>=plants::crownU(0) && (Vec(card.base)-at).length()>treeRange+128.;
+    });
+    require(target!=edited.cards.end(),"no projected tree for clearing brush");
+    Vec center=root(*target);
+    require(applyTerrain(p,{TerrainTool::Clear,center*p.radius,8.}),"stream clear rejected");
+    // A small tolerance accounts for interpolating the visible root on a
+    // coarse triangle instead of querying its exact surface point.
+    auto nearby=[&](const Landscape& view,bool cleared) {
+        std::vector<PlantCard> neighbors;
+        for(const auto& card:view.cards) if(card.uv.x>=plants::crownU(0)) {
+            double distance=(root(card)-center).length()*p.radius;
+            require(!cleared || distance>=7.95,"cleared tree remained in the instance stream");
+            if(distance>8.05 && distance<80.) neighbors.push_back(card);
+        }
+        return neighbors;
+    };
+    auto neighbors=nearby(edited,false);
+    edited={};
+    auto cleared=build("Cleared",at,stream.get());
+    require(!cleared.samplesBuilt && cleared.samplesReused,"Clear recomputed unmodified elevations");
+    auto retained=nearby(cleared,true);
+    require(!neighbors.empty() && neighbors.size()==retained.size() &&
+            !std::memcmp(neighbors.data(),retained.data(),neighbors.size()*sizeof(PlantCard)),
+            "clear brush moved or removed a neighboring tree");
+}
+
 int main(int argc, char** argv) {
     try {
+        if(argc==2 && std::string(argv[1])=="--stream") {
+            streamCheck(true);
+            return 0;
+        }
         if (argc==2 && (std::string(argv[1])=="--clearing" || std::string(argv[1])=="--growth")) {
             clearingCheck(true,std::string(argv[1])=="--growth");
             return 0;
         }
         clearingCheck(false);
         packAtlasCheck();
+        projectedTreeCheck();
+        streamCheck(false);
         growthCheck();
         desertColoniesCheck();
         mountainPineCheck();
@@ -891,6 +1144,7 @@ int main(int argc, char** argv) {
             require(n > 500 && n < 120000, "missing foliage cutout");
         riverMaskCheck();
         landscapeCheck();
+        snowContactCheck();
         groundFloraCheck();
         climateFloraCheck();
         seaweedCheck();

@@ -3,8 +3,7 @@
 #include <fstream>
 
 namespace skybox {
-namespace {
-std::string digest(const std::string& data) {
+std::string assetDigest(std::string_view data) {
     UCHAR result[32];
     if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)data.data(), ULONG(data.size()),
                    result, sizeof result) != 0)
@@ -15,7 +14,6 @@ std::string digest(const std::string& data) {
         out << std::setw(2) << unsigned(byte);
     return out.str();
 }
-} // namespace
 fs::path Visuals::cached(const Asset& a) const {
     return folder / (a.digest + ".bin");
 }
@@ -35,13 +33,13 @@ bool Visuals::open(const std::string& world) {
 }
 void Visuals::cacheIcon(const std::string& png) const {
     if (folder.empty() || png.empty()) return;
-    std::ofstream out(folder/(digest(png)+".png"),std::ios::binary);
+    std::ofstream out(folder/(assetDigest(png)+".png"),std::ios::binary);
     out.write(png.data(),png.size());
 }
 
 bool Visuals::accept(Furniture& furniture, int slot, const std::string& data, bool cache) {
     auto& a = assets[slot];
-    if (digest(data) != a.digest)
+    if (assetDigest(data) != a.digest)
         return false;
     a.ready = furniture.load(slot, data);
     if (a.ready && cache) {

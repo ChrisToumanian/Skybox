@@ -15,3 +15,10 @@ __pycache__/
 profile.txt
 profile-*.txt
 /dist-*/
+
+# Optional local inputs for the Windows client's licensed art resources.
+/server/assets/aframe/licensed.owm
+/server/assets/rabbits/body.owm
+/server/assets/rabbits/middle.owm
+/server/assets/rabbits/far.owm
+/server/assets/rabbits/coat.png

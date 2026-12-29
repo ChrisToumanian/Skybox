@@ -2,7 +2,6 @@
 import math
 from pathlib import Path
 import socket
-import subprocess
 import sys
 import tempfile
 import time
@@ -12,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driving import sync
 from inset import setup
 from integration import edit_pack, host
+from terrain import brush, snapshot
 
 
 def act(actor, observer, command):
@@ -63,21 +63,18 @@ def check_blocks(builder, watcher):
     return [deck, *posts[-32:]]
 
 
-def check_plants(builder, watcher, exe):
-    lines = subprocess.check_output([exe, "--clearing"], text=True).splitlines()
-    hits = [line for line in lines if line.startswith("UPROOT ")]
-    assert len(hits) >= 2
+def check_clear(builder, watcher):
+    assert snapshot(builder) == snapshot(watcher) == []
     for client in (builder, watcher):
         client.send("GO Meadow")
         client.read("ARRIVE")
-    # Leave one root cleared so that a restart must distinguish the two.
-    for hit in hits[:2]:
-        removed, = act(builder, watcher, hit)
-        assert removed[:2] == hit.split()[:2], removed
-    assert not act(builder, watcher, hits[1])
+    # A terrain brush must never enter either player's object history.
+    builder.send(brush(3, builder.foot, 3))
+    clear = builder.read("TERRAIN")
+    assert clear == watcher.read("TERRAIN") and clear[1] == "3"
+    assert not act(builder, watcher, "UNDO_DELETE")
     assert not act(watcher, builder, "UNDO_DELETE")
-    assert act(builder, watcher, "UNDO_DELETE") == [["RESTORE_PLANT", *removed[1:]]]
-    return {hits[0].split()[1]}
+    return clear
 
 
 def run(stage):
@@ -113,6 +110,8 @@ def run(stage):
                 x, z = 4.8*math.sin(angle), -4.8*math.cos(angle)
                 file.write(f"{i+2} {x} 45400.5 {z} .8 0 .6 0 1 0 1 2\n")
             file.write("COLORS 0" + " 3"*33 + "\nSTRETCH 120 1 120" + " .22 1 .32"*33 + "\n")
+            # Older OWB1 saves may contain individual plant removals.
+            file.write("CLEARED 2\n1234\n18446744073709551615\n")
         save.with_suffix(".places").write_text("P Scout 0 45400 0 1 0 0\nP Watcher 1 45400 0 1 0 0\n")
         with host(folder, port, "Watcher") as peers:
             expected = check_blocks(*peers)
@@ -120,14 +119,12 @@ def run(stage):
             assert builder.blocks == watcher.blocks == expected
             assert not act(watcher, builder, "UNDO_DELETE")  # No old blocker history.
             print("PASS: both players loaded the restored objects after server restart")
-            exe = stage.parent/"native/Release/PlantTests.exe"
-            if not exe.exists():
-                exe = Path(__file__).resolve().parents[1]/"build/Release/PlantTests.exe"
-            cleared = check_plants(builder, watcher, exe)
+            clear = check_clear(builder, watcher)
         with host(folder, port, "Watcher") as (builder, watcher):
-            assert builder.cleared == watcher.cleared == cleared
+            assert builder.cleared == watcher.cleared == {"1234", "18446744073709551615"}
+            assert snapshot(builder) == snapshot(watcher) == [clear]
             assert not act(builder, watcher, "UNDO_DELETE")
-            print("PASS: plant restoration replicated and persisted, undo history stayed session-local")
+            print("PASS  Clear persists outside object undo history and preserves historical plant IDs")
 
 
 if __name__ == "__main__":

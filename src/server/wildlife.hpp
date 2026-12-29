@@ -18,6 +18,7 @@ class Wildlife {
         int legacy=-1;
         std::string model;
         int kind=0;
+        bool rabbit=false;
         int minSchool=1, maxSchool=1;
         double minDepth=.7, maxDepth=6.;
     };
@@ -28,6 +29,7 @@ class Wildlife {
         double next=0., running=0.;
         unsigned revision=1;
         uint64_t cell=0, perch=0;
+        Vec perchRoot{};
         double lift=0.;
         Vec bend{};
         unsigned walks=0;
@@ -317,8 +319,9 @@ class Wildlife {
             Vec ground;
             if (!(habitat(planet,unit(a.to+(f.x*sin(yaw)+f.z*cos(yaw))*length),ground)&s.biomes)) continue;
             WildHit perch;
+            Vec perchRoot;
             if (seekBranch && trial<2) {
-                perch=treePerch(planet,ground,cleared);
+                perch=treePerch(planet,ground,cleared,&perchRoot);
                 if (!perch.id) continue;
             }
             Vec to=perch.id ? perch.point : ground;
@@ -351,6 +354,7 @@ class Wildlife {
             a.to=to;
             a.yaw=atan2(dot(delta,f.x),dot(delta,f.z));
             a.perch=perch.id;
+            a.perchRoot=perchRoot;
             a.start=last;
             a.lift=lift;
             a.duration=std::clamp((distance+1.13*lift)/(.89*s.run),2.6,11.);
@@ -361,7 +365,54 @@ class Wildlife {
         }
         a.next=last+1.;
     }
-    void move(Animal& a, const Planet& planet, const Blocks& blocks, Vec nearest, const ClearedPlants& cleared) {
+    void hop(Animal& a,const Species& s,const Planet& planet,const Blocks& blocks,Vec away,
+             bool alert,const std::vector<Vec>& observers) {
+        if (alert && s.temperament==2 && away.length2()<2.25) return;
+        const auto f=northFrame(unit(a.to));
+        auto bearing=[&](Vec d) { return atan2(dot(d,f.x),dot(d,f.z)); };
+        constexpr double circle=6.283185307179586;
+        // Steer back in a broad curve. Snapping to the home bearing as soon
+        // as a sprint crosses the roam radius sent rabbits back at players.
+        const Vec home=a.home-a.to;
+        const double pull=smooth(.68*s.radius,s.radius,home.length());
+        const double toward=std::remainder(bearing(home)-a.yaw,circle);
+        const double course=alert ? bearing(s.temperament==0 ? away : away*(-1.))
+                                  : a.yaw+pull*std::clamp(toward,-.85,.85);
+        // A spontaneous skip is a single longer hop, never a flight burst.
+        // Retain pack speeds for escape but bound travel per landing.
+        const bool skip=!alert && rand01()<s.chance;
+        const double speed=alert ? s.run : skip ? std::min(s.run,s.walk*1.55) : s.walk;
+        const double stride=alert ? .91+.17*rand01() : skip ? .46+.14*rand01() : .26+.13*rand01();
+        const double length=std::min({stride*a.size,.38*speed,1.15});
+        const double angle=course+(rand01()-.5)*(alert ? .36 : 1.12);
+        const double side=rand01()<.5 ? 1. : -1.;
+        for (double offset:{0.,side*.77,-side*.77,side*1.5,-side*1.5}) {
+            const double yaw=std::remainder(angle+offset,circle);
+            if (!alert && fabs(std::remainder(yaw-a.yaw,circle))>1.45) continue;
+            Vec at;
+            const Vec step=(f.x*sin(yaw)+f.z*cos(yaw))*length;
+            if (!(habitat(planet,unit(a.to+step),at)&s.biomes) ||
+                fabs(at.length()-a.to.length())>.04+.65*length || !clear(blocks,a.to,at)) continue;
+            // A second observer must not send the next bound straight back
+            // at the first. Outside flight, graze along the edge of the area.
+            if (s.temperament==0 && std::any_of(observers.begin(),observers.end(),[&](Vec p) {
+                return (at-p).length2()<std::min(s.alert*s.alert,away.length2());
+            })) continue;
+            a.from=a.to;
+            a.to=at;
+            a.yaw=yaw;
+            // Announce the landing early, allowing a planted turn before
+            // takeoff on the same server clock for every observer.
+            a.start=last+.12;
+            a.duration=std::max(alert ? .17 : .21,(at-a.from).length()/speed);
+            a.next=a.start+a.duration+1.15+rand01()*2.45;
+            ++a.revision;
+            return;
+        }
+        a.next=last+.75;
+    }
+    void move(Animal& a, const Planet& planet, const Blocks& blocks, Vec nearest, const ClearedPlants& cleared,
+              const std::vector<Vec>& observers) {
         if (last < a.start+a.duration) return;
         const Species& s=species[a.type];
         Vec away=a.to-nearest;
@@ -372,12 +423,16 @@ class Wildlife {
                 ++a.walks;
                 return;
             }
-            if ((a.perch && cleared.count(a.perch)) || last>=a.next ||
+            if ((a.perch && (cleared.count(a.perch) || sceneryCleared(planet,a.perchRoot))) || last>=a.next ||
                 (alert && last>=a.start+a.duration+.12))
                 fly(a,s,planet,blocks,cleared,away,alert);
             return;
         }
         if (!alert && last<a.next) return;
+        if (s.rabbit) {
+            hop(a,s,planet,blocks,away,alert,observers);
+            return;
+        }
         auto f=northFrame(unit(a.to));
         bool returning=(a.home-a.to).length2()>s.radius*s.radius;
         double angle=a.yaw;
@@ -424,6 +479,13 @@ public:
                 if (!s.model.empty() && s.model.back()==' ') s.model.pop_back();
                 std::istringstream kind(s.model.substr(s.model.find_last_of(' ')+1));
                 if (!(kind>>s.kind) || s.kind<0 || s.kind>=aquatic::modelCount) continue;
+                // Custom part-based models share kind zero with the rabbit.
+                if (!s.kind) {
+                    std::istringstream model(s.model);
+                    double ears,tail;
+                    unsigned parts;
+                    s.rabbit=(model>>ears>>tail>>parts) && !parts;
+                }
                 if (aquatic::fish(s.kind) && (!(row>>s.minSchool>>s.maxSchool>>s.minDepth>>s.maxDepth) ||
                     s.minSchool<1 || s.maxSchool>8 || s.minSchool>s.maxSchool ||
                     !(s.minDepth>=.35 && s.minDepth<=s.maxDepth && s.maxDepth<=64.))) continue;
@@ -484,7 +546,7 @@ public:
                 ++fishCount;
                 swim(a,s,planet,blocks,closest);
             } else if (closest.length2() || (a.to-a.home).length2()>1.)
-                move(a,planet,blocks,closest,cleared);
+                move(a,planet,blocks,closest,cleared,observers);
             occupied.insert(a.cell);
             return false;
         }),animals.end());

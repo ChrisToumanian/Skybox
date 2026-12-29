@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "skybox.aframe",
+  "name": "A-Frame Cabin",
+  "kind": "door",
+  "model": "model.owm",
+  "icon": "icon.png",
+  "color": "85583B",
+  "credit": "Skybox procedural timber cabin"
+}

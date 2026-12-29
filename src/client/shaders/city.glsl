@@ -3,6 +3,28 @@
 float strip(float x,float width,float pixel){
     return 1.-smoothstep(width-pixel,width+pixel,abs(x));
 }
+// Directional sky and ground return, shared across neighbouring panes.
+// Stay in the chart's light frame so door motion and head turns both
+// move the reflection, without a second scene render or another sampler.
+vec3 windowDaylight(vec3 r) {
+    float facing=max(0.,dot(r,sun));
+    float warm=facing*facing*facing;
+    float height=max(0.,r.y);
+    float relief=noise(r.xz*5.7+cloudSeed);
+    float line=.115*(relief-.42)+.028*noise(r.xz*49.)+.19*cityCover*relief;
+    float clear=smoothstep(-.054,.065,r.y-line);
+    vec3 rim=mix(vec3(.953,.684,.547),vec3(.97,.945,.884),climate.y);
+    vec3 high=mix(vec3(.285,.338,.512),vec3(.186,.493,.712),climate.y);
+    vec3 sky=mix(rim,high,1.-exp(-3.1*height));
+    float cloud=noise(r.xz/(.32+height)*4.7+phase*vec2(.004,.002));
+    sky=mix(sky,rim,.43*smoothstep(.39,.76,cloud));
+    sky+=vec3(.24,.153,.058)*warm;
+    vec3 land=mix(vec3(.098,.149,.157),vec3(.295,.282,.216),relief);
+    land=mix(land,vec3(.173,.284,.202),humidAir*.52);
+    vec3 horizon=mix(land,sky,clear);
+    float veil=min(1.,.68*weather.x+.44*weather.y+.57*weather.z);
+    return mix(horizon,vec3(.285,.338,.38)*(.58+.42*clear),veil);
+}
 vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
     float seed=mat.z;
     if(id<=52){
@@ -89,14 +111,13 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
             float azimuth=dot(view.xz,vec2(.71,-.89))+.017*uv.x;
             float skyline=.053+.15*noise(vec2(azimuth*8.,1.))+seed*.15;
             float sky=smoothstep(-.27,.29,view.y-skyline+.22*f.y);
-            vec3 bright=mix(vec3(.571,.764,.854),vec3(.98,.659,.409),.66*(1.-climate.y));
-            vec3 reflectionColor=mix(vec3(.047,.104,.168),bright,sky);
+            vec3 reflectionColor=mix(vec3(.047,.104,.168),windowDaylight(view),sky);
             float glancing=pow(clamp(1.-abs(dot(normal,ray)),0.,1.),3.);
             float drape=(1.-smoothstep(.026,.08+.08*r.y,inset.x))*smoothstep(.59,.81,r.z);
             vec3 interior=mix(paneRGB*.72,vec3(.639,.465,.325),drape*.79);
             interior=mix(interior,vec3(.716,.612,.478),blind*.61);
             interior*=.59+.81*r.z;
-            float transmission=.299+.31*glancing+(curtain?.17:0.);
+            float transmission=.376+.32*glancing+(curtain?.17:0.);
             vec3 litPane=mix(interior,reflectionColor,transmission);
             // Top rail and jambs cast a soft return into the reveal.
             // A narrow reflection beneath the top rail follows the glass.
@@ -172,7 +193,7 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
         vec2 cluster=vec2(p.x+.54*q.y,q.y-.25*p.x)*2.6+.29*drift;
         vec2 sampleUV=fract(cluster);
         vec2 leaflets=textureGrad(leaves,foliageUV(26.,sampleUV),
-                                  dFdx(cluster)*vec2(.25,.125),dFdy(cluster)*vec2(.25,.125)).rg;
+                                  dFdx(cluster)*sprayScale,dFdy(cluster)*sprayScale).rg;
         float edge=1.-smoothstep(.36,.5,max(abs(sampleUV.x-.5),abs(sampleUV.y-.5)));
         float tips=(leaflets.g-.22*leaflets.r)*detail*edge;
         return tint*exposure*(mix(vec3(.74,.83,.92),vec3(1.25,1.18,1.03),mark)+tips*.49);

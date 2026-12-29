@@ -536,6 +536,133 @@ bool groundPlant(Mesh& m, Vec base, double size, uint32_t seed, double distance,
     return true;
 }
 
+// A low sward independent of the choice of wildflower or tall plant.
+// Each fan owns a fixed set of blades. The density slider adds fans and
+// distance thins whole fans over a different interval for every root.
+void turf(Mesh& m, Vec root, Vec normal, Vec east, uint32_t seed, double distance,
+          double vigor, double moisture, double duff, unsigned density) {
+    Dice rng{seed};
+    Vec across=unit(cross(east,normal));
+    east=cross(normal,across);
+    const double turn=rng.roll()*tau;
+    auto dir=[&](double a) {return east*cos(a)+across*sin(a);};
+    const double wet=smooth(.26,.73,moisture);
+    const double strength=std::min(1.,density/500.);
+    const Vec straw{.64,.484,.226};
+    const Vec sap=Vec{.542,.593,.216}+Vec{-.25,-.060,-.055}*wet;
+    const Vec wind=dir(turn+.46);
+    // A permanent first fan defines the root's outer limit. Higher
+    // settings may fill out that footprint without adding distant roots.
+    const double reach=24.+7.*rng.roll();
+    // Curved, crisscrossing sprays fill the gaps between individual
+    // geometric blades. Vary footprint and lean separately from height.
+    // The furthest band has a single row, with roots anchored to the slope.
+    int rows=4+int((4.+12.*strength)*(.55+.45*vigor));
+    for(int i=0;i<rows;++i) {
+        Dice spray{hash32(seed+uint32_t(i)*11297u+8347u)};
+        // Keep a sparse, overlapping outer skirt. Its density tapers
+        // over many update intervals rather than a ring at the player's feet.
+        double end=i==0 ? 46.+6.*spray.roll() : i<4 ? 36.+10.*spray.roll() : reach*(.74+.52*spray.roll());
+        double fade=1.-smooth(.52*end,end,distance);
+        if(fade<.07) continue;
+        double a=turn+i*2.39996+spray.between(-.54,.54);
+        Vec center=root+dir(a)*(.66*sqrt(spray.roll()))-normal*.017;
+        Vec out=dir(spray.roll()*tau);
+        Vec width=cross(normal,out)*spray.between(.151,.387);
+        double h=spray.between(.142,.357)*(.59+.74*vigor)*fade;
+        double spread=smooth(12.,29.,distance);
+        width=width*(1.+.64*spread);
+        Vec rise=(normal+out*spray.between(-.38,.49)+wind*.23)*(h*(1.+.35*spread));
+        double age=std::clamp(.76-.59*wet-.25*vigor+spray.between(-.41,.42),0.,1.);
+        Vec tint=(sap+(straw-sap)*age)*spray.between(.88,1.26);
+        bool stems=spray.roll()<.067 && vigor>.38;
+        if(stems) { tint=(tint+straw)*.56; rise=rise*1.64; width=width*.47; }
+        leaf(m,stems ? Oats : (i%2 ? Sedge : Meadow),tint,center,center+rise,
+             width*sqrt(fade),out*(-.13*h),.073*h,distance<10. ? 3 : (distance<17. ? 2 : 1));
+    }
+    if(distance>=reach) return;
+    int fans=3+int((4.+9.*strength)*(.31+.69*vigor));
+    for(int i=0;i<fans;++i) {
+        Dice fan{hash32(seed+uint32_t(i)*3719u)};
+        double rank=fan.roll();
+        double end=i==0 ? reach : reach*(.47+.53*rank);
+        double fade=1.-smooth(.56*end,end,distance);
+        if(fade<.06) continue;
+        double a=turn+2.39996*i+fan.between(-.55,.55);
+        double radius=fan.between(.064,.64);
+        Vec base=root+dir(a)*radius-normal*.012;
+        double cured=std::clamp(fan.between(-.31,.31)+.92-.83*wet-.37*vigor,0.,1.);
+        Vec colorBase=(sap+(straw-sap)*cured)*fan.between(.73,1.12);
+        double h=fan.between(.118,.298)*(.62+.76*vigor)*fade;
+        double width=fan.between(.0039,.0086)*sqrt(fade);
+        int count=4+int(fan.roll()*6.);
+        for(int k=0;k<count;++k) {
+            Vec out=dir(a+k*2.40+fan.between(-.33,.33));
+            Vec acrossBlade=cross(normal,out)*width;
+            Vec foot=base+out*fan.between(.009,.121);
+            double len=h*fan.between(.62,1.21);
+            double bend=fan.between(.11,.76);
+            Vec tip=foot+(normal*(1.-.52*bend)+out*bend+wind*.19)*len;
+            Vec middle=foot+normal*(len*(.52+.12*bend))+out*(len*bend*.31)+wind*(len*.079);
+            Vec blade=colorBase*fan.between(.78,1.19);
+            if(fan.roll()<.17) blade=(blade+straw)*.47;
+            auto j=uint32_t(m.vertices.size());
+            Vec lo=unit(normal*.37-out),hi=unit(normal*.73-out);
+            for(double sign:{-1.,1.})
+                m.vertices.push_back({foot+acrossBlade*sign,lo,color(SedgeBlade,blade*.62),{0,0,0}});
+            for(double sign:{-1.,1.})
+                m.vertices.push_back({middle+acrossBlade*(sign*.69),hi,color(SedgeBlade,blade*(.94+.12*sign)),{0,.53,len*.021}});
+            quad(m,j);
+            if(distance<11.) {
+                Vec curl=middle+(tip-middle)*.56+(middle-(foot+tip)*.5)*.27;
+                for(double sign:{-1.,1.})
+                    m.vertices.push_back({curl+acrossBlade*(sign*.38),unit(hi+normal),
+                                          color(SedgeBlade,blade*(1.09+.08*sign)),{0,.78,len*.046}});
+                j+=2;
+                quad(m,j);
+            }
+            m.vertices.push_back({tip,normal,color(SedgeBlade,blade*1.16+Vec{.042,.035,.013}),{0,1,len*.074}});
+            m.indices.insert(m.indices.end(),{j+2,j+3,j+4});
+        }
+    }
+    if(distance>=17.9) return;
+    Vec d=dir(turn), side=dir(turn+1.571);
+    double scale=1.-smooth(9.,18.,distance);
+    if (rng.roll()<.036+.157*duff) {
+        double r=rng.between(.012,.033)*scale;
+        Vec p=root+side*.141+normal*(r*.62);
+        Vec tip=p+d*rng.between(.18,.37)*scale;
+        Vec bark=Vec{.37,.256,.154}*rng.between(.74,1.25);
+        stem(m,Bark,bark,p-d*(.23*scale),p,r,r*.87,5);
+        stem(m,Bark,bark,p,tip+side*(.064*scale),r*.88,r*.29,5);
+        stem(m,Bark,bark*.92,p,(tip+p)*.5-side*(.115*scale)+normal*(.03*scale),r*.55,r*.14,4);
+    }
+    if (distance>=15.) return;
+    double drop=1.-smooth(8.,15.,distance);
+    // Sheltered hollows hold prostrate broadleaf plants among the straw.
+    if(rng.roll()<(.16+wet*(.39+.22*duff))) {
+        Vec center=root+d*.124-normal*.005;
+        for(int k=0;k<7;++k) {
+            Vec axis=dir(turn+k*2.4);
+            double len=rng.between(.093,.239)*drop;
+            Vec end=center+(axis+normal*rng.between(.12,.88))*len;
+            leaf(m,Blade,Vec{.313,.496,.142}*rng.between(.83,1.25),center,end,
+                 cross(normal,axis)*(.19*len),normal*(len*.22),len*.041,3,.029*len);
+        }
+    }
+    if(rng.roll()>.52+.46*duff) return;
+    int count=2+int((2.+5.*duff)*rng.roll());
+    Vec cluster=root+d*.288;
+    for (int i=0; i<count; ++i) {
+        Vec axis=dir(turn+rng.between(-2.36,2.36));
+        double len=rng.between(.066,.153)*drop;
+        Vec start=cluster+axis*rng.between(.035,.279)+normal*(.005+rng.roll()*.005);
+        Vec ochre=Vec{.485,.295,.116}*rng.between(.51,1.27);
+        leaf(m,Blade,ochre,start,start+axis*len,cross(normal,axis)*(len*.23),
+             normal*(len*.076),0.,3,.035*len);
+    }
+}
+
 void tree(Mesh& m, Vec base, double h, uint32_t seed, double dist, bool palm) {
     if (palm)
         coconut(m, base, h, Dice{seed}, dist);
@@ -688,9 +815,11 @@ static void seaweed(Mesh& m, Vec base, double h, Dice rng, double dist, bool tal
 }
 
 void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch, double moisture,
-           bool sea, int variant, int card) {
+           bool sea, int variant, int card, bool companion) {
+    // Only the two main sprays grow blossoms and intricate cotton heads.
+    // Keep this floor below grassLod so the pack material switch stays in sync.
     if (variant>=cottonGrass && variant<=mossCampion)
-        return climateGround(m,base,h,seed,dist,patch,variant,card);
+        return climateGround(m,base,h,seed,companion ? std::max(10.,dist) : dist,patch,variant,card);
     Dice rng{seed};
     if (sea) {
         bool tall = variant >= 0 ? variant == 42 : rng.roll() > .56;
@@ -705,12 +834,21 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
     // A separate seed keeps the blade positions and flowers unchanged.
     double straw=smooth(.48,.97,hash32(seed^0x548d3abdu)/4294967296.+patch*.43);
     green=green+(Vec{.71,.574,.268}-green)*(straw*(lush?.18:.38));
+    // Reuse the existing sprays for three overlapping layers. The field
+    // already includes woodland edges and soil variation. Grazed pockets
+    // stay low while sheltered tufts keep their long blades and seed heads.
+    // Independent rolls keep the positions of flowers and all roots stable.
+    double cover=variant==34 ? 0. : smooth(.27,.46,moisture);
+    double pocket=hash32(seed^0x42ac3943u)/4294967296.;
+    double low=cover*smooth(.36,.96,pocket-.62*patch);
+    double cured=cover*(.14+.68*straw)*(1.-.58*smooth(.42,.88,moisture));
+    const Vec hay{.648,.512,.264};
     Vec root = base - up * (.14 * h);
     bool oats = variant >= 0 ? variant == 37 : rng.roll() > .906;
     // Keep the first spray as the clump thins out. Two crossing seed-fixed
     // planes cover oblique views, then just one wide cutout at the horizon.
     double far=card<0 ? 0. : smooth(31.,51.,dist);
-    int count = dist < 29 ? 4 : 3;
+    int count = !companion && dist < 29 ? 4 : 3;
     for (int i = 0; i < count; i++) {
         double a = turn + i * 2.4;
         Vec d = radial(a), side = cross(d, up);
@@ -721,6 +859,19 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         Vec c = heads ? Vec{.632, .547, .272} : green * rng.between(.85, 1.13);
         if (card>=0 && !i) kind=Species(Spruce+card);
         double width=.867;
+        if (!heads) {
+            // Squash the height without narrowing the tuft or exposing roots.
+            double cut=low*(i%2 ? .44 : .27);
+            size*=1.-cut;
+            width/=1.-cut;
+            p=p+up*(.14*h*cut);
+            if (i==1) c=c+(hay-c)*cured;
+        }
+        if (i==3) {
+            double keep=1.-smooth(21.,29.,dist);
+            if (keep<.04) continue;
+            size*=keep;
+        }
         if (far>0.) {
             double keep=i==2 ? 1.-far : i==1 ? 1.-smooth(51.,74.,dist) : 1.;
             if (keep<.04) continue;
@@ -730,51 +881,73 @@ void grass(Mesh& m, Vec base, double h, uint32_t seed, double dist, double patch
         }
         leaf(m, kind, c, p, p + (up * (heads ? 1.55 : 1.04) + d * .195) * size, side * (size * width),
              d * (-.023 * size), .058 * size,
-             dist < 15   ? 4
+             !companion && dist < 15 ? 4
              : dist < 26 ? 2
                          : 1);
     }
-    if (dist < 30) {
-        // Smaller overlapping blades soften the edges of each hummock.
+    if (!companion && dist < 30) {
+        // A low, less wind-exposed skirt fans out unevenly. Leave some
+        // mineral soil between tufts instead of a continuous grass carpet.
         for (int i = 0; i < 3; i++) {
+            double end=30.-i*2.5;
+            double keep=1.-smooth(end-7.,end,dist);
+            if (keep<.04) break;
             Vec d = radial(turn + 2.1 * i);
-            Vec p = root + d * (h * .403);
+            double shortness=cover*(i==0 ? .25 : i==1 ? 1. : .42+.56*pocket);
+            Vec p = root + d * (h * (.403+.198*shortness)) + up*(.061*h*shortness);
             double reach=.70+.172*sin(2.1*i+turn);
             Vec tint=green*(.84+.1*i)+Vec{.117,.068,.01}*(straw*(1.-.5*i));
-            leaf(m, Sedge, tint, p, p + (up * reach + d * .279) * h, cross(d, up) * (.739 * h),
-                 d * (-.019 * h), .042 * h, dist < 15 ? 3 : 1);
+            double growth=1.-.5*shortness;
+            tint=tint+(hay-tint)*(cured*shortness);
+            double size=h*keep;
+            leaf(m, Sedge, tint, p, p + (up * (reach*growth) + d * (.279-.093*shortness)) * size,
+                 cross(d, up) * ((.739+.106*shortness)*size), d * (-.019 * size), .042*size*growth, dist < 15 ? 3 : 1);
         }
     }
-    if (dist < 17) {
-        // A few individual, tapered foreground blades break up the tufts.
+    if (dist < (companion ? 22. : 29.)) {
+        // Keep individual blades past the close tier. Thin the outer blades
+        // first, preserving each surviving blade's position, colour and bend.
         Dice blades{seed + 230u};
-        for (int k = 0; k < 8; k++) {
+        bool full=!companion && dist<13.;
+        for (int k = 0; k < (companion ? 4 : 8); k++) {
+            double end=(companion ? 22. : 29.)-2.*k;
+            double keep=1.-smooth(end-6.,end,dist);
+            if (keep<.04) break;
             Vec d = radial(turn + k * 2.4);
             Vec p = root + d * (h*blades.between(.14, .84));
             double lean=blades.between(.11,.39);
             Vec q = p + (d * lean + up * blades.between(.42, .88)) * h;
             Vec c = green * blades.between(.76, 1.25);
-            Vec side = cross(d, up) * (blades.between(.009,.017) * h);
-            Vec bow=(up*.31-d*.23)*(h*lean)+side*blades.between(-1.6,1.6);
+            // The outer ageing blades curl into the litter before they
+            // bleach. Keep this subset fixed through all density settings.
+            double age=cured*smooth(.26,.79,hash32(seed+193u*k)/4294967296.);
+            c=c+(hay-c)*age;
+            q=q+(d-up)*(.173*h*age);
+            Vec side = cross(d, up) * (blades.between(.009,.017) * h * keep);
+            Vec bow=(up*.31-d*.23)*(h*lean)+side*blades.between(-1.6,1.6)+up*(.103*h*age);
             Vec mid = p + (q - p) * .37 + bow*.75;
-            Vec upper = p + (q - p) * .70 + bow;
+            Vec upper = p + (q - p) * (full ? .70 : .56) + bow;
             auto mat = color(SedgeBlade, c*.53+Vec{.0,.004,.026});
             auto n = unit(up*.23-d);
             auto upperNormal=unit(up*(.44+lean)-d);
             uint32_t v = uint32_t(m.vertices.size());
             for (int s : {-1, 1})
                 m.vertices.push_back({p + side * s, n, mat, {0, 0, 0}});
+            if (full) {
+                for (int s : {-1, 1})
+                    m.vertices.push_back({mid + side * (.89 * s), n, color(SedgeBlade,c*(.844+.076*s)), {0, .37, .012 * h}});
+                quad(m, v);
+                v+=2;
+            }
             for (int s : {-1, 1})
-                m.vertices.push_back({mid + side * (.89 * s), n, color(SedgeBlade,c*(.844+.076*s)), {0, .37, .012 * h}});
-            for (int s : {-1, 1})
-                m.vertices.push_back({upper + side * (.53 * s), upperNormal, color(SedgeBlade,c*(1.+.09*s)), {0, .7, .04 * h}});
+                m.vertices.push_back({upper + side * ((full?.53:.69) * s), upperNormal,
+                                      color(SedgeBlade,c*((full?1.:.93)+.09*s)), {0, full?.7:.56, (full?.04:.026)*h}});
             m.vertices.push_back({q, up, color(SedgeBlade,c+Vec{.121,.079,.02}), {0, 1, .078 * h}});
             quad(m, v);
-            quad(m, v + 2);
-            m.indices.insert(m.indices.end(), {v + 4, v + 5, v + 6});
+            m.indices.insert(m.indices.end(), {v + 2, v + 3, v + 4});
         }
     }
-    if (dist < 26 && ((variant >= 38 && variant <= 41) ||
+    if (!companion && dist < 26 && ((variant >= 38 && variant <= 41) ||
         (variant < 0 && moisture >= .28 && patch > .08 && hash32(seed + 509u) % 100 < (lush ? 7u : 48u)))) {
         Vec petal = rng.roll() > .43 ? Vec{.986, .764, .128} : Vec{.988, .972, .858};
         if (variant == 38) petal = {.986, .764, .128};

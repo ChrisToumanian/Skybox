@@ -1,5 +1,12 @@
 #include "furniture.hpp"
+#include "textures.hpp"
 #include "mammal_mesh.hpp"
+#if defined(SKYBOX_RABBIT_ART) || defined(SKYBOX_CABIN_ART)
+#include "packed_art.hpp"
+#endif
+#ifdef SKYBOX_CABIN_ART
+#include "visuals.hpp"
+#endif
 #include "fish.hpp"
 #include "model_shade.hpp"
 #include "model_edges.hpp"
@@ -171,6 +178,17 @@ bool Furniture::load(int slot, const std::string& bytes) {
     if (size_t(12) + mesh + jpg + gif != bytes.size())
         return false;
     auto model = std::make_unique<Model>();
+#ifdef SKYBOX_CABIN_ART
+    // Keep the original server payload in the cache. Substitute the local
+    // artwork only for our standard cabin, including the backpack preview.
+    if (aFrameCabin(slot) && !jpg && !gif &&
+        assetDigest(std::string_view(bytes).substr(sizeof lengths))==SKYBOX_CABIN_ART) {
+        const auto art=packedArt(321);
+        std::istringstream local(art,std::ios::binary);
+        if (!readModel(model->mesh, assets[slot], local, uint32_t(art.size())))
+            return false;
+    } else
+#endif
     if (!readModel(model->mesh, assets[slot], file, mesh))
         return false;
     assets[slot].city = assets[slot].kind >= 19 && std::any_of(
@@ -219,13 +237,62 @@ bool Furniture::load(int slot, const std::string& bytes) {
     models[slot] = std::move(model);
     return true;
 }
+// Array unit 4 is shared by terrain detail and the existing moss tile.
+// Material pairs store albedo + elevation and tangent-space OpenGL normals.
+// Keep the original JPGs on disk and pack the fourth channel at load time.
+GLuint loadGroundMaps() {
+    using namespace Gdiplus;
+    constexpr const char* names[]={"forrest_ground_01","grass_path_2","forest_leaves_03",
+                                   "rocky_trail","sandy_gravel_02","snow_02"};
+    constexpr int side=1024, pixels=side*side, count=1+2*int(std::size(names));
+    std::vector<uint32_t> atlas(count*pixels);
+    auto moss=textures::moss();
+    static_assert(side==2*textures::size);
+    for(int y=0;y<side;++y) for(int x=0;x<side;++x) {
+        auto p=moss.data()+4*((y/2)*textures::size+x/2);
+        atlas[y*side+x]=(uint32_t(p[3])<<24)|(p[0]<<16)|(p[1]<<8)|p[2];
+    }
+    size_t offset=pixels;
+    for(auto name:names) {
+        for(auto suffix:{"_diff.jpg","_disp.jpg","_nor_gl.jpg"}) {
+            const auto path=home()/"assets"/"ground"/(std::string(name)+suffix);
+            Bitmap source(path.c_str());
+            BitmapData bits{};
+            Rect rect(0,0,side,side);
+            if(source.GetWidth()!=side || source.GetHeight()!=side ||
+                source.LockBits(&rect,ImageLockModeRead,PixelFormat32bppARGB,&bits)!=Ok)
+                throw std::runtime_error("Invalid ground texture "+path.filename().string());
+            bool height=std::string_view(suffix)=="_disp.jpg";
+            bool normal=std::string_view(suffix)=="_nor_gl.jpg";
+            for(int y=0;y<side;++y) {
+                auto src=reinterpret_cast<const uint32_t*>(static_cast<BYTE*>(bits.Scan0)+y*bits.Stride);
+                // JPEG starts on the top scanline. OpenGL normals use +V up.
+                auto dst=atlas.data()+offset+(side-1-y)*side+(normal ? pixels : 0);
+                if(!height) memcpy(dst,src,side*4);
+                else for(int x=0;x<side;++x) dst[x]=(dst[x]&0xffffffu)|(src[x]<<24);
+            }
+            source.UnlockBits(&bits);
+        }
+        offset+=2*pixels;
+    }
+    GLuint id=0;
+    glGenTextures(1,&id);
+    glBindTexture(array2D,id);
+    gl::TexImage3D(array2D,0,GL_RGBA8,side,side,count,0,bgra,GL_UNSIGNED_BYTE,atlas.data());
+    gl::GenerateMipmap(array2D);
+    glTexParameteri(array2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(array2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    return id;
+}
+
 // Decode the bundled maps once into mipmapped layers. The same binding
 // covers every species in the animated character draw call.
 GLuint loadCoatMaps(bool fish) {
     using namespace Gdiplus;
     const int side=fish ? 512 : 768;
     const size_t pixels=side*side;
-    std::vector<uint32_t> atlas((fish ? std::size(aquatic::models) : 2*std::size(wildlifeArt::species))*pixels);
+    constexpr size_t mammalLayers=2*std::size(wildlifeArt::species)+1;
+    std::vector<uint32_t> atlas((fish ? std::size(aquatic::models) : mammalLayers)*pixels);
     size_t offset=0;
     auto decode=[&](const char* species,const char* file) {
         Bitmap source((home()/"assets"/"wildlife"/species/file).c_str());
@@ -242,6 +309,12 @@ GLuint loadCoatMaps(bool fish) {
         for (auto model:aquatic::models) decode(model.name,"coat.png");
     } else {
         for (auto species:wildlifeArt::species) for (auto file:{"coat.jpg","normal.jpg"}) decode(species,file);
+#ifdef SKYBOX_RABBIT_ART
+        const auto rabbit=packedArt(312);
+        if (rabbit.size()!=pixels*4) throw std::runtime_error("Invalid rabbit albedo layer");
+        memcpy(atlas.data()+offset,rabbit.data(),rabbit.size());
+        offset+=pixels;
+#endif
     }
     GLuint id=0;
     glGenTextures(1,&id);
@@ -339,6 +412,8 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
     const unsigned factory=assets[slot].color;
     const bool movingDoor=skybox::door(slot);
     const auto frame=movingDoor ? doorway(b) : Doorway{};
+    const bool balcony=doorOpen(b,true);
+    const auto loftFrame=balcony ? doorway(b,true) : Doorway{};
     if (movingDoor && opening<0.) opening=doorOpen(b) ? doorArc : 0.;
     const int enamel=factory==0x79AA74 ? 70 : factory==0x20232B ? 69 : factory==0xFFB01C ? 63 : 65;
     const bool window=(architecture(slot) || door(slot)) && !assets[slot].city;
@@ -383,10 +458,12 @@ void Furniture::add(Mesh& into, const Chart& chart, const Block& b, bool distant
         Vec n{v.normal.x/s.x,v.normal.y/sy,v.normal.z/s.z};
         // Door meshes reserve the cap byte for the left/right leaf.
         // Stretch in the closed frame first so a rotated panel stays rigid.
-        if (movingDoor && opening>0. && v.uv.z>2.505f && v.uv.z<2.525f) {
-            const double side=v.uv.z<2.515f ? -1. : 1.;
-            const Vec hinge=frame.pivot(side);
-            const Frame swing=frame.swing(side,opening);
+        const bool upper=balcony && v.uv.z>2.525f && v.uv.z<2.545f;
+        if (upper || (movingDoor && opening>0. && v.uv.z>2.505f && v.uv.z<2.525f)) {
+            const double side=v.uv.z<(upper ? 2.535f : 2.515f) ? -1. : 1.;
+            const Doorway& entry=upper ? loftFrame : frame;
+            const Vec hinge=entry.pivot(side);
+            const Frame swing=entry.swing(side,upper ? doorArc : opening);
             point=hinge+swing.world(point-hinge);
             n=swing.world(n);
         }

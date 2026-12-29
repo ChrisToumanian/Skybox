@@ -837,7 +837,7 @@ struct Paint : Layout {
         line(x, y + 187, x + 392, y + 187, 0x35ffffff, 1);
         label("To reverse, stop, release LT and press it again.", x, y + 207, 14, muted);
     }
-    void buildingGuide(const KeySet& keys, RectF panel, bool compact) {
+    void buildingGuide(const KeySet& keys, RectF panel, bool compact, bool clear) {
         const float divider = panel.GetRight() - guideWidth, x = divider + 24;
         const float inset = compact ? 30.f : 18.f;
         const float title = panel.Y + (compact ? 47.f : 26.f);
@@ -863,7 +863,7 @@ struct Paint : Layout {
         hint("1", "Use the attached item");
         hint("Left click", "Place an item or select an object");
         hint("Ctrl + click", "Join matching pieces");
-        hint("Right click", "Remove an object or plant");
+        hint("Right click", "Remove a placed object");
         hint("Right drag", "Turn without removing");
 
         const float gap = compact ? 5.f : 7.f;
@@ -880,7 +880,11 @@ struct Paint : Layout {
             hint("5", "Stretch a face or scale a prop");
             hint("6", "Paint with a swatch");
         }
-        hint("7 / 8 / 9", "Raise / Lower / Flatten terrain");
+        if (clear)
+            hint(std::find(keys.begin(),keys.end(),'C')==keys.end() ? "7 / 8 / 9 / C" : "7 / 8 / 9 / Click",
+                 "Raise / Lower / Flatten / Clear");
+        else
+            hint("7 / 8 / 9", "Raise / Lower / Flatten");
         hint("Terrain brush", "Drag to sculpt, wheel to resize");
         hint("0  /  Wheel on bar", "Grid snap / cycle tools");
         hint(binding('R'), "Change finish, glow or power");
@@ -1068,7 +1072,7 @@ struct Paint : Layout {
             r = rect(Defaults, a);
             keycap(r,a.hover == Defaults);
             label("Defaults", r.X + 49, r.Y + 17, 13, ivory, L"Segoe UI Semibold", true);
-            buildingGuide(a.draftKeys, panel, true);
+            buildingGuide(a.draftKeys, panel, true, !a.inWorld || a.canClearScenery);
         } else {
             label("USERNAME", x + 1, y + 71, 12, accent, L"Segoe UI Semibold");
             label(std::to_string(a.draft.size()) + " / 16", x + 343, y + 71, 12, muted, L"Consolas");
@@ -1124,7 +1128,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.19.0", W - L - 89, H - 43, 13, ivory,
+        label("0.20.0", W - L - 89, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1491,7 +1495,7 @@ struct Paint : Layout {
                 tip(r.X + 21, r.Y, name);
             }
         }
-        constexpr const char* names[] = {"Select", "Move", "Rotate", "Stretch", "Paint", "Raise", "Lower", "Flatten"};
+        constexpr const char* names[] = {"Select", "Move", "Rotate", "Stretch", "Paint", "Raise", "Lower", "Flatten", "Clear"};
         static_assert(std::size(names) == UiState::toolCount + UiState::terrainCount);
         const int selection=a.terrainTool<0 ? a.mode : UiState::toolCount+a.terrainTool;
         for (int i = 0; i < a.buildSlots(); ++i) {
@@ -1499,7 +1503,7 @@ struct Paint : Layout {
             auto r = rect(id, a);
             bool active = !a.tool && i == selection, over = a.hover == id;
             box(r, 5, active ? 0xff535660 : over ? 0xff464450 : 0x10ffffff);
-            label(std::to_string(i+2),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
+            label(id==TerrainButton+int(TerrainTool::Clear) ? (a.logical('C')=='C' ? "C" : "") : std::to_string(i+2),r.X+4,r.Y+6,10,0xffddd6c7,L"Segoe UI Semibold");
             float x = r.X + 21, y = r.Y + 18;
             constexpr DWORD ink = 0xffffffff;
             if (over && !a.showPalette()) {
@@ -1544,7 +1548,13 @@ struct Paint : Layout {
                     line(x+dir*6,y-dir,x+dir*6,y-dir*6,ink,2.6f);
                 }
             }
-            if (id==TerrainButton+int(TerrainTool::Flatten)) {
+            if (id==TerrainButton+int(TerrainTool::Clear)) {
+                poly({{x-12,y+2},{x-6,y-4},{x+3,y+5},{x,y+8},{x-6,y+8}},ink);
+                poly({{x-4,y-6},{x+3,y-13},{x+12,y-4},{x+5,y+3}},ink);
+                line(x-13,y+11,x+13,y+11,ink,2.5f);
+                line(x+7,y+7,x+9,y+7,ink,2.6f);
+                line(x+12,y+4,x+13,y+4,ink,2.6f);
+            } else if (id==TerrainButton+int(TerrainTool::Flatten)) {
                 poly({{x-14,y+11},{x-8,y+3},{x+8,y+3},{x+14,y+11}},ink);
                 line(x-12,y-2,x+12,y-2,ink,2.6f);
                 line(x-8,y-8,x+8,y-8,ink,2.6f);
@@ -2365,7 +2375,7 @@ struct Paint : Layout {
             hint("Left / right drag","Look around");
             hint("Wheel", "Distance / first person");
         } else {
-            buildingGuide(a.bindings, panel, false);
+            buildingGuide(a.bindings, panel, false, a.canClearScenery);
             bound('W', "Forward");
             bound('S', "Back");
             bound('A', "Left");
@@ -2784,7 +2794,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
         << a.toolsOpen << int(a.space.active ? CursorGlyph::Count : a.crosshairAction) << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
-    key << '|' << a.hasTerrainTools() << '|' << a.terrainTool << '|' << a.canSnap << a.gridSnap;
+    key << '|' << a.hasTerrainTools() << a.canClearScenery << '|' << a.terrainTool << '|' << a.canSnap << a.gridSnap;
     for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld << a.draftVR << '|' << a.vrIssue << '|';
     key << '|' << a.audioPage << a.voiceAvailable << a.micLive << a.dropdown << '|' << a.deviceScroll

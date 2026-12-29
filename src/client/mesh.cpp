@@ -4,6 +4,7 @@
 #include "scenery.hpp"
 #include "arenite.hpp"
 #include <array>
+#include <cstring>
 
 namespace skybox {
 void Mesh::triangle(Vec a, Vec b, Vec c, Vec mat) {
@@ -22,6 +23,37 @@ struct Point {
     float snow = -1.f, maritime=0.f;
 };
 
+// Cache raw samples only. Contact shadows, erosion, stitching and normal
+// filtering all depend on this frame's visible ring and its halo.
+struct SampleTile {
+    int side=0, dx=0, dz=0;
+    double x=0., z=0.;
+    size_t hits=0, misses=0;
+    std::vector<Point> data;
+};
+} // namespace
+
+struct LandscapeStream {
+    Planet source;
+    Chart chart;
+    std::array<SampleTile,10> tiles; // 1/8 m to 64 m, owned by disjoint ring workers
+    void prepare(const Planet& p,const Chart& c) {
+        auto same=[](Vec a,Vec b) {return a.x==b.x && a.y==b.y && a.z==b.z;};
+        if (!sameElevation(source.terrain,p.terrain) || source.seed!=p.seed || source.radius!=p.radius ||
+            source.ocean!=p.ocean || source.continents!=p.continents || source.climate!=p.climate ||
+            source.basin!=p.basin || source.regional!=p.regional || source.study!=p.study ||
+            source.earlyRelief!=p.earlyRelief || source.weathered!=p.weathered || !same(source.tile,p.tile) ||
+            !same(chart.origin,c.origin) || !same(chart.axes.x,c.axes.x) ||
+            !same(chart.axes.y,c.axes.y) || !same(chart.axes.z,c.axes.z)) {
+            for (auto& tile:tiles) tile.side=0;
+            source=p;
+            chart=c;
+        }
+    }
+};
+std::shared_ptr<LandscapeStream> makeLandscapeStream() {return std::make_shared<LandscapeStream>();}
+
+namespace {
 // Drain a whole continuous patch before emitting its triangles. At each
 // resolution D8 flow picks the steepest neighbor. Water concentrates in
 // branching channels, while loose rock stops below its angle of repose.
@@ -171,13 +203,20 @@ void contact(Mesh& m, Vec center, Vec root, double span, double strength) {
             for (int i = std::max(0, ix - radius); i <= std::min(end - 1, ix + radius); ++i) {
                 auto& v = m.vertices[(layer * end + j) * end + i];
                 double d = (Vec(v.pos) - root).length2() / (span * span);
-                float amount = float(strength * (1. - smooth(.04, 1., d)));
-                v.material.x = std::min(v.material.x, -amount);
+                if (d >= 1.) continue;
+                // The first channel identifies terrain and carries the dune
+                // weight. A negative ID would switch off snow and terrain
+                // shadow filtering for every triangle touching this vertex.
+                // Pack the strongest contact above the [0,1] rock fraction,
+                // just as the neighbouring channel holds wash and river.
+                int amount = int(255. * strength * (1. - smooth(.04, 1., d)) + .5);
+                int previous = int(.5f * v.material.z);
+                if (amount > previous) v.material.z += 2.f * (amount - previous);
             }
     }
 }
-// Query only on a build click. The regular landscape pass never stores pick
-// triangles. The same scatter code can reconstruct one cell for the server.
+// Reproduce legacy click payloads in compatibility tests. The live client
+// and server have no per-root selection or removal path.
 struct PlantQuery {
     Vec origin, direction, eye;
     double limit = 0;
@@ -295,7 +334,7 @@ void finishLeaves(Mesh& m,size_t first,const FoliageRule& rule,bool distant) {
         int kind=int(mat.x);
         // Reserve [0,1] for native cards. Every extra layer has its own
         // non-overlapping U interval, leaving V and wind bend untouched.
-        if (custom && kind>=plants::Spruce && kind<plants::Blade)
+        if (custom && kind>=plants::Spruce && kind<plants::Blade && m.vertices[i].uv.x<1.5f)
             m.vertices[i].uv.x+=float(2*(rule.layer+1));
         if (!color || kind==plants::Bark || kind==plants::PalmTrunk || kind==plants::Bloom ||
             kind>=plants::SmoothBark) continue;
@@ -327,6 +366,14 @@ void treeSurface(Mesh& m,size_t first,double snow,Vec color) {
     for(size_t i=first;i<m.vertices.size();++i) m.vertices[i].paint|=tint;
 }
 
+// Vary the detail radius of each stem without advancing its growth RNG.
+// Uniform squared radii preserve the mean area of each detail tier. Use the
+// real distance for placement, root height, and ownership of the outer rings.
+double detailDistance(double metres,uint32_t seed) {
+    const double rank=hash32(seed^0xbccf0ebbu)/4294967296.;
+    return metres/sqrt(.60+.80*rank);
+}
+
 // A chart can inherit a vehicle's heading. Keep the stem, branches and
 // projected crowns in the same compass frame as the server's bird perches.
 void emitTree(Mesh& m,const Chart& chart,Vec n,Vec at,double h,uint32_t seed,double d,
@@ -344,8 +391,9 @@ void emitTree(Mesh& m,const Chart& chart,Vec n,Vec at,double h,uint32_t seed,dou
     auto first=m.vertices.size();
     auto compass=northFrame(n);
     if (d>lod) plants::treeCards(m,at,h,seed,form,season,rule ? rule->card : -1,
-                                 compass.local(chart.axes.world(skylineSide)));
-    else plants::growTree(m,at,h,seed,d,form,season);
+                                 compass.local(chart.axes.world(skylineSide)),
+                                 rule && plants::hasCard(*rule) ? rule->layer : -1);
+    else plants::growTree(m,at,h,seed,detailDistance(d,seed),form,season);
     if ((compass.x-chart.axes.x).length2() + (n-chart.axes.y).length2() > 1.e-6) {
         Frame basis{chart.axes.local(compass.x),chart.axes.local(n),chart.axes.local(compass.z)};
         for (size_t i=first;i<m.vertices.size();++i) {
@@ -411,24 +459,60 @@ WoodlandTree woodlandTree(const Planet& p,Vec n,const Sample& s,Habitat site,
     return {form,rule,height};
 }
 
+// Collapse exactly representable sprays before merging the ring workers.
+// Curved blades, trunks and irregular geometry stay in the indexed mesh.
+using Cards=std::vector<PlantCard>;
+bool instance(Mesh& m,size_t first,uint32_t start,Cards* cards) {
+    if (!cards || first>=m.vertices.size()) return false;
+    size_t count=m.vertices.size()-first;
+    if (count>16 || count%4 || m.indices.size()-start!=count/4*6) return false;
+    auto equal=[](Float3 a,Float3 b) {return a.x==b.x && a.y==b.y && a.z==b.z;};
+    const Vertex* source=&m.vertices[first];
+    for (size_t i=0;i<count;i+=4) {
+        auto v=source+i;
+        auto k=&m.indices[start+i/4*6];
+        if (k[0]!=first+i || k[1]!=k[0]+1 || k[2]!=k[0]+2 ||
+            !((k[3]==k[2] && k[4]==k[0]+1 && k[5]==k[0]+3) || (k[5]==k[2] && k[3]==k[0]+1 && k[4]==k[0]+3)))
+            return false;
+        if (v[0].uv.y!=0 || v[0].uv.z!=0 || v[1].uv.x!=v[0].uv.x+1 || v[1].uv.y!=0 ||
+            v[1].uv.z!=0 || v[2].uv.x!=v[0].uv.x || v[2].uv.y!=1 || v[3].uv.y!=1 ||
+            v[3].uv.x!=v[1].uv.x || v[3].uv.z!=v[2].uv.z ||
+            !equal(v[0].material,v[1].material) || !equal(v[2].material,v[3].material) ||
+            v[0].paint!=v[1].paint || v[0].paint!=v[2].paint || v[0].paint!=v[3].paint ||
+            (Vec(v[0].pos)-v[1].pos+v[3].pos-v[2].pos).length2()>1.e-6) return false;
+    }
+    auto packed=[](Float3 n) {
+        auto snorm=[](float x){return uint32_t(int(std::round(std::clamp(x,-1.f,1.f)*127.f)))&255u;};
+        return snorm(n.x)|(snorm(n.y)<<8)|(snorm(n.z)<<16);
+    };
+    for (size_t i=0;i<count;i+=4) {
+        auto v=source+i;
+        cards->push_back({v[0].pos,Vec(v[1].pos)-v[0].pos,Vec(v[2].pos)-v[0].pos,
+            v[0].material,v[2].material,{v[0].uv.x,0.,v[2].uv.z},v[0].paint,
+            {packed(v[0].normal),packed(v[1].normal),packed(v[2].normal),packed(v[3].normal)}});
+    }
+    m.indices.resize(start);
+    m.vertices.resize(first);
+    return true;
+}
+
 void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double grid, double range,
              int type, const ClearedPlants& cleared, PlantQuery* query=nullptr,
              std::vector<PlantRange>* ranges=nullptr, PerchSearch* perch=nullptr,
-             VegetationSettings settings={}) {
+             VegetationSettings settings={},Cards* cards=nullptr) {
     if (query && query->requested && int(query->requested>>46)/6!=type) return;
     const Vec focus=unit(chart.toWorld(center));
     Vec search=focus;
     double searchRange=perch ? perch->distance : range;
     const double margin=type==3 ? 16. : 4.;
     if (query) query->window(p,range,margin,search,searchRange);
-    // A client can click any part of a tuft. Reconstruct its largest
-    // possible footprint when the server validates that plant ID.
+    // Legacy ID lookups reconstruct the largest possible tuft.
     const unsigned density=query && query->requested ? VegetationSettings::maximum :
         std::clamp(settings.groundDensity,0,VegetationSettings::maximum);
     scenery::scatterCells(
         p, search, grid, searchRange, type,
         [&](Vec n, double d, double patch, double r, scenery::Random rng) {
-            if (perch && (d > perch->distance || cleared.count(rng.cell))) return;
+            if (perch && (d > perch->distance || cleared.count(rng.cell) || sceneryCleared(p,n))) return;
             if (query && query->requested && (query->requested & ~uint64_t(15)) != rng.cell) return;
             if (query) {
                 if (!query->requested && !query->nearColumn(n,margin)) return;
@@ -445,7 +529,10 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             }
             auto plant = [&](unsigned sibling, Vec root, auto emit, double pickRadius=1.6) {
                 uint64_t key=rng.cell+sibling;
-                if ((!cleared.empty() && cleared.count(key)) ||
+                if (!settings.cabins.empty() && (type==2 || type==4 || (type==3 && sibling>1)) &&
+                    settings.sheltered(chart.toWorld(root))) return;
+                if ((p.terrain && sceneryCleared(p,unit(chart.toWorld(root)))) ||
+                    (!cleared.empty() && cleared.count(key)) ||
                     (query && query->requested && key!=query->requested)) return;
                 if (query) {
                     // Reject off-ray clumps before building individual leaves.
@@ -458,7 +545,9 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     m.indices.clear();
                 }
                 auto start = uint32_t(m.indices.size());
+                auto first=m.vertices.size();
                 emit();
+                if (instance(m,first,start,cards)) return;
                 if (query) query->inspect(m,key,root);
                 else if (ranges && m.indices.size()>start)
                     ranges->push_back({key,start,uint32_t(m.indices.size()-start)});
@@ -472,10 +561,13 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             auto grass=[&](Vec base,double height,uint32_t seed,double field,const FoliageRule* rule) {
                 unsigned roll=hash32(seed^0x539be4f1u)%100;
                 if (roll>=density) return;
-                auto tuft=[&](Vec root,double size,uint32_t id,double lod) {
+                auto tuft=[&](Vec root,double size,uint32_t id,double distance,bool companion=false) {
+                    // Keep blades, blossoms and cutout UVs in the same tier.
+                    // Converge to one silhouette by the edge of the card band.
+                    double lod=mix(detailDistance(distance,id),distance,smooth(42.,74.,distance));
                     auto first=m.vertices.size();
                     plants::grass(m,root,size,id,lod,field,s.moisture,false,
-                                  rule ? rule->species : -1,rule ? rule->card : type==4 ? 3 : -1);
+                                  rule ? rule->species : -1,rule ? rule->card : type==4 ? 3 : -1,companion);
                     if (rule) finishLeaves(m,first,*rule,lod>plants::grassLod(id));
                 };
                 tuft(base,height,seed,d);
@@ -484,6 +576,10 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 double angle=6.28318530718*firstExtra/4294967296.;
                 double spread=.72*std::min(.65,height)*(1.-.66*smooth(24.,35.,d));
                 auto compass=northFrame(n);
+                // The extra sprays once started at the 30 m tier even underfoot.
+                // Grow the detailed band with the slider, keeping the outer
+                // ring at the original one-card cost per surviving spray.
+                double detail=(.55+.45*smooth(100.,VegetationSettings::maximum,density))*(1.-smooth(13.,32.,d));
                 // Up to five sprays per root. Keep the first companion's
                 // bearing stable, then fill the gaps at the golden angle.
                 // The smaller shoots go to cards early and end at staggered
@@ -495,8 +591,8 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     double size=(i==1 ? .85 : .61+.28*variation)*(1.-smooth(.65*end,end,d));
                     if (size<.05) continue;
                     Vec offset=chart.axes.local(compass.x*cos(angle)+compass.z*sin(angle))*spread;
-                    double lod=i==1 ? d*2.2 : std::max(30.,d*(2.3+.4*i));
-                    tuft(base+offset,height*size,extra,lod);
+                    double distance=d*mix(i==1 ? 2.2 : 2.3+.4*i,1.52+.10*i,detail);
+                    tuft(base+offset,height*size,extra,distance,i>1);
                 }
             };
             // The new habitats already account for latitude, snow line and
@@ -629,19 +725,20 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         if (height < .47 || fabs(height - s.height) > .63 * radius) continue;
                         Vec foot = chart.toLocal(dir * (p.radius + height));
                         plant(1+k,foot,[&]{
+                            double detail=detailDistance(d,shoots.n);
                             if (k == 0) {
                                 double sapling = (1.03 + 4.21 * size * size) * (1. - smooth(84., 114., d));
                                 auto first=m.vertices.size();
                                 if (rule) sapling*=rule->size;
                                 TreeForm young=rule ? form : TreeForm::Conifer;
-                                if (d>67.) plants::treeCards(m,foot,sapling,shoots.n,young,0.,rule ? rule->card : -1);
-                                else plants::growTree(m,foot,sapling,shoots.n,d,young,0.);
-                                if (rule) finishLeaves(m,first,*rule,d>67.);
+                                if (detail>67.) plants::treeCards(m,foot,sapling,shoots.n,young,0.,rule ? rule->card : -1);
+                                else plants::growTree(m,foot,sapling,shoots.n,detail,young,0.);
+                                if (rule) finishLeaves(m,first,*rule,detail>67.);
                                 treeSurface(m,first,cover,groundCover::surfaceAt(soil).color);
                                 if (!query && d < 31.) contact(m, center, foot, .53 + .178 * sapling, .319);
                             } else {
                                 double bracken = (.417 + size * .713) * (1. - smooth(66., 89., d));
-                                plants::shrub(m, foot, bracken, shoots.n, d, .76);
+                                plants::shrub(m, foot, bracken, shoots.n, detail, .76);
                                 if (!query && d < 31.) contact(m, center, foot, .43 + .48 * bracken, .276);
                             }
                         });
@@ -675,6 +772,26 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     }
                     const double bank=habitat==Habitat::Mangrove?.24:1.5;
                     if (s.height<=bank || (!regional && (s.height>=108. || s.heat<=.18))) return;
+                    // Understory is a distinct population, even when no
+                    // tall grass pack wins the cell. Use this same root's
+                    // removal mask, but a separate RNG for fine detail.
+                    if (density && d<52. && s.dune<.13 && habitat!=Habitat::Snow &&
+                        habitat!=Habitat::Polar && s.moisture>.215 && s.rock<.72) {
+                        uint32_t seed=hash32(rng.n^0x90876a47u);
+                        double local=.37*field+.63*noise(pt/1.95,p.seed+51371u);
+                        double vigor=smooth(-.54,.37,local+.085)*smooth(.19,.46,s.moisture);
+                        double chance=(.83+.17*vigor)*(1.-smooth(.28,.72,s.rock));
+                        if(dry) chance*=.26*colony;
+                        if (hash32(seed+37u)/4294967296.<chance && (seed%100)<density) {
+                            auto slope=[&](Vec axis) {
+                                return (sample(p,unit(pt+axis*.41)).height-s.height)/.41;
+                            };
+                            Vec normal=unit({-slope(chart.axes.x),1.,-slope(chart.axes.z)});
+                            if(normal.y>.87)
+                                plants::turf(m,at,normal,chart.axes.local(northFrame(n).x),seed,
+                                             d,vigor,s.moisture,woodland ? 1. : .25,density);
+                        }
+                    }
                     double tuft=(.406+.175*r)*(.79+.41*smooth(-.52,.42,field));
                     auto rule=speciesAt(p,habitat,n,false,grid,field,rng.n);
                     if (rule) {
@@ -697,13 +814,14 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     if (tuft*fade<.012) return;
                     auto first=m.vertices.size();
                     grass(at,tuft*fade,rng.n,field,rule);
-                    if (d>=35. || first==m.vertices.size()) return;
+                    const double conform=1.-smooth(26.,38.,d);
+                    if (conform<=0. || first==m.vertices.size()) return;
                     // Seat the wide bases along the local slope instead of
                     // leaving the downslope edge suspended in the air.
                     auto slope = [&](Vec axis) {
                         return std::clamp((sample(p,unit(pt+axis*.45)).height-s.height)/.45,-.57,.57);
                     };
-                    double dx=slope(chart.axes.x), dz=slope(chart.axes.z);
+                    double dx=conform*slope(chart.axes.x), dz=conform*slope(chart.axes.z);
                     for (size_t k=first; k<m.vertices.size(); ++k) {
                         auto& blade=m.vertices[k];
                         Vec delta=Vec(blade.pos)-at;
@@ -719,6 +837,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 plant(0,at,[&]{
                     if (habitat==Habitat::Polar || (p.ocean && (s.height < .55 || (!regional && s.height > 94))))
                         return;
+                    const double detail=detailDistance(d,rng.n);
                     if (dry) {
                         if (fade<.08) return;
                         // Cold flats are predominantly silver sage. On
@@ -727,10 +846,10 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         double kind=hash32(rng.n^0xf7986afdu)/4294967296.;
                         double h=(.29+.58*r*r)*(.71+.39*colony)*fade;
                         if (!query && d<31.) contact(m,center,at,.18+.63*h,.29);
-                        if (s.heat>.72 && plants::groundPlant(m,at,h,rng.n,d,s,patch)) return;
+                        if (s.heat>.72 && plants::groundPlant(m,at,h,rng.n,detail,s,patch)) return;
                         int species=kind<.13*hot ? 29 : kind<.08+.31*hot ? 28 :
                                     kind<.13+.48*hot ? 27 : 32;
-                        plants::shrub(m,at,h,rng.n,d,s.moisture,species);
+                        plants::shrub(m,at,h,rng.n,detail,s.moisture,species);
                         return;
                     }
                     bool island = s.heat > .71 && s.moisture > .32 && s.height > 1.7 && s.height < 22;
@@ -750,20 +869,20 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     if (!query && d < 31.)
                         contact(m, center, at, .32 + .61 * size, .243);
                     if (habitat==Habitat::Steppe || habitat==Habitat::ColdDesert || habitat==Habitat::Tundra)
-                        return plants::shrub(m,at,size,rng.n,d,.31,32);
+                        return plants::shrub(m,at,size,rng.n,detail,.31,32);
                     if (habitat==Habitat::Savanna || habitat==Habitat::Mediterranean)
-                        return plants::shrub(m,at,size,rng.n,d,.4,r<.28 ? 33 : 32);
+                        return plants::shrub(m,at,size,rng.n,detail,.4,r<.28 ? 33 : 32);
                     if (habitat==Habitat::CloudForest || habitat==Habitat::Rainforest || habitat==Habitat::Mangrove) {
-                        if (plants::groundPlant(m,at,size*1.35,rng.n,d,s,patch)) return;
-                        return plants::shrub(m,at,size*1.73,rng.n,d,.85);
+                        if (plants::groundPlant(m,at,size*1.35,rng.n,detail,s,patch)) return;
+                        return plants::shrub(m,at,size*1.73,rng.n,detail,.85);
                     }
-                    if (plants::groundPlant(m,at,size,rng.n,d,s,patch)) return;
+                    if (plants::groundPlant(m,at,size,rng.n,detail,s,patch)) return;
                     if (s.heat<.33)
-                        plants::shrub(m,at,size*(alpine ? 1.13 : .82),rng.n,d,.72);
+                        plants::shrub(m,at,size*(alpine ? 1.13 : .82),rng.n,detail,.72);
                     else if (island && r < .82)
-                        plants::shrub(m, at, size * 1.68, rng.n, d, .78);
+                        plants::shrub(m, at, size * 1.68, rng.n, detail, .78);
                     else
-                        plants::shrub(m, at, size, rng.n, d, s.moisture);
+                        plants::shrub(m, at, size, rng.n, detail, s.moisture);
                 });
             } else {
                 double w = type == 0 ? .021 + .115 * r * r : scenery::boulderWidth(r);
@@ -773,30 +892,81 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 double mineral = std::max(s.moisture,1.-smooth(.29,.394,s.heat));
                 double snow = s.latitude>=0. ? groundCover::snow(s) :
                     (1.-smooth(.30,.39,s.heat))*smooth(47.,94.,s.height-155.*s.heat);
-                auto stone = [&](Vec center, double radius) {
+                auto stone = [&](Vec root, double radius, bool loose) {
                     if (radius<1.e-5) return;
-                    // The contact mesh keeps its split planes. A worn normal
-                    // rounds the shoulders, with more erosion on cobbles
-                    // and granite than on freshly fractured rock.
                     int kind=scenery::rockType(rng);
                     double profile=kind ? scenery::outcrops[kind-1].height : .52;
                     double wear=kind==2 || kind==7 ? .79 : kind==6 || kind==10 ? .61 : .42;
                     double roundness=mix(.69,wear,smooth(.09,.24,radius));
                     double height=std::max(.14,profile)*radius;
-                    scenery::stone({},radius,rng,mineral,[&](Vec a,Vec b,Vec c,Vec mat) {
+                    // Only gravel and shed chips get a worn silhouette. Keep
+                    // the exact support triangles on every climbable stone.
+                    double detail=0., fine=0.;
+                    if (loose) {
+                        const double distance=(root-center).length();
+                        const double reach=2.+72.*radius;
+                        detail=1.-smooth(.49*reach,reach,distance);
+                        fine=1.-smooth(.22*reach,.48*reach,distance);
+                        if (detail>0.) {
+                            contact(m,center,root,.055+1.65*radius,detail*(.14+2.4*radius));
+                            roundness=mix(roundness,.72+.19*wear,detail);
+                        }
+                    }
+                    auto radial=[&](Vec v) {
+                        return unit({v.x,radius*(v.y/height-.17)*1.8,v.z});
+                    };
+                    auto face=[&](Vec a,Vec b,Vec c,Vec mat) {
                         Vec plane=unit(cross(b-a,c-a));
                         auto first=uint32_t(m.vertices.size());
                         for (Vec v:{a,b,c}) {
                             double level=v.y/height;
-                            Vec radial=unit({v.x,radius*(level-.17)*1.8,v.z});
-                            Vec normal=unit(plane*(1.-roundness)+radial*roundness);
-                            m.vertices.push_back({center+chart.axes.local(axes.world(v)),
+                            Vec normal=unit(plane*(1.-roundness)+radial(v)*roundness);
+                            // Extend the buried skirt through the fine soil relief.
+                            if (detail && v.y<0.) v.y-=.014*detail*smooth(0.,-.45*radius,v.y);
+                            m.vertices.push_back({root+chart.axes.local(axes.world(v)),
                                 chart.axes.local(axes.world(normal)),mat,{snow,level,radius}});
                         }
                         m.indices.insert(m.indices.end(),{first,first+1,first+2});
+                    };
+                    // Project each midpoint toward its two tangent planes.
+                    // Adjacent faces share the same seed and endpoints, so a
+                    // nick in a shoulder follows the seam without a crack.
+                    auto split=[&](Vec a,Vec b,Vec c,Vec mat,double amount,auto emit) {
+                        if (!amount) return emit(a,b,c,mat);
+                        auto edge=[&](Vec x,Vec y) {
+                            Vec mid=(x+y)*.5, u=radial(x), v=radial(y);
+                            Vec bulge=(u*dot(x-mid,u)+v*dot(y-mid,v))*(.18+.25*wear);
+                            double nick=noise(mid*(3.2/radius),rng.n)*.035*(x-y).length();
+                            return mid+(bulge+radial(mid)*nick)*amount;
+                        };
+                        Vec ab=edge(a,b), bc=edge(b,c), ca=edge(c,a);
+                        emit(a,ab,ca,mat); emit(ab,b,bc,mat);
+                        emit(ca,bc,c,mat); emit(ab,bc,ca,mat);
+                    };
+                    scenery::stone({},radius,rng,mineral,[&](Vec a,Vec b,Vec c,Vec mat) {
+                        if (!detail) return face(a,b,c,mat);
+                        split(a,b,c,mat,detail,[&](Vec i,Vec j,Vec k,Vec clay) {
+                            split(i,j,k,clay,fine,face);
+                        });
                     });
                 };
-                stone(at,w*fade);
+                stone(at,w*fade,type==0);
+                // Fans of shed gravel, including on bare ground between
+                // grass patches. Each fragment follows the surface, with
+                // the same world-space clearing mask as the parent stone.
+                if (type==0 && d<16. && snow<.45 && s.dune<.08 && s.height>.3 &&
+                    hash32(rng.n^0x97bd828u)%100 < 42) {
+                    const double run=rng.get()*6.283185;
+                    int pieces=3+int(rng.get()*7.);
+                    for (int j=0;j<pieces;++j) {
+                        double angle=run+1.55*(rng.get()-rng.get());
+                        double extent=w+.52*rng.get();
+                        Vec axis=unit(pt+(axes.x*cos(angle)+axes.z*sin(angle))*extent);
+                        double size=(.014+.039*rng.get())*(1.-smooth(8.,16.,d));
+                        if (!p.terrain || !sceneryCleared(p,axis))
+                            stone(chart.toLocal(surface(p,axis)),size,true);
+                    }
+                }
                 // Small chips accumulate around the parent stone. Sample
                 // their own surface to keep them seated on the downhill side.
                 if (type==1 && d<26. && w>.35) {
@@ -806,7 +976,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                         Vec axis=unit(pt+(axes.x*cos(angle)+axes.z*sin(angle))*extent);
                         Vec base=chart.toLocal(surface(p,axis));
                         double size=(.024+.087*rng.get())*(1.-smooth(18.,26.,d));
-                        stone(base,size);
+                        if (!p.terrain || !sceneryCleared(p,axis)) stone(base,size,true);
                     }
                 }
             }
@@ -872,26 +1042,19 @@ void firSilhouette(Mesh& mesh,const Chart& chart,Vec n,Vec at,double h,uint32_t 
     auto compass=northFrame(n);
     double angle=6.28318530718*hash32(seed+13713u)/4294967296.;
     Vec radial=chart.axes.local(compass.x*cos(angle)+compass.z*sin(angle));
-    Vec up=chart.axes.local(n),root=at-up*(.14*h),tip=at+up*h;
-    // Follow the generated trunk lean. A narrower upper skirt and varying
-    // crown breadth keep neighbouring trees from repeating the same outline.
+    Vec up=chart.axes.local(n),tip=at+up*h;
+    // Use the leader and spread from compactFir. The taper and irregular
+    // whorls are already present in the whole-tree projection.
     if(!basin) tip=tip+radial*(h*.055*hash32(seed+27426u)/4294967296.);
-    double taper=basin ? 1. : .48+.31*hash32(seed+3)/4294967296.;
-    double breadth=basin ? .23 : .24+.081*hash32(seed+41139u)/4294967296.;
-    // A single radial card suffices past a kilometre. Its orientation
-    // updates with the terrain patch, never with head rotation or zoom.
+    double breadth=mix(.176,.252,hash32(seed+41139u)/4294967296.)*(h<5.9 ? 1.22 : 1.);
+    // The outer ring needs one radial projection. Closer trees keep
+    // their crossed views for parallax when walking between the stands.
     Vec width=(farFocus ? unit(cross(up,at-*farFocus)) : radial)*(h*breadth);
     Vec tint{basin ? -2. : -4.,hash32(seed+4)/4294967296.,snow};
     const auto paint=rootPigment(pigment);
-    // Use the same conifer cutout as the intermediate branches. Even a
-    // distant stem seen through the long lens has broken, tapered foliage.
     for (int j=0;j<(farFocus ? 1 : 2);++j) {
-        uint32_t k=uint32_t(mesh.vertices.size());
-        mesh.vertices.push_back({root-width,up,tint,{0,0,0},paint});
-        mesh.vertices.push_back({root+width,up,tint,{1,0,0},paint});
-        mesh.vertices.push_back({tip-width*taper,up,tint,{0,1,0},paint});
-        mesh.vertices.push_back({tip+width*taper,up,tint,{1,1,0},paint});
-        mesh.indices.insert(mesh.indices.end(),{k,k+1,k+2,k+1,k+3,k+2});
+        int slot=plants::alpineCrowns+int((hash32(seed+3)+j)%plants::alpineVariants);
+        plants::crownQuad(mesh,at,tip,width,up,tint,slot,paint,0.);
         width=cross(up,width);
     }
 }
@@ -925,8 +1088,8 @@ double alpineHeight(const Sample& s,double facing,double shelter,double size,sce
 
 void scatterTrees(Mesh& m,const Planet& p,const Chart& chart,Vec center,const ClearedPlants& cleared,
                   PlantQuery* query=nullptr,std::vector<PlantRange>* ranges=nullptr,PerchSearch* perch=nullptr,
-                  VegetationSettings settings={}) {
-    scatter(m,p,chart,center,8.5,treeRange,3,cleared,query,ranges,perch,settings);
+                  VegetationSettings settings={},Cards* cards=nullptr) {
+    scatter(m,p,chart,center,8.5,treeRange,3,cleared,query,ranges,perch,settings,cards);
     if (!p.basin) return;
     const Vec focus=unit(chart.toWorld(center));
     const auto site=basin::region(p,chart.origin);
@@ -939,7 +1102,7 @@ void scatterTrees(Mesh& m,const Planet& p,const Chart& chart,Vec center,const Cl
             [&](Vec n,double,double patch,double r,scenery::Random rng) {
                 const double d=(n-focus).length()*p.radius;
                 const uint32_t seed=rng.n;
-                if((perch && d>perch->distance) || cleared.count(rng.cell) ||
+                if((perch && d>perch->distance) || cleared.count(rng.cell) || sceneryCleared(p,n) ||
                     (query && query->requested && query->requested!=rng.cell)) return;
                 if(query && !query->requested && !query->nearColumn(n,8.)) return;
                 Vec local{};
@@ -1000,12 +1163,14 @@ void scatterTrees(Mesh& m,const Planet& p,const Chart& chart,Vec center,const Cl
                     m.indices.clear();
                 }
                 auto start=uint32_t(m.indices.size());
+                const auto first=m.vertices.size();
                 const Vec pigment=groundCover::surfaceAt(s).color;
                 if(d>crownRange(seed)) firSilhouette(m,chart,n,at,h,seed,snow,pigment,sheltered);
                 else {
                     emitTree(m,chart,n,at,h,seed,d,form,0.,snow,pigment);
                     if(!query && d<31.) contact(m,center,at,.46+.11*h,.39);
                 }
+                if (instance(m,first,start,cards)) return;
                 if(query) query->inspect(m,rng.cell,at);
                 else if(ranges) ranges->push_back({rng.cell,start,uint32_t(m.indices.size()-start)});
             });
@@ -1016,7 +1181,8 @@ void scatterTrees(Mesh& m,const Planet& p,const Chart& chart,Vec center,const Cl
     if(site) stand(basinPines,basin::axis(*site,p.radius,0.,1520.),3.1,620.);
 }
 void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double first,double last,
-                 const ClearedPlants& cleared,std::vector<PlantRange>& plants,VegetationSettings settings) {
+                 const ClearedPlants& cleared,std::vector<PlantRange>& plants,VegetationSettings settings,
+                 LandscapeStream* stream,Cards* cards) {
     // Each ring is twice as coarse as its predecessor. The fine outer edge
     // shares the coarse edge's linear interpolation, eliminating T-junction gaps.
     // Spend the extra samples on middle-distance ridges. The three
@@ -1029,8 +1195,8 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
         if(step>=2 && step<=16) return p.basin ? 152 : 108;
         return step==32 && p.basin ? 96 : N;
     };
-    const int ridgeN=reach(4.),side=ridgeN*2+3;
-    auto runoff = std::make_unique<Runoff[]>(side * side);
+    const int maxSide=reach(4.)*2+3;
+    auto runoff = std::make_unique<Runoff[]>(maxSide * maxSide);
     int previousN = reach(first*.5);
     const auto site=basin::region(p,chart.origin);
     const bool replace=site.has_value();
@@ -1047,8 +1213,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
         double lower=smooth(1.,12.+.008*depth,inset)*(.025+(.35+.0024*depth)*smooth(146.,210.,depth));
         return pos-chart.axes.local(unit(world))*lower;
     };
-    auto tile = std::make_unique<Point[]>(side * side);
-    auto point = [&](int i, int j) -> Point& { return tile[(j + ridgeN + 1) * side + i + ridgeN + 1]; };
+    SampleTile scratch;
     double prevX = round(center.x/first)*first, prevZ = round(center.z/first)*first;
     for (double step = first; step <= last; step *= 2) {
         const int extent=reach(step);
@@ -1060,10 +1225,56 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
             return step > fineStep && std::abs(2 * (i - dx) + 1) < previousN - margin &&
                    std::abs(2 * (j - dz) + 1) < previousN - margin;
         };
-        for (int j = -extent - 1; j <= extent + 1; ++j)
-            for (int i = -extent - 1; i <= extent + 1; ++i)
-                if (!hole(i, j, 6))
-                    point(i, j) = ground(p, chart, cx + i * step, cz + j * step);
+        auto& tile=stream ? stream->tiles[std::ilogb(step)+3] : scratch;
+        const int edge=extent+1, side=edge*2+1;
+        const bool compatible=stream && tile.side==side &&
+            fabs(cx-tile.x)<side*step && fabs(cz-tile.z)<side*step;
+        const int sx=compatible ? int((cx-tile.x)/step) : 0;
+        const int sz=compatible ? int((cz-tile.z)/step) : 0;
+        tile.data.resize(side*side);
+        Point* grid=tile.data.data();
+        // Slide overlapping rows in one move. Wrapped columns and samples
+        // emerging from the previous inner hole are always overwritten.
+        const int shift=sx+sz*side;
+        if (shift) std::memmove(grid+std::max(0,-shift),grid+std::max(0,shift),
+                                sizeof(Point)*(side*side-std::abs(shift)));
+        auto point=[&](int i,int j)->Point& {return grid[(j+edge)*side+i+edge];};
+        tile.hits=tile.misses=0;
+        for (int j=-edge;j<=edge;++j) for (int i=-edge;i<=edge;++i) {
+            if (hole(i,j,6)) continue;
+            const int u=i+sx, v=j+sz;
+            if (compatible && abs(u)<=edge && abs(v)<=edge &&
+                !hole(u+dx-tile.dx,v+dz-tile.dz,6)) {
+                ++tile.hits;
+                continue;
+            }
+            point(i,j)=ground(p,chart,cx+i*step,cz+j*step);
+            ++tile.misses;
+        }
+        tile.x=cx; tile.z=cz; tile.dx=dx; tile.dz=dz; tile.side=side;
+        // A shallow, world-anchored displacement field for footsteps and
+        // grazing light. Preserve the shared edge, waterline and collision
+        // heights. Evaluate normals from the actual displaced triangles.
+        std::vector<float> relief;
+        if (step==fineStep && !replace) {
+            relief.resize(side*side);
+            for (int j=-extent;j<=extent;++j) for (int i=-extent;i<=extent;++i) {
+                auto& v=point(i,j);
+                double mask=smooth(0.,18.,extent-std::max(abs(i),abs(j)))*smooth(.07,.52,v.height)
+                    *(1.-.83*v.dune)*(1.-.76*std::max(0.f,v.snow))*(1.-.65*v.river);
+                if (mask<=0.) continue;
+                Vec q=chart.toWorld(v.pos);
+                double grains=noise(q*3.35,p.seed+4731u);
+                double strata=noise(q*1.42,p.seed+8093u);
+                double depth=.008*strata+(.004+.007*v.rock)*grains;
+                relief[(j+edge)*side+i+edge]=float(mask*depth);
+            }
+        }
+        auto position=[&](int i,int j) {
+            auto at=point(i,j).pos;
+            if (!relief.empty()) at.y+=relief[(j+edge)*side+i+edge];
+            return at;
+        };
         bool weathered = step >= .5 && step <= 16;
         if (weathered)
             erode(&point(-extent,-extent),side,size,float(step),[&](int i,int j) {
@@ -1077,16 +1288,17 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                     continue;
                 }
                 auto v = point(i, j);
+                v.pos=position(i,j);
                 if (std::abs(i) == extent && j % 2)
                     stitch(v,point(i,j-1),point(i,j+1));
                 if (std::abs(j) == extent && i % 2)
                     stitch(v,point(i-1,j),point(i+1,j));
                 // Use both pairs of diagonals for a filtered normal. This avoids
                 // pinching at the crests of closely spaced sandstone shelves.
-                Vec z = point(i, j + 1).pos - point(i, j - 1).pos,
-                    x = point(i + 1, j).pos - point(i - 1, j).pos;
-                Vec along = point(i + 1, j + 1).pos - point(i - 1, j - 1).pos;
-                Vec across = point(i + 1, j - 1).pos - point(i - 1, j + 1).pos;
+                Vec z = position(i, j + 1) - position(i, j - 1),
+                    x = position(i + 1, j) - position(i - 1, j);
+                Vec along = position(i + 1, j + 1) - position(i - 1, j - 1);
+                Vec across = position(i + 1, j - 1) - position(i - 1, j + 1);
                 Vec n = unit(cross(z * 2 + along - across, x * 2 + along + across));
                 // Wash lies in [0,1]. Put the river byte above it in the
                 // same float and decode in scene.vert before interpolation.
@@ -1176,7 +1388,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                        std::max(fabs(x-dx),fabs(z-dz))>previousN*.5-margin;
             };
             auto project=[&](bool alpine,Vec dir,double d,double patch,double r,scenery::Random rng) {
-                    if(d<=treeRange || cleared.count(rng.cell)) return;
+                    if(d<=treeRange || cleared.count(rng.cell) || sceneryCleared(p,dir)) return;
                     Vec axis=chart.axes.local(dir);
                     if(axis.y<=0.) return;
                     Vec uv=axis*(chart.origin.length()/axis.y);
@@ -1216,6 +1428,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                     };
                     double slope=dot(axis,vector(&Vertex::normal));
                     uint32_t start=uint32_t(mesh.indices.size());
+                    const auto firstVertex=mesh.vertices.size();
                     // Long settings can reach the end of the last terrain
                     // ring. Feather both kinds of tree before that seam.
                     double rim=step==64. ? 1.-smooth(extent-8.,extent,std::max(fabs(i+u),fabs(j+v))) : 1.;
@@ -1223,7 +1436,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                         double h=alpineHeight(s,slope,patch,r,rng)*smooth(alpineReach*scale,2940.*scale,d)*rim;
                         if (h<.15) return;
                         firSilhouette(mesh,chart,dir,vector(&Vertex::pos),h,rng.n,field(&Point::snow),
-                                      pigment(),false,d>980. ? &center : nullptr);
+                                      pigment(),false,&center);
                     } else {
                         if (s.height<.16 || s.dune>=.5 || slope<.80) return;
                         s.latitude=fabs(dir.y);
@@ -1245,6 +1458,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                         emitTree(mesh,chart,dir,at,h,rng.n,d,tree.form,noise(dir*(p.radius/72.),p.seed+586),
                                  cover,pigment(),tree.rule,unit(cross(axis,at-center)));
                     }
+                    if (instance(mesh,firstVertex,start,cards)) return;
                     plants.push_back({rng.cell,start,uint32_t(mesh.indices.size()-start)});
             };
             Vec focus=unit(chart.toWorld(center));
@@ -1290,7 +1504,7 @@ WildHit wildPlant(const Planet& planet, const Chart& chart, Vec eye, Vec origin,
     return query.hit;
 }
 
-WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared) {
+WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared, Vec* rootDirection) {
     if (!p.ocean) return {};
     Chart chart{northFrame(unit(ground)),ground};
     PerchSearch perch;
@@ -1325,6 +1539,7 @@ WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared) {
     }
     if (best == 0.) return {};
     Vec root = chart.toWorld(perch.root.point);
+    if (rootDirection) *rootDirection=unit(root);
     return {perch.root.id,root + northFrame(unit(root)).world(tip)};
 }
 
@@ -1370,6 +1585,41 @@ static void ridgeWeather(const Planet& p, Vec focus, std::vector<RidgeSite>& sit
 // Bucket just their indices into local squares on the terrain worker.
 // Squares double in size with distance so even the longest tree setting
 // needs only a small number of bounds tests per camera or shadow pass.
+static void groupCards(Landscape& scene) {
+    if (scene.cards.empty()) return;
+    constexpr int half=4, side=half*2;
+    std::array<PlantPatch,side*side*10> bins{};
+    std::vector<uint16_t> slots;
+    slots.reserve(scene.cards.size());
+    for (auto& card:scene.cards) {
+        Vec at=Vec(card.base)-scene.center;
+        int level=0;
+        while (level<9 && std::max(fabs(at.x),fabs(at.z))>=(32<<level)) ++level;
+        auto cell=[&](double x){return std::clamp(int(floor(x/(8<<level)))+half,0,side-1);};
+        int slot=(level*side+cell(at.z))*side+cell(at.x);
+        slots.push_back(uint16_t(slot));
+        auto& b=bins[slot];
+        ++b.count;
+        Vec c=Vec(card.base)+(Vec(card.width)+card.rise)*.5;
+        double pad=.025+1.5*fabs(card.uv.z);
+        auto axis=[&](double p,float u,float v,float& lo,float& hi) {
+            double e=.5*(fabs(u)+fabs(v))+pad;
+            lo=std::min(lo,float(p-e)); hi=std::max(hi,float(p+e));
+        };
+        axis(c.x,card.width.x,card.rise.x,b.lo.x,b.hi.x);
+        axis(c.y,card.width.y,card.rise.y,b.lo.y,b.hi.y);
+        axis(c.z,card.width.z,card.rise.z,b.lo.z,b.hi.z);
+    }
+    uint32_t cursor=0;
+    for (auto& b:bins) if (b.count) {
+        b.first=cursor;
+        scene.cardPatches.push_back(b);
+        cursor+=b.count;
+    }
+    Cards sorted(scene.cards.size());
+    for (size_t i=0;i<slots.size();++i) sorted[bins[slots[i]].first++]=scene.cards[i];
+    scene.cards.swap(sorted);
+}
 static void groupPlants(Landscape& scene) {
     auto& mesh=scene.terrain;
     auto& plants=scene.plants;
@@ -1417,8 +1667,7 @@ static void groupPlants(Landscape& scene) {
             scene.plantPatches.push_back(bin);
             cursor+=bin.count;
         }
-        // Keep the original plant IDs and triangle order within each
-        // plant. Live clearing can still patch one exact index range.
+        // Preserve source order within each patch for deterministic gallery and test meshes.
         for (size_t i=begin;i<end;++i) {
             auto& plant=plants[i];
             auto& offset=bins[slots[i]].first;
@@ -1431,36 +1680,40 @@ static void groupPlants(Landscape& scene) {
     }
 }
 
-Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants& cleared,VegetationSettings settings) {
+Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants& cleared,VegetationSettings settings,
+                         LandscapeStream* stream) {
+    if (stream) stream->prepare(p,chart);
     Landscape result{chart, center, {}, {}};
     Mesh& mesh = result.terrain;
     auto climate = sample(p, unit(chart.toWorld(center)));
     mesh.vertices.reserve(p.ocean && climate.moisture > .37 ? 1340000 : 480000);
     mesh.indices.reserve(p.ocean && climate.moisture > .37 ? 3130000 : 1570000);
     // Each task owns its rings, including its drainage and boundary halo.
-    auto rings=[p,chart,center,&cleared,settings](double first,double last,unsigned count) {
-        std::pair<Mesh,std::vector<PlantRange>> result;
-        auto& part=result.first;
+    auto rings=[p,chart,center,&cleared,settings,stream](double first,double last,unsigned count) {
+        struct Portion { Mesh mesh; std::vector<PlantRange> ranges; Cards cards; } result;
+        auto& part=result.mesh;
         part.vertices.reserve(count);
         part.indices.reserve(count*5);
-        groundRings(part,p,chart,center,first,last,cleared,result.second,settings);
+        groundRings(part,p,chart,center,first,last,cleared,result.ranges,settings,stream,stream ? &result.cards : nullptr);
         return result;
     };
     auto distantRings=std::async(std::launch::async,rings,8.,64.,129000);
     auto middleRings=std::async(std::launch::async,rings,2.,4.,95000);
     result.rivers.build(p,chart,center);
     ridgeWeather(p,unit(chart.toWorld(center)),result.ridges);
-    groundRings(mesh,p,chart,center,fineStep,1.,cleared,result.plants,settings);
+    auto cards=stream ? &result.cards : nullptr;
+    groundRings(mesh,p,chart,center,fineStep,1.,cleared,result.plants,settings,stream,cards);
     weatheredRock(mesh, p, chart, center);
     scatter(mesh, p, chart, center, 1.05, 35, 0, cleared);
     scatter(mesh, p, chart, center, scenery::boulderGrid, 171, scenery::boulderLayer, cleared);
-    scatter(mesh, p, chart, center, 3.7, 108, 2, cleared, nullptr, &result.plants);
+    scatter(mesh, p, chart, center, 3.7, 108, 2, cleared, nullptr, &result.plants,nullptr,settings);
     if (p.ocean) {
-        scatterTrees(mesh,p,chart,center,cleared,nullptr,&result.plants,nullptr,settings);
-        scatter(mesh, p, chart, center, .66, grassRange, 4, cleared, nullptr, &result.plants,nullptr,settings);
+        scatterTrees(mesh,p,chart,center,cleared,nullptr,&result.plants,nullptr,settings,cards);
+        scatter(mesh, p, chart, center, .66, grassRange, 4, cleared, nullptr, &result.plants,nullptr,settings,cards);
     }
     for (auto* task : {&middleRings, &distantRings}) {
-        auto [part,ranges]=task->get();
+        auto [part,ranges,outer]=task->get();
+        result.cards.insert(result.cards.end(),outer.begin(),outer.end());
         uint32_t offset=uint32_t(mesh.vertices.size());
         uint32_t indexOffset=uint32_t(mesh.indices.size());
         mesh.vertices.insert(mesh.vertices.end(),part.vertices.begin(),part.vertices.end());
@@ -1468,6 +1721,15 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants&
         for(auto range:ranges) result.plants.push_back({range.id,indexOffset+range.first,range.count});
     }
     groupPlants(result);
+    groupCards(result);
+    if (stream) {
+        // Only the offline catalog/probes need stable per-root triangle ranges.
+        std::vector<PlantRange>().swap(result.plants);
+        for (auto& tile:stream->tiles) {
+            result.samplesBuilt+=tile.misses;
+            result.samplesReused+=tile.hits;
+        }
+    }
     return result;
 }
 

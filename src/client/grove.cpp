@@ -743,8 +743,23 @@ double treeHeight(TreeForm form,double nominal) {
     return form==TreeForm::Empty ? 0. : crowns[int(form)].scale*nominal;
 }
 
+// Projecting a whole tree keeps the forks and shadowed spaces beneath the
+// canopy on the same four vertices. Extend the stem along its own axis so
+// the mask still intersects the terrain at the exact root of the 3D tree.
+void crownQuad(Mesh& m,Vec base,Vec leader,Vec side,Vec vertical,Vec material,
+               int slot,uint32_t pigment,double bend) {
+    const auto k=uint32_t(m.vertices.size());
+    const double u=crownU(slot);
+    const Vec foot=base-(leader-base)*.1;
+    m.vertices.push_back({foot-side,vertical,material,{u,0,0},pigment});
+    m.vertices.push_back({foot+side,vertical,material,{u+1,0,0},pigment});
+    m.vertices.push_back({leader-side,vertical,material,{u,1,bend},pigment});
+    m.vertices.push_back({leader+side,vertical,material,{u+1,1,bend},pigment});
+    m.indices.insert(m.indices.end(),{k,k+1,k+2,k+1,k+3,k+2});
+}
+
 void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double season, int card,
-               Vec skylineSide) {
+               Vec skylineSide,int layer) {
     if (form==TreeForm::Empty) return;
     const auto& shape=crowns[int(form)];
     h*=shape.scale;
@@ -762,6 +777,12 @@ void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double
         tint=tint*(umbrella ? .66 : .78)+Vec{.0,.0,.014};
     }
     const bool skyline=skylineSide.length2()>.5;
+    const auto tile=card<0 ? shape.tile : Species(Spruce+card);
+    auto project=[&](Vec leader,double span,Vec color) {
+        uint32_t choice=hash32(seed+1187u);
+        int slot=layer>=0 ? nativeCrowns+layer : 2*int(form)+int(choice&1u);
+        crownQuad(m,base,leader,skylineSide*((choice&2u) ? -span : span),up,paint(tile,color),slot);
+    };
     // Climate packs ship complete silhouettes rendered from each species,
     // including the stilt roots, so their cards extend to the ground.
     if (form>=TreeForm::BlackSpruce && card>=0) {
@@ -771,8 +792,12 @@ void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double
         Dice habit{hash32(seed+8431u)};
         bool spreading=umbrella || broad;
         Vec lean=radial(spin)*(h*habit.range(-.085,.085));
-        for (int i=0;i<(skyline ? 1 : 3);++i) {
-            auto across=skyline ? skylineSide : radial(spin+i*tau/6.);
+        if (skyline) {
+            project(base+up*h+(spreading ? lean : Vec{}),width,tint*rng.range(.95,1.1));
+            return;
+        }
+        for (int i=0;i<3;++i) {
+            auto across=radial(spin+i*tau/6.);
             double span=spreading ? habit.range(.89,1.08) : 1.;
             double drop=spreading && i ? habit.range(.024,.105) : 0.;
             if (spreading && habit.roll()<.5) across=across*(-1.);
@@ -811,29 +836,13 @@ void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double
     } else if (form==TreeForm::Larch || form==TreeForm::Birch || form==TreeForm::Cottonwood)
         tint=tint+(gold-tint)*smooth(-.2,.56,season+rng.range(-.14,.12));
     tint=tint*rng.range(.89,1.14);
+    if (skyline) {
+        project(crown,width*(needle || umbrella ? 1. : 1.16),tint);
+        return;
+    }
     bool pale=form==TreeForm::Aspen || form==TreeForm::Birch;
     auto tip=base+(crown-base)*(palm ? .96 : needle ? bare+.23 : .66);
     double radius=h*(pale ? .014 : needle ? .018 : .026);
-    auto tile=card<0 ? shape.tile : Species(Spruce+card);
-    if (skyline) {
-        // A single canopy projection beyond the crossed-card ring. Keep
-        // the same leader, seasonal tint and silhouette at the handoff.
-        if (!needle) {
-            Vec foot=base-up*(h*.1), side=skylineSide*radius;
-            auto start=uint32_t(m.vertices.size());
-            for (auto v:{foot-side,foot+side,tip-side*.43,tip+side*.43})
-                m.vertices.push_back({v,up,{Bark+.31,.23,.17},{}});
-            connect(m,start,start+1,start+2,start+3);
-        }
-        auto first=m.vertices.size();
-        Vec root=base+(crown-base)*(needle ? -.04 : bare);
-        leaf(m,tile,tint,root,crown,skylineSide*(width*(needle ? 1. : 1.18)),{},.035);
-        for (auto i=first;i<m.vertices.size();++i) {
-            auto& v=m.vertices[i];
-            v.normal=unit(Vec(v.pos)-(root+crown)*.5+up*(.23*h));
-        }
-        return;
-    }
     limb(m,pale ? Vec{.88,.81,.7} : Vec{.405,.292,.193},
          base-up*(.17*h),base,(base+tip)*.5,tip,radius,radius*(palm ? .72 : .24),3,1,Bark);
     // Crossed cutouts stay fixed as the camera turns. Broad crowns have

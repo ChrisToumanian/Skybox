@@ -286,14 +286,17 @@ uniform vec3 frontMap;
 uniform sampler2D dustCells;
 uniform vec3 dustOrigin,dustX,dustY,dustZ;
 uniform int hasDust;
-vec4 dustFront(vec3 ray,float limit) {
+vec4 dustFront(vec3 ray,float limit,vec3 backdrop,float rain) {
     vec3 worldDir=mat3(dustX,dustY,dustZ)*ray;
     float up=dot(ray,radial);
     float reach=min(limit,3800.);
-    if(up>0.) reach=min(reach,max(0.,775.-altitude)/up);
+    // The lift map encodes 0..255 m of local ground elevation. Keep
+    // the tops of the billows low even when viewed from a mountain.
+    const float ceiling=225.;
+    if(up>0.) reach=min(reach,max(0.,255.+ceiling-altitude)/up);
     vec3 flow=phase*vec3(4.6,0.,6.81);
     vec3 radiance=vec3(0.);
-    float opacity=0.;
+    float opacity=0.,veil=0.;
     float facing=pow(max(dot(ray,sun),0.),3.);
     float start=0.;
     // Short steps resolve the crossing and leave the immediate foreground
@@ -315,7 +318,7 @@ vec4 dustFront(vec3 ray,float limit) {
         float altitudeHere=altitude+t*up;
         if(radius>0.)altitudeHere+=t*t*(1.-up*up)*.5/radius;
         float height=altitudeHere-cell.y*255./cell.x;
-        if(height>530.)continue;
+        if(height>=ceiling)continue;
         // An advancing tongue of heavy sand hugs the ground. Finer,
         // cooler dust rolls up over it, then frays along the cloud base.
         vec3 p=dustOrigin+worldDir*t+flow;
@@ -324,14 +327,15 @@ vec4 dustFront(vec3 ray,float limit) {
                              +roll*.067+vec2(.00041*phase,-.0012*phase),1.4).rg-.5;
         float curl=roll.r+.42*tuft.r+.22*roll.g;
         float pressure=cell.x+.12*curl;
-        float top=68.+259.*smoothstep(.072,.72,pressure)+133.*curl;
-        float level=max(0.,height)/max(top,38.);
+        float top=32.+110.*smoothstep(.072,.72,pressure)+62.*curl;
+        float level=max(0.,height)/max(top,18.);
         float core=smoothstep(.063,.38,pressure-.115*level);
         float rolloff=1.-smoothstep(.70,1.10,level+.09*tuft.y);
         float foot=core*rolloff*(.52+.71*cell.x+.57*tuft.x);
         float shelf=smoothstep(.18,.52,pressure)*smoothstep(.54,.91,level)
                     *(1.-smoothstep(1.02,1.43,level-.17*roll.g));
-        float column=(.0096*foot+.0053*shelf)*(1.-smoothstep(2820.,3800.,t));
+        float column=(.0096*foot+.0038*shelf)*(1.-smoothstep(2820.,3800.,t))
+                     *(1.-smoothstep(146.,ceiling,height));
         float a=(1.-opacity)*(1.-exp(-span*column));
         vec3 base=mix(vec3(.335,.172,.106),vec3(.848,.469,.277),
                       smoothstep(-.19,.78,level+.37*curl+.19*(1.-core)));
@@ -339,11 +343,27 @@ vec4 dustFront(vec3 ray,float limit) {
                        smoothstep(.85,1.39,level+.23*tuft.x-.24*roll.g));
         vec3 tint=mix(base,cloud,smoothstep(.72,1.,level+.15*tuft.x));
         tint+=.065*curl+.026*tuft.g+.079*facing+.075*(1.-core);
-        tint=mix(tint,vec3(.63,.55,.56),.36*smoothstep(1100.,3300.,t));
+        // Thin high curls and distant banks share the surrounding
+        // air colour. Weight by visible mass, including intervening dust.
+        veil+=a*(.58*smoothstep(320.,2600.,t)+.18*smoothstep(.43,1.18,level));
         radiance+=a*tint;
         opacity+=a;
     }
-    return vec4(radiance*mix(vec3(.18,.221,.30),vec3(1.),climate.x),opacity);
+    // The sand's pigment is only visible with direct light. Under
+    // moonlight its shape comes from the weak, cool diffuse skylight.
+    // Keep every term premultiplied so clear rays stay unchanged.
+    float value=luma(radiance);
+    float cover=max(rain,weather.y);
+    float sunlit=smoothstep(.57,.98,climate.x)*(1.-.78*cover);
+    vec3 night=vec3(.077,.105,.154)*(.50*opacity+.44*value);
+    vec3 day=mix(vec3(.965,.955,1.)*value,radiance,(.65+.17*facing)*sunlit);
+    vec3 dust=mix(night,day,climate.x)*(1.-.27*cover);
+    // Limit the background contribution to ambient levels so stars
+    // and lamps do not shine through a dense front. Lightning is added
+    // once by the shared atmospheric pass after extinction.
+    vec3 ambient=min(backdrop,mix(vec3(.097,.139,.225),vec3(.86,.89,.94),climate.x));
+    dust+=(.94*ambient*opacity-dust)*(veil/max(.001,opacity));
+    return vec4(dust,opacity);
 }
 
 // Integrate short, wind-stretched volumes only where the view ray crosses
@@ -394,11 +414,15 @@ vec3 ridgeClouds(vec3 base,vec3 ray,float limit){
         }
     }
     if(optical<=0.) return base;
-    vec3 shadow=mix(vec3(.435,.431,.51),vec3(.473,.541,.602),climate.y);
-    vec3 top=mix(vec3(1.,.814,.627),vec3(.953,.962,.976),climate.y);
+    // Suspended water catches diffuse skylight even at low sun angles.
+    // Confine a trace of warmth to a directly backlit, sunward rim.
     float edge=pow(max(0.,dot(ray,sun)),5.);
-    vec3 mist=mix(shadow,top,clamp(.38+.74*lit/optical+.28*edge,0.,1.));
-    mist*=mix(vec3(.18,.235,.32),vec3(1.),climate.x)*(1.-.32*weather.x);
+    float illumination=clamp(.38+.74*lit/optical+.28*edge,0.,1.);
+    float rim=edge*(1.-climate.y)*(1.-weather.x)*smoothstep(-.01,.11,dot(sun,radial));
+    vec3 shadow=mix(vec3(.548,.575,.625),vec3(.622,.655,.704),climate.y);
+    vec3 top=mix(vec3(.971,.981,.994),vec3(1.,.978,.947),rim);
+    vec3 night=mix(vec3(.067,.092,.134),vec3(.116,.154,.219),illumination);
+    vec3 mist=mix(night,mix(shadow,top,illumination),climate.x)*(1.-.30*weather.x);
     return mix(base,mist,1.-exp(-optical));
 }
 void main(){
@@ -466,7 +490,7 @@ void main(){
         float clearing=smoothstep(0.,.42,dot(radial,ray))*storm;
         c=mix(c,air*(.22+.78*climate.x),f*(.94-.38*clearing));
         if(hasDust!=0 && airPath>0.) {
-            vec4 sand=dustFront(ray,airPath);
+            vec4 sand=dustFront(ray,airPath,c,storm);
             c=c*(1.-sand.a)+sand.rgb;
             f+=sand.a*(1.-f);
         }
