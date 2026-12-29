@@ -1,8 +1,8 @@
 // Public map route through the four authored locations on a guest account.
 // Find labels using the normal hit test and click through the window callback.
 if (fs::exists(folder/"tour.probe")) {
-    if (!ui.travelCapable || ui.canTeleport || ui.admin)
-        throw std::runtime_error("Tour probe requires a guest with coordinate travel disabled");
+    if (!ui.travelCapable || !ui.canTeleport || ui.admin)
+        throw std::runtime_error("Tour probe requires a guest with teleportation enabled");
     waitFor([&]{return ui.travelPins.size()==4 && ui.sharedSpawn;});
     if (previewsRequested || assets[tv].ready)
         throw std::runtime_error("Unrelated assets downloaded on join");

@@ -738,7 +738,15 @@ void firstPersonDriver(Mesh& m,const Chart& chart,const Visitor& peer,const Bloc
         m.vertices[i].pos=floor.origin+(Vec(m.vertices[i].pos)-floor.origin)*car.size;
 }
 
-// The jersey runs straight from the hem into a narrow bound crew neck.
+// Change the half-width in the standing pattern, before posing. The
+// garments and harness follow the same curve without moving the joints.
+static double fittedWidthOffset(double y) {
+    const double hip=smooth(.735,.875,y)*(1.-smooth(.875,.985,y));
+    const double waist=smooth(.947,1.09,y)*(1.-smooth(1.09,1.265,y));
+    return .007*hip-.0125*waist;
+}
+
+// The jersey runs from the hem into a narrow bound crew neck.
 // Under a zipped jacket only the panel inside the V needs to be drawn.
 static void tShirt(Tailoring& model,const Basis& body,const Visitor& peer,Vec shirt,double breath) {
     const bool layered=peer.outfit&4;
@@ -765,7 +773,7 @@ static void tShirt(Tailoring& model,const Basis& body,const Visitor& peer,Vec sh
         length=row.y+std::max(0,j+begin-15)*.012;
         double chest=smooth(1.1,1.27,row.y);
         double neck=smooth(1.354,1.413,row.y);
-        double grade=male ? .017+.019*chest-.029*smooth(1.383,1.411,row.y) : 0.;
+        double grade=male ? .017+.019*chest-.029*smooth(1.383,1.411,row.y) : fittedWidthOffset(row.y);
         if (layered) grade=male ? .007*neck : 0.;
         return [&,chest,neck,grade](double a,double b,double& light,Vec&) {
             double front=std::max(0.,b);
@@ -1149,6 +1157,8 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         model.form({origin,x,u,f},denim,trousers,legSides,.057,
             [&](Vec& p,double& shade,int j,double a,double b,Vec& dye) {
                 double out=a*s;
+                if (!male && isolate!=cloth::Pants && j>=18)
+                    p.x+=s*.007*smooth(18.,21.,j)*std::max(0.,out);
                 double wrinkle=sin(4.8*b+2.84*a+3.6*j+side+.55*compression);
                 if (j>=2 && j<=5) {
                     p.y+=.012*out+.004*b+.004*wrinkle;
@@ -1227,6 +1237,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
                 double height=dot(v,spine);
                 double outer=dot(v,lateral), depth=dot(v,body.front);
                 double width=.192-.045*smooth(.873,1.012,height);
+                if (!male) width+=fittedWidthOffset(height);
                 double inner=std::clamp(outer,-width*.927,width*.927);
                 double limit=(.123-.029*smooth(.873,1.012,height))*sqrt(1.-inner*inner/(width*width));
                 double center=drape(inner,height)-.008;
@@ -1752,7 +1763,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             p.y-=.004*a*ease*smooth(1.31,1.39,p.y)*collar;
             p.z+=b*.009*waist*collar;
             p.z-=.023*smooth(1.12,1.247,p.y)*(1.-smooth(1.26,1.346,p.y))*std::max(0.,b);
-        }
+        } else p.x+=a*fittedWidthOffset(p.y);
         double curl=sin(13.*a+2.*b+p.y*4.21);
         double pinch=sin(a*8.+p.y*32.)*sin(b*3.-p.y*14.);
         if(row<7) {
@@ -1888,7 +1899,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
         // directly to the moving backpack.
         for (int i:{-1,1}) {
             auto at=[&](double a,double b,double c) {
-                return body.at((a+(male?.016:0.))*i,b,c);
+                return body.at((a+(male?.016:fittedWidthOffset(b)))*i,b,c);
             };
             model.material=3;
             model.cord(trim.leather,lateral,{{pack.at(.096*i,.117,.027),.026,.011},
@@ -1927,6 +1938,7 @@ static HandLight dressTraveler(Mesh& m, const Chart& chart, const Visitor& peer,
             {1.007,.18,.136},{1.013,.169,.129}},24,.08,
             [male](Vec& p,double&,int,double a,double b) {
                 if (male) { p.x+=.012*a; p.z+=.008*b; }
+                else p.x+=a*fittedWidthOffset(p.y);
                 p.y-=.012*b+.007*a;
             });
         model.form(body.shifted(.022,.982,male?.147:.139),trim.webbing,{{-.018,.029,.008},

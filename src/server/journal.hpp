@@ -6,7 +6,8 @@
 #include <iostream>
 namespace skybox {
 inline std::string worldName(const Planet& p) {
-    const char* suffix = p.basin ? (p.regional ? "-basin" : p.earlyRelief ? "-relief" : "-relief2") :
+    const char* suffix = p.basin ? (p.regional ? "-basin" : p.earlyRelief ? "-relief" :
+                                    p.weathered ? "-relief3" : "-relief2") :
                          !p.ocean ? "" : p.climate ? "-climate" :
                          p.continents ? "-continents" : "-coast";
     return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + suffix;
@@ -16,7 +17,8 @@ inline std::string worldName(const Planet& p) {
 inline Planet savedTerrain(Planet p) {
     p.continents = true;
     const bool newRelief=p.basin && p.climate;
-    p.basin=p.regional=p.earlyRelief=false;
+    const bool weathered=newRelief && p.weathered;
+    p.basin=p.regional=p.earlyRelief=p.weathered=false;
     if (!p.ocean) { p.climate=false; return p; }
     auto exists = [](const Planet& world) {
         auto base = fs::path("data") / worldName(world);
@@ -40,6 +42,9 @@ inline Planet savedTerrain(Planet p) {
     if (exists(p)) return p;
     p.earlyRelief=false;
     if (exists(p)) return p;
+    p.weathered=true;
+    if (exists(p)) return p;
+    p.weathered=weathered;
     p.basin=newRelief;
     p.climate=requested;
     return p;

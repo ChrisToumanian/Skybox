@@ -102,13 +102,13 @@ struct Atlas {
 // Share immutable controls between the sampler, mesher and renderer.
 // Retain the active atlas per worker, so vertex queries take no locks.
 const Atlas& atlas(const Planet& p) {
-    using Key=std::tuple<uint32_t,double,bool>;
+    using Key=std::tuple<uint32_t,double,bool,bool>;
     static std::mutex mutex;
     static Key key;
     static std::shared_ptr<const Atlas> shared;
     thread_local Key currentKey;
     thread_local std::shared_ptr<const Atlas> local;
-    Key query{p.seed,p.radius,p.study};
+    Key query{p.seed,p.radius,p.study,p.weathered};
     if(!local || currentKey!=query) {
         std::lock_guard<std::mutex> lock(mutex);
         if (!shared || key!=query) {

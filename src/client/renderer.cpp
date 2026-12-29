@@ -271,6 +271,7 @@ void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     glTexSubImage2D(GL_TEXTURE_2D,0,0,0,RiverMask::size,RiverMask::size,GL_RED,GL_UNSIGNED_BYTE,
                     result.rivers.values.data());
     plantRanges=std::move(result.plants);
+    plantPatches=std::move(result.plantPatches);
     ridges=std::move(result.ridges);
     // Edits may arrive during CPU generation or partway through a GPU
     // upload. Patch the new index buffer before it can draw a single frame.
@@ -456,6 +457,22 @@ void Renderer::buildBatch(Batch& batch, const Chart& basis) {
     batch.next.clear();
     ++stats.batches;
     stats.objects += batch.visible.size();
+}
+
+void Renderer::drawLandscape(const Clip& clip) {
+    const auto& mesh=terrain[active];
+    landscapeCounts.clear();
+    landscapeOffsets.clear();
+    landscapeRanges(plantPatches,uint32_t(mesh.count),
+        [&](const PlantPatch& patch) {return clip.sees({patch.lo,patch.hi});},
+        [&](uint32_t first,uint32_t count) {
+            landscapeCounts.push_back(GLsizei(count));
+            landscapeOffsets.push_back(reinterpret_cast<const void*>(first*sizeof(uint32_t)));
+        });
+    if (landscapeCounts.empty()) return;
+    BindVertexArray(mesh.vao);
+    MultiDrawElements(GL_TRIANGLES,landscapeCounts.data(),GL_UNSIGNED_INT,
+                      landscapeOffsets.data(),GLsizei(landscapeCounts.size()));
 }
 
 void Renderer::drawObjects(const Clip& clip) {
@@ -1115,7 +1132,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             depth.set("center",focus);
             depth.set("span",span);
             depth.set("valley",valley ? 1 : broad ? 3 : 0);
-            terrain[active].draw();
+            drawLandscape({focus,sun,lightX,lightY,0,span});
             if (basinSurface.count) basinSurface.draw();
             drawObjects({focus,sun,lightX,lightY,0,span});
         }
@@ -1135,7 +1152,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             depth.set("span",352.);
             depth.set("valley",2);
             basinSurface.draw();
-            terrain[active].draw();
+            drawLandscape({focus,sun,lightX,lightY,0,352.});
             drawObjects({focus,sun,lightX,lightY,0,352.});
         }
         depth.set("center",shadowFocus);
@@ -1151,7 +1168,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         depth.set("lightY", Vec{0,0,1});
         depth.set("sun", Vec{0,1,0});
         depth.set("span",80.);
-        terrain[active].draw();
+        drawLandscape({shadowFocus,{},{1,0,0},{0,0,1},0,80.});
         if (basinSurface.count) basinSurface.draw();
         drawObjects({shadowFocus,{},{1,0,0},{0,0,1},0,80.});
         // Rain shelter uses a small orthographic depth map along the
@@ -1530,7 +1547,15 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // At a busy venue the crowd and deck cover much of the frame. Fill
     // depth from the foreground first so hidden terrain skips stage lighting.
     const bool crowdFirst=!v.studio && !concert.fixtures.empty() && !concert.bears.empty();
-    if (!v.studio && !crowdFirst) terrain[active].draw();
+    // Use the pose actually projected, including cockpit suspension.
+    // Expand to the wider tangent on each axis for asymmetric VR lenses.
+    const Vec ahead=chart.axes.local(projected.axes.z*-1.);
+    const Vec across=chart.axes.local(projected.axes.x);
+    const double halfY=lensEye ? std::max(fabs(lensEye->top),fabs(lensEye->bottom)) : viewScale*v.lens;
+    const double halfX=lensEye ? std::max(fabs(lensEye->left),fabs(lensEye->right)) : aspect*halfY;
+    const Clip landscapeClip{chart.toLocal(projected.offset),ahead,across,cross(across,ahead),
+                             halfX/halfY,0.,halfY/viewScale};
+    if (!v.studio && !crowdFirst) drawLandscape(landscapeClip);
     if (!v.studio && basinSurface.count) {
         // Reuse the prior sun map for one pass on 16-sampler hardware.
         // Moving shadows remain available when driving into the dunes.
@@ -1544,7 +1569,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     }
     if (crowdFirst) people.draw();
     drawObjects(Clip::camera(v,chart,aspect));
-    if (crowdFirst) terrain[active].draw();
+    if (crowdFirst) drawLandscape(landscapeClip);
     if (drawPeople && !crowdFirst) {
         if (v.studio && v.studioMask) {
             // Write solid black at exactly the shaded fragments, independent

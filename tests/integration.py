@@ -24,6 +24,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.tp_policy = self.world[-1] == "TPPOLICY"
+        if self.tp_policy:
+            self.world.pop()
         self.camera_capable = self.world[-1] == "CAMERA"
         if self.camera_capable:
             self.world.pop()
@@ -511,6 +514,9 @@ def check(source, path):
                     assert line.split()[0] in (b"VISITOR", b"PRESENCE"), (invalid, line)
         print("PASS: visitor color slots, validation, flashlight, rest and legacy outfit fallback")
         time.sleep(.52)
+        # Landmark creation is administrative even on an open travel server.
+        (path/"admins.yaml").write_text("admins: [Scout]\n")
+        assert a.read("FLIGHT")[1:] == ["1", "0", "1", "1"]
         a.send("SAVE Jetty")
         assert a.read("MARK") == b.read("MARK") == ["MARK", "Jetty"]
         a.read("NOTE")
@@ -552,7 +558,7 @@ def check(source, path):
 
         (path/"admins.yaml").write_text('admins: ["Ranger_8", "Scout", "Juniper"]\n')
         dest = Path(__file__).resolve().parents[1] / "build" / "probe"
-        with host(path, port, "Juniper", greeting="WELCOME_RELIEF2") as (a, b):
+        with host(path, port, "Juniper", greeting="WELCOME_RELIEF3") as (a, b):
             # Two real visitors standing on opposite sides of the camera's
             # travel destination, in view of the graphical client's name tags.
             for player, yaw in [(a, 3.32), (b, 3.92)]:

@@ -12,11 +12,10 @@ def check(source):
             sock.bind(('127.0.0.1',0))
             port = sock.getsockname()[1]
         config = root/'world.yaml'
-        config.write_text(config.read_text().replace('allow_teleport: false','allow_teleport: true')
-                          .replace('bind: 0.0.0.0','bind: 127.0.0.1')
+        config.write_text(config.read_text().replace('bind: 0.0.0.0','bind: 127.0.0.1')
                           .replace('port: 25565',f'port: {port}'))
         assert 'bind: 127.0.0.1' in config.read_text() and f'port: {port}' in config.read_text()
-        with host(root,port,'Guest',greeting="WELCOME_RELIEF2") as (a,b):
+        with host(root,port,'Guest',greeting="WELCOME_RELIEF3") as (a,b):
             props = {' '.join(row[9:]):slot for slot,row in a.assets.items() if int(row[2])>=26}
             print('Received',len(a.assets),'catalogue entries,',len(props),'interactive event items.')
             assert len(props)==20 and a.assets==b.assets, list(props)
@@ -50,7 +49,7 @@ def check(source):
                 assert updated==b.read('BLOCK') and int(updated[12])==int(block[12])^1,updated
                 states[updated[1]]=updated[12]
                 print('Replicated toggle:',name)
-        with host(root,port,'Returning',greeting="WELCOME_RELIEF2") as (a,b):
+        with host(root,port,'Returning',greeting="WELCOME_RELIEF3") as (a,b):
             for client in (a,b):
                 client.send('GO Cove')
                 client.read('ARRIVE')

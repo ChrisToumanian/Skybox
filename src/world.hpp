@@ -92,6 +92,7 @@ struct Planet {
     bool regional = false; // Preserve the local basins of older -basin saves and the offline study.
     bool earlyRelief = false; // First global relief preview, before rolling lowlands.
     bool study = false; // Offline reference composition only. Never loaded from a save.
+    bool weathered = false; // Fracturing and solid outcrops on new relief worlds only.
 };
 // Existing copies (including landscape workers) retain the previous surface.
 bool applyTerrain(Planet&, const TerrainEdit&);
@@ -509,6 +510,7 @@ struct Hit {
     // axes span the contact plane through the selected cell's centre.
     double gridStep = 0.;
     Vec gridCenter, gridX, gridZ;
+    bool outcrop = false;
 };
 Block transformed(Block source, Vec localOffset, double angle, double tilt = 0.);
 // Strict pair test for undo. Flush surfaces do not intersect.

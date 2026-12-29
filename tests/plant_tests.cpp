@@ -13,6 +13,50 @@ static void require(bool condition, const char* problem) {
         throw std::runtime_error(problem);
 }
 
+static void plantPatchCheck(const Landscape& scene) {
+    const auto& mesh=scene.terrain;
+    const auto& patches=scene.plantPatches;
+    auto plants=scene.plants;
+    std::sort(plants.begin(),plants.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+    size_t end=0,plant=0;
+    require(patches.size()>1 && patches.size()<plants.size(),"expected grouped plant ranges");
+    for (const auto& patch:patches) {
+        require(patch.first>=end && patch.count && !(patch.count%3),"overlapping or partial plant patch");
+        end=patch.first;
+        while (end<patch.first+patch.count) {
+            require(plant<plants.size() && plants[plant].first==end,"plant patch included non-plant geometry");
+            end+=plants[plant++].count;
+        }
+        require(end==patch.first+patch.count,"plant split between patches");
+        for (size_t i=patch.first;i<end;++i) {
+            const auto& v=mesh.vertices.at(mesh.indices.at(i));
+            double wind=v.material.x>=10.f ? 1.4*fabs(v.uv.z) : 0.;
+            require(v.pos.x-wind>=patch.lo.x && v.pos.x+wind<=patch.hi.x &&
+                    v.pos.y-wind>=patch.lo.y && v.pos.y+wind<=patch.hi.y &&
+                    v.pos.z-wind>=patch.lo.z && v.pos.z+wind<=patch.hi.z,
+                    "wind or crown exceeds plant patch bounds");
+        }
+    }
+    require(plant==plants.size(),"missing plant from patch index");
+    // With every patch visible the GPU should get one contiguous span.
+    // With a half-space clip, each gap must be exactly the hidden plants.
+    for (bool all:{true,false}) {
+        auto visible=[&](const PlantPatch& patch){return all || patch.lo.z<=0.;};
+        size_t drawn=0,hidden=0,spans=0;
+        for (const auto& patch:patches) if (!visible(patch)) hidden+=patch.count;
+        landscapeRanges(patches,uint32_t(mesh.indices.size()),visible,[&](uint32_t first,uint32_t count){
+            require(count && !(count%3) && first+count<=mesh.indices.size(),"invalid landscape draw span");
+            for (const auto& patch:patches)
+                if (patch.first<first+count && patch.first+patch.count>first)
+                    require(visible(patch),"hidden patch still submitted");
+            drawn+=count;
+            ++spans;
+        });
+        require(drawn+hidden==mesh.indices.size() && (all ? spans==1 : hidden>0 && spans>1),
+                "visibility lost ground indices or failed to merge spans");
+    }
+}
+
 static void riverMaskCheck() {
     Planet p;
     p.radius=12750.;
@@ -572,6 +616,7 @@ static void highlandGroveCheck() {
         // portion of a stand. The same surviving stems retain their IDs.
         for(int visibility : {0,50,250,500}) {
             auto view=buildLandscape(p,{origin.axes,origin.foot},{},{},{100,visibility});
+            if (visibility==500) plantPatchCheck(view);
             size_t kept=0,total=0;
             for(const auto& tree:view.plants) if((tree.id>>46)/6==5) {
                 kept+=ids.count(tree.id);
@@ -657,6 +702,7 @@ static void growthCheck() {
         require(p.foliageRules[i].assignLayer(i),"could not assign pack card");
     }
     auto scene=buildLandscape(p,chart,{},{},{100,100});
+    plantPatchCheck(scene);
     perchCheck(p,scene);
     int trees=0, grasses=0;
     for (const auto& range:scene.plants) {

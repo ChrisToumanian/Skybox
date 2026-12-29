@@ -207,14 +207,14 @@ Portrait sculptPortrait(bool detailed,bool shut,bool male) {
         double plane=bell((k-40.)/16.)*bell((h+19.-.31*(k-40.))/5.8);
         // A soft contact shadow follows the side part over the forehead.
         double fringe=male ? smooth(34.,62.,h+.12*k) : smooth(17.,46.,h-.16*px)*smooth(11.,42.,h);
-        // Glaze the cheek below the outer canthus and carry the same
-        // rose into the lids, alar crease and underside of the nose.
+        // Keep the lid and nose shading distinct from the cheek tint.
         double flush=bell((k-49.)/21.)*bell((h+26.-.32*(k-42.))/18.);
         double socket=bell((k-40.)/20.)*bell((h+5.-.15*(k-32.))/12.);
         double tip=bell(k/14.)*bell((h+39.)/7.);
         tint=blend(tint,{.963,.71,.586},.52);
-        tint=blend(tint,{.987,.422,.435},(male?.215:.39)*flush+.32*tip);
-        tint=blend(tint,{.706,.245,.236},(male?.35:.56)*socket+.34*nostril);
+        tint=blend(tint,{.987,.422,.435},(male?.215:.035)*flush+(male?.32:.12)*tip);
+        const double lid=male ? .35 : mix(.11,.56,smooth(-18.,-6.,h));
+        tint=blend(tint,{.706,.245,.236},lid*socket+.34*nostril);
         tint=blend(tint,{.997,.84,.789},.46*bell(k/4.6)*bell((h+33.)/3.9));
         tint=tint*(1.-.073*bell(k/10.)*bell((h+44.)/2.9));
         tint=tint*(1.-.038*trough-.043*hollow-.125*fringe+.015*plane);

@@ -146,7 +146,9 @@ struct UiState {
     std::vector<TravelPin> travelPins;
     // Occupied 16384 x 8192 map cells, independent of the local object list.
     std::vector<std::pair<int,int>> settlements;
-    bool travelCapable = false;
+    bool travelCapable = false, teleportPolicy = false;
+    // Earlier servers always allow named pins, even with coordinates disabled.
+    bool canUsePins() const { return travelCapable && (!teleportPolicy || canTeleport); }
     double homeX = .5, homeY = .5;
     void setHome(Vec point, bool shared) {
         auto n = unit(point);

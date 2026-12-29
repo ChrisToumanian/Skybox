@@ -5,10 +5,10 @@ static std::optional<Frame> survey(const Planet& p) {
     static std::mutex guard;
     static uint32_t seed=0;
     static double radius=0.;
-    static bool early=false;
+    static bool early=false,weathered=false;
     static std::optional<Frame> cached;
     std::lock_guard<std::mutex> lock(guard);
-    if (seed==p.seed && radius==p.radius && early==p.earlyRelief) return cached;
+    if (seed==p.seed && radius==p.radius && early==p.earlyRelief && weathered==p.weathered) return cached;
 
     // An equal-area spiral samples both dry belts. Offset it by seed so
     // adjacent planets do not preferentially return the same longitude.
@@ -121,6 +121,7 @@ static std::optional<Frame> survey(const Planet& p) {
         if(score>best) { chosen=view.frame; best=score; }
     }
     early=p.earlyRelief;
+    weathered=p.weathered;
     seed=p.seed;
     radius=p.radius;
     cached=chosen;

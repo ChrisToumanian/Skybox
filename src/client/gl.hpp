@@ -26,6 +26,7 @@ namespace skybox::gl {
     X(void, Uniform3f, GLint, GLfloat, GLfloat, GLfloat)                                                 \
     X(void, GenVertexArrays, GLsizei, GLuint*)                                                           \
     X(void, BindVertexArray, GLuint)                                                                     \
+    X(void, MultiDrawElements, GLenum, const GLsizei*, GLenum, const void* const*, GLsizei)              \
     X(void, DeleteVertexArrays, GLsizei, const GLuint*)                                                  \
     X(void, EnableVertexAttribArray, GLuint)                                                             \
     X(void, VertexAttribPointer, GLuint, GLint, GLenum, GLboolean, GLsizei, const void*)                 \

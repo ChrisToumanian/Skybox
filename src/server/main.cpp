@@ -347,8 +347,7 @@ class Server {
         arrive(p, site, name);
     }
     void publicTravel(Peer& p, std::string name) {
-        // This route only resolves admin-defined destinations. The separate
-        // map-coordinate command still requires the teleport privilege.
+        // Only resolve admin-defined destinations here.
         if (name.empty())
             return p.net.sendLine("NOTE","Enter a valid destination name.");
         Body site;
@@ -844,13 +843,13 @@ class Server {
         p.admin = admins.count(p.name) != 0;
         // A new height function needs an explicit handshake. Older clients
         // reject this greeting before predicting movement on the wrong ground.
-        p.net.sendLine(world.planet.regional ? "WELCOME_BASIN" :
+        p.net.sendLine(world.planet.weathered ? "WELCOME_RELIEF3" : world.planet.regional ? "WELCOME_BASIN" :
                        world.planet.earlyRelief ? "WELCOME_RELIEF" : world.planet.basin ? "WELCOME_RELIEF2" : "WELCOME", protocol,
                        world.planet.seed, world.planet.radius, world.planet.walk, world.planet.sprint,
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE", "CAMERA");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE", "CAMERA", "TPPOLICY");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -957,8 +956,16 @@ class Server {
         const double ground = sample(world.planet,up).height;
         const Vec center = up * (world.planet.radius + ground);
         auto eye=buildEye(p,camera);
-        if (!eye || !((center-point).length2() <= 1.) ||
-            !terrainVisibleFrom(p.body,*eye,world.planet,world.blocks,center)) return;
+        if (!eye) return;
+        if (!((center-point).length2() <= 1. &&
+              terrainVisibleFrom(p.body,*eye,world.planet,world.blocks,center))) {
+            // A bridge roof or overhang can be many metres above the soil.
+            // Verify the visible rock from the validated camera, then stamp
+            // the underlying height field using only the server's elevation.
+            if (!world.planet.weathered) return;
+            const Hit hit=pickSurfaceFrom(p.body,*eye,point-*eye,world.planet,world.blocks,editReach);
+            if (!hit.valid || !hit.outcrop || !((hit.point-point).length2()<=.01)) return;
+        }
         const bool flat = tool == TerrainTool::Flatten;
         double level = flat ? (p.flattenStroke == stroke ? p.flattenLevel : ground) : 0.;
         const TerrainEdit edit{tool,center,radius,level};
@@ -1405,6 +1412,7 @@ class Server {
             settings.seed = next;
             settings.climate = cfg.planet.climate;
             settings.basin = cfg.planet.basin;
+            settings.weathered = cfg.planet.weathered;
             WorldState candidate(settings);
             candidate.load(cfg);
             std::map<uint32_t, Body> arrivals;
@@ -1448,7 +1456,7 @@ class Server {
                 peer.stride = peer.yaw = peer.pitch = peer.idle = 0;
                 peer.credit = 15;
                 peer.lastTravel = {};
-                peer.net.sendLine(world.planet.regional ? "PLANET_BASIN" :
+                peer.net.sendLine(world.planet.weathered ? "PLANET_RELIEF3" : world.planet.regional ? "PLANET_BASIN" :
                                   world.planet.earlyRelief ? "PLANET_RELIEF" : world.planet.basin ? "PLANET_RELIEF2" : "PLANET", transition, next,
                                   peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name), world.planet.climate);
                 snapshot(peer);
@@ -1469,6 +1477,21 @@ class Server {
         std::string action, name, extra;
         input >> action;
         if (!caller) refreshAdmins();
+        if (_stricmp(action.c_str(),"teleport")==0) {
+            if (input >> name) {
+                const bool enable = _stricmp(name.c_str(),"on")==0;
+                if ((!enable && _stricmp(name.c_str(),"off")!=0) || input >> extra)
+                    return reply("Use /admin teleport, /admin teleport on or /admin teleport off.");
+                if (!cfg.setTeleport(enable))
+                    return reply("Could not update world.yaml. Check the file and try again.");
+                // Refresh through the same path as a live edit to world.yaml.
+                refreshAdmins();
+                if (cfg.allowTeleport != enable)
+                    return reply("Check world.yaml. The change could not be verified.");
+                if (caller) console.log(caller->label + " set teleportation to " + (enable ? "everyone." : "admins only."));
+            }
+            return reply(cfg.allowTeleport ? "Teleportation: everyone." : "Teleportation: admins only.");
+        }
         if (_stricmp(action.c_str(),"list")==0 && !(input >> extra)) {
             std::vector<std::string> names(admins.begin(), admins.end());
             std::sort(names.begin(), names.end());
@@ -1487,7 +1510,7 @@ class Server {
         bool grant = _stricmp(action.c_str(),"set")==0;
         if ((!grant && _stricmp(action.c_str(),"remove")!=0) ||
             !(input >> name) || !validName(name) || input >> extra)
-            return reply("Usage: /admin list, /admin set Name, /admin remove Name");
+            return reply("Usage: /admin list, /admin set Name, /admin remove Name, /admin teleport [on|off]");
         if (grant) {
             for (const auto& peer : players) {
                 if (!peer.ready || _stricmp(peer.label.c_str(),name.c_str())!=0) continue;
@@ -1718,16 +1741,20 @@ class Server {
             if (p.sync) moved = false;
             return true;
         }
+        // Check all travel requests here, including pins clicked by older clients.
+        if ((kind == "TP" || kind == "TELEPORT" || kind == "GO" || kind == "SAVE") && !canTeleport(p)) {
+            p.net.sendLine("NOTE", "Teleportation is disabled.");
+            return true;
+        }
         if (kind == "TP") {
             std::string name;
             std::getline(s,name);
             publicTravel(p,travelName(name));
             return true;
         }
-        // Legacy landmarks and map coordinates share the same privilege.
-        // Public TP only resolves destinations selected by an administrator.
-        if ((kind == "TELEPORT" || kind == "GO" || kind == "SAVE") && !canTeleport(p)) {
-            p.net.sendLine("NOTE", "Teleportation is disabled.");
+        // Legacy SAVE writes permanent shared landmarks, just like SETTP.
+        if (kind == "SAVE" && !p.admin) {
+            p.net.sendLine("NOTE","Administrator access required.");
             return true;
         }
         if (kind == "TELEPORT") {
@@ -2211,7 +2238,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.18.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.19.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;

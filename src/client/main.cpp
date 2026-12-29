@@ -330,6 +330,7 @@ class Game {
     bool brushing = false;
     double nextDab = 0, lastBrushRadius = 0;
     Vec brushDirection{}, brushRay{}, brushFoot{}, lastBrushDirection{};
+    std::optional<Vec> brushRock;
     std::optional<int> bearing;
     int turnWheel = 0;
     struct BuildPick {
@@ -947,10 +948,12 @@ class Game {
         std::istringstream data(line);
         std::string key;
         data >> key;
-        if ((key == "WELCOME" || key == "WELCOME_BASIN" || key == "WELCOME_RELIEF" || key == "WELCOME_RELIEF2") && !welcome) {
+        if ((key == "WELCOME" || key == "WELCOME_BASIN" || key == "WELCOME_RELIEF" ||
+             key == "WELCOME_RELIEF2" || key == "WELCOME_RELIEF3") && !welcome) {
+            planet.weathered = key == "WELCOME_RELIEF3";
             planet.regional = key == "WELCOME_BASIN";
             planet.earlyRelief = key == "WELCOME_RELIEF";
-            planet.basin = planet.regional || planet.earlyRelief || key == "WELCOME_RELIEF2";
+            planet.basin = planet.regional || planet.earlyRelief || planet.weathered || key == "WELCOME_RELIEF2";
             Vec foot, east;
             int version;
             if (!(data >> version >> planet.seed >> planet.radius >> planet.walk >> planet.sprint >>
@@ -1030,10 +1033,12 @@ class Game {
             if (!d.weatherChanged) d.weather = weatherChoice(planet,view.fronts,view.body.foot,now()-epoch);
             if (!d.changed && !d.sliding)
                 d.minute = localMinute();
-        } else if (key == "PLANET" || key == "PLANET_BASIN" || key == "PLANET_RELIEF" || key == "PLANET_RELIEF2") {
+        } else if (key == "PLANET" || key == "PLANET_BASIN" || key == "PLANET_RELIEF" ||
+                   key == "PLANET_RELIEF2" || key == "PLANET_RELIEF3") {
+            planet.weathered = key == "PLANET_RELIEF3";
             planet.regional = key == "PLANET_BASIN";
             planet.earlyRelief = key == "PLANET_RELIEF";
-            planet.basin = planet.regional || planet.earlyRelief || key == "PLANET_RELIEF2";
+            planet.basin = planet.regional || planet.earlyRelief || planet.weathered || key == "PLANET_RELIEF2";
             Vec foot, east;
             if (!(data >> transition >> planet.seed >> foot >> east >> planet.continents >> std::quoted(ui.worldName)) || !transition || !visuals.open(ui.worldName) ||
                 !(fabs(foot.length() - planet.radius) < 500 && fabs(east.length() - 1) < .001 &&
@@ -1151,6 +1156,7 @@ class Game {
                 styleCapable=bool(data>>capability) && capability=="STYLE";
             }
             cameraBuild=styleCapable && bool(data>>capability) && capability=="CAMERA";
+            ui.teleportPolicy=cameraBuild && bool(data>>capability) && capability=="TPPOLICY";
             if (planet.basin && !(planet.ocean && planet.continents && planet.climate)) return false;
             ui.gridSnap = ui.canSnap && preferSnap;
             planet.foliageRules.clear();
@@ -1167,6 +1173,10 @@ class Game {
                 return false;
             edit.tool=TerrainTool(tool);
             if (!applyTerrain(planet,edit)) return false;
+            // Once the outcrop is gone keep the stroke on the same patch
+            // of ground, even if the ray now looks through to a distant hill.
+            if (brushRock && (unit(edit.center)-brushDirection).length()*planet.radius <= edit.radius)
+                brushRock.reset();
             if (ui.terrainReady) {
                 renderer->updateTerrain(planet,edit.center);
                 if ((unit(edit.center)-unit(view.body.foot)).length()*planet.radius < edit.radius+10.)
@@ -2293,10 +2303,11 @@ class Game {
             const Hit hit=pickSurfaceFrom(view.body,aimCamera().eye(),ray,planet,blocks,editReach);
             if (!hit.valid || hit.target) return;
             brushDirection=unit(hit.point);
+            brushRock=hit.outcrop ? std::optional<Vec>(hit.point) : std::nullopt;
             brushRay=ray;
             brushFoot=foot;
         }
-        const Vec point=surface(planet,brushDirection);
+        const Vec point=brushRock ? *brushRock : surface(planet,brushDirection);
         const auto offset=buildOffset();
         if (!terrainVisibleFrom(view.body,offset ? aimCamera().eye() : view.body.eye(),planet,blocks,point)) return;
         view.brushCenter=point;
@@ -3603,6 +3614,10 @@ class Game {
                     chatLine(L"",L"This server doesn't support named teleports.");
                     return;
                 }
+                if (!ui.canUsePins()) {
+                    chatLine(L"",L"Only admins can teleport on this server.");
+                    return;
+                }
                 std::string arg;
                 for (wchar_t c : original.substr(set ? 7 : 3))
                     arg.push_back(c<128 ? static_cast<char>(c) : '?');
@@ -3612,7 +3627,11 @@ class Game {
                                      : L"/tp <name>   Example: /tp Spawn",set);
                 } else if (net) net->sendLine(set ? "SETTP" : "TP",name);
             }
-            else if (ui.canTeleport && text.compare(0,4,L"/go ")==0) {
+            else if (text.compare(0,4,L"/go ")==0) {
+                if (!ui.canTeleport) {
+                    chatLine(L"",L"Teleportation is disabled.");
+                    return;
+                }
                 auto it=std::find_if(landmarks.begin(),landmarks.end(),[&](const std::string& name){
                     return _wcsicmp(std::wstring(name.begin(),name.end()).c_str(),text.c_str()+4)==0;
                 });
@@ -3633,18 +3652,22 @@ class Game {
                               L"/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n"
                               L"/dance   /cheer   /bounce   Move to stop\n"
                               L"/disconnect   Leave world      /quit   Exit Skybox");
-                if (ui.travelCapable) {
+                if (ui.canUsePins()) {
                     chatLine(L"",L"/tp <name>   Travel to a map marker or use /tp Spawn");
                     chatLine(L"",L"/set tp <name>   Create or move a public marker here   (admin)",true);
-                }
+                } else if (ui.teleportPolicy)
+                    chatLine(L"",L"Only admins can teleport on this server.");
                 if (ui.canTeleport && !landmarks.empty()) {
                     std::wstring names=L"/go   ";
                     for (const auto& name:landmarks) names+=std::wstring(name.begin(),name.end())+L"   ";
                     chatLine(L"",names);
                 }
                 chatLine(L"", L"/setspawn   Set the starting point for new players   (admin)",true);
-                if (ui.admin && adminCapable)
+                if (ui.admin && adminCapable) {
                     chatLine(L"", L"/admin list     /admin set Name     /admin remove Name",true);
+                    if (ui.teleportPolicy)
+                        chatLine(L"", L"/admin teleport [on|off]   Allow everyone or only admins",true);
+                }
             } else if (text == L"/setspawn") {
                 if (!ui.admin) chatLine(L"", L"/setspawn requires administrator access.",true);
                 else if (!spawnCommand && net && !ui.world.waiting) {
@@ -6702,7 +6725,7 @@ class Game {
         capture("chat");
         keyDown(VK_ESCAPE);
         const bool listsDestinations=ui.canTeleport && !landmarks.empty();
-        if (ui.chat.size()!=beforeHelp+4+listsDestinations+(ui.admin && adminCapable) ||
+        if (ui.chat.size()!=beforeHelp+4+listsDestinations+(ui.admin && adminCapable)*(1+ui.teleportPolicy) ||
             (listsDestinations && ui.chat[beforeHelp+3].body.find(L"/go ")!=0) ||
             ui.chat[beforeHelp+1].body.find(L"/tp ")!=0 ||
             ui.chat[beforeHelp+2].body.find(L"/set tp ")!=0 || !ui.chat[beforeHelp+2].adminCommand ||
@@ -6788,6 +6811,7 @@ class Game {
             planet.basin=planet.climate=true;
             planet.study=fs::exists(folder/"reference.plan");
             planet.regional=planet.study || fs::exists(folder/"legacy-basin.plan");
+            planet.weathered=!planet.regional && fs::exists(folder/"weathered.plan");
             planet.weather=1;
             planet.dayMinutes=0;
             view={};

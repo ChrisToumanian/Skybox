@@ -355,6 +355,7 @@ std::string Console::command() {
     if (cmd=="help") {
         log("status    players    clock pause    clock resume    restart    quit    hide    help");
         log("/admin list    /admin set Name    /admin remove Name");
+        log("/admin teleport    /admin teleport on    /admin teleport off");
     }
     else if (cmd=="hide") window->send("!hide");
     else log("Unknown command. Type help for commands.");

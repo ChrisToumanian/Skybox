@@ -125,51 +125,57 @@ def _edit_admins(text, username, grant):
     return "".join(lines)
 
 
-def update_admin(username, grant):
-    """Replace the list atomically, leaving malformed or externally edited files alone."""
-    if not _player_name.fullmatch(username):
-        return "failed"
-    path = root.parent / "admins.yaml"
+def _replace_config(path, raw, updated):
+    """Publish a complete file only if the snapshot we edited is still current."""
+    if updated == raw:
+        return "ok" if path.read_bytes() == raw else "changed"
     temporary = None
     try:
-        raw = path.read_bytes()
-        encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
-        text = raw.decode(encoding)
-        updated = _edit_admins(text, username, grant)
-        if updated == text:
-            return "ok"
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
             temporary = pathlib.Path(file.name)
-            file.write(updated.encode(encoding))
+            file.write(updated)
         if path.read_bytes() != raw:
             return "changed"
         temporary.replace(path)
         return "ok"
-    except (OSError, ValueError) as exc:
-        objects.messages.append(f"Could not update admins.yaml: {exc}")
-        return "failed"
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
 
 
-def world(name_only=False, permissions_only=False):
+def update_admin(username, grant):
+    """Replace the list atomically, leaving malformed or externally edited files alone."""
+    if not _player_name.fullmatch(username):
+        return "failed"
+    path = root.parent / "admins.yaml"
+    try:
+        raw = path.read_bytes()
+        encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+        updated = _edit_admins(raw.decode(encoding), username, grant)
+        return _replace_config(path, raw, updated.encode(encoding))
+    except (OSError, ValueError) as exc:
+        objects.messages.append(f"Could not update admins.yaml: {exc}")
+        return "failed"
+
+
+def world(name_only=False, permissions_only=False, *, content=None):
     schema = dict(seed=(int, 0, 4294967295), radius_m=(int, 4000, 500000),
                   port=(int, 1, 65535), bind=(str, 0, 0), max_players=(int, 1, 64),
                   walk_mps=(float, .5, 12), sprint_mps=(float, 1, 20))
     schema.update(world_name=(str,0,0), ocean=(bool,0,1), day_minutes=(float,0,1440), start_hour=(float,0,24),
                   weather=(int,0,5), avatars=(bool,0,1),
-                  allow_flight=(bool,0,1), allow_teleport=(bool,0,1), climate=(bool,0,1), basin=(bool,0,1))
+                  allow_flight=(bool,0,1), allow_teleport=(bool,0,1), climate=(bool,0,1), basin=(bool,0,1),
+                  weathered=(bool,0,1))
     config = settings(root.parent / "world.yaml", schema,
                       dict(world_name="", bind="0.0.0.0", ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
-                           allow_flight=False, allow_teleport=False, climate=False, basin=False))
+                           allow_flight=False, allow_teleport=True, climate=False, basin=False, weathered=False), content)
+    if config["walk_mps"] > config["sprint_mps"]:
+        raise ValueError("sprint_mps must be at least walk_mps")
     if name_only:
         return config["world_name"]
     if permissions_only:
         return f"{int(config['allow_flight'])} {int(config['allow_teleport'])}"
     del schema["world_name"]
-    if config["walk_mps"] > config["sprint_mps"]:
-        raise ValueError("sprint_mps must be at least walk_mps")
     return " ".join(str(int(config[key]) if isinstance(config[key], bool) else config[key]) for key in schema)
 
 
@@ -178,6 +184,36 @@ def permissions():
         return world(permissions_only=True)
     except (OSError, ValueError, KeyError):
         return "0 0"
+
+
+def set_teleport(enabled):
+    """Persist guest travel permission while retaining comments, quotes and line endings."""
+    if not isinstance(enabled, bool):
+        return "failed"
+    path = root.parent / "world.yaml"
+    try:
+        raw = path.read_bytes()
+        encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+        text = raw.decode(encoding)
+        world(content=text)  # Validate the same snapshot that will be edited.
+        value = "true" if enabled else "false"
+        lines = text.splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            key, sep, field = line.partition("#")[0].partition(":")
+            if sep and key.strip() == "allow_teleport":
+                token = field.strip().strip("'\"")
+                if token.lower() != value:
+                    lines[i] = line.replace(token, value, 1)
+                break
+        else:
+            newline = "\r\n" if "\r\n" in text else "\n"
+            if not text.endswith(("\r", "\n")):
+                lines.append(newline)
+            lines.append(f"allow_teleport: {value}{newline}")
+        return _replace_config(path, raw, "".join(lines).encode(encoding))
+    except (OSError, ValueError, KeyError) as exc:
+        objects.messages.append(f"Could not update world.yaml: {exc}")
+        return "failed"
 
 
 def save_seed(previous, seed, old_name, name):

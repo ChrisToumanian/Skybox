@@ -41,7 +41,7 @@ AssetHost::AssetHost() {
     std::istringstream config(run("host.world()"));
     if (!(config >> planet.seed >> planet.radius >> port >> bind >> maxPlayers >> planet.walk >>
           planet.sprint >> planet.ocean >> planet.dayMinutes >> planet.hour >> planet.weather >>
-          planet.avatars >> allowFlight >> allowTeleport >> planet.climate >> planet.basin))
+          planet.avatars >> allowFlight >> allowTeleport >> planet.climate >> planet.basin >> planet.weathered))
         throw std::runtime_error("Invalid world settings");
     name = run("host.world(True)");
     if (!name.empty() && !validWorldName(name))
@@ -110,6 +110,9 @@ std::string AssetHost::payload(int slot, bool icon) {
 void AssetHost::permissions() {
     std::istringstream input(run("host.permissions()"));
     input >> allowFlight >> allowTeleport;
+}
+bool AssetHost::setTeleport(bool allow) {
+    return run(allow ? "host.set_teleport(True)" : "host.set_teleport(False)") == "ok";
 }
 std::string AssetHost::adminNames() {
     return run("host.admins()");

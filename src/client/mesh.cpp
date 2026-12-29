@@ -2,6 +2,7 @@
 #include "ground_cover.hpp"
 #include "basin.hpp"
 #include "scenery.hpp"
+#include "arenite.hpp"
 #include <array>
 
 namespace skybox {
@@ -1269,6 +1270,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
 } // namespace
 
 #include "basin_mesh.inl"
+#include "arenite_mesh.inl"
 
 WildHit wildPlant(const Planet& planet, const Chart& chart, Vec eye, Vec origin, Vec ray,
                   double limit, const ClearedPlants& cleared, uint64_t requested, VegetationSettings settings) {
@@ -1364,6 +1366,71 @@ static void ridgeWeather(const Planet& p, Vec focus, std::vector<RidgeSite>& sit
         });
 }
 
+// Scatter visits rows of planet cells, which can span the entire view.
+// Bucket just their indices into local squares on the terrain worker.
+// Squares double in size with distance so even the longest tree setting
+// needs only a small number of bounds tests per camera or shadow pass.
+static void groupPlants(Landscape& scene) {
+    auto& mesh=scene.terrain;
+    auto& plants=scene.plants;
+    if (plants.empty()) return;
+    constexpr int half=8, side=2*half, levels=12;
+    std::vector<PlantPatch> bins(side*side*levels);
+    std::vector<int> slots(plants.size());
+    std::vector<uint32_t> packed;
+    for (size_t begin=0;begin<plants.size();) {
+        // Each ring can have ground triangles before or after its trees.
+        // Never move indices across one of these gaps.
+        std::fill(bins.begin(),bins.end(),PlantPatch{});
+        const auto start=plants[begin].first;
+        auto next=start;
+        size_t end=begin;
+        while (end<plants.size() && plants[end].first==next) {
+            const auto& plant=plants[end];
+            Vec at=Vec(mesh.vertices[mesh.indices[next]].pos)-scene.center;
+            double reach=std::max(fabs(at.x),fabs(at.z));
+            int level=0;
+            while (level+1<levels && reach>=(half<<level)) ++level;
+            auto cell=[&](double x) {return std::clamp(int(floor(x/(1<<level)))+half,0,side-1);};
+            int slot=(level*side+cell(at.z))*side+cell(at.x);
+            slots[end++]=slot;
+            auto& bin=bins[slot];
+            bin.count+=plant.count;
+            // The first vertex only chooses a bucket. Bound every actual
+            // triangle, including leaning trunks, roots and the maximum
+            // gust plus sandstorm lean in vegetation.glsl.
+            for (uint32_t i=0;i<plant.count;++i) {
+                const auto& v=mesh.vertices[mesh.indices[next++]];
+                float pad=.02f+(v.material.x>=10.f ? 1.5f*std::abs(v.uv.z) : 0.f);
+                bin.lo.x=std::min(bin.lo.x,v.pos.x-pad);
+                bin.lo.y=std::min(bin.lo.y,v.pos.y-pad);
+                bin.lo.z=std::min(bin.lo.z,v.pos.z-pad);
+                bin.hi.x=std::max(bin.hi.x,v.pos.x+pad);
+                bin.hi.y=std::max(bin.hi.y,v.pos.y+pad);
+                bin.hi.z=std::max(bin.hi.z,v.pos.z+pad);
+            }
+        }
+        packed.resize(next-start);
+        uint32_t cursor=start;
+        for (auto& bin:bins) if (bin.count) {
+            bin.first=cursor;
+            scene.plantPatches.push_back(bin);
+            cursor+=bin.count;
+        }
+        // Keep the original plant IDs and triangle order within each
+        // plant. Live clearing can still patch one exact index range.
+        for (size_t i=begin;i<end;++i) {
+            auto& plant=plants[i];
+            auto& offset=bins[slots[i]].first;
+            std::copy_n(mesh.indices.data()+plant.first,plant.count,packed.data()+(offset-start));
+            plant.first=offset;
+            offset+=plant.count;
+        }
+        std::copy(packed.begin(),packed.end(),mesh.indices.begin()+start);
+        begin=end;
+    }
+}
+
 Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants& cleared,VegetationSettings settings) {
     Landscape result{chart, center, {}, {}};
     Mesh& mesh = result.terrain;
@@ -1384,6 +1451,7 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants&
     result.rivers.build(p,chart,center);
     ridgeWeather(p,unit(chart.toWorld(center)),result.ridges);
     groundRings(mesh,p,chart,center,fineStep,1.,cleared,result.plants,settings);
+    weatheredRock(mesh, p, chart, center);
     scatter(mesh, p, chart, center, 1.05, 35, 0, cleared);
     scatter(mesh, p, chart, center, scenery::boulderGrid, 171, scenery::boulderLayer, cleared);
     scatter(mesh, p, chart, center, 3.7, 108, 2, cleared, nullptr, &result.plants);
@@ -1399,6 +1467,7 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants&
         for(auto i:part.indices) mesh.indices.push_back(offset+i);
         for(auto range:ranges) result.plants.push_back({range.id,indexOffset+range.first,range.count});
     }
+    groupPlants(result);
     return result;
 }
 

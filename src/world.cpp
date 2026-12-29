@@ -6,6 +6,8 @@
 #include "geography.hpp"
 #include "basin.hpp"
 #include "runoff.hpp"
+#include "weathering.hpp"
+#include "arenite.hpp"
 #include <random>
 #include <unordered_map>
 
@@ -164,6 +166,27 @@ struct TerrainLayer {
     }
 };
 
+bool arenite::shaped(const Planet& planet, Vec up, double radius) {
+    if (!planet.terrain) return false;
+    // Stamps already occupy every cell crossed by their brush. Search the
+    // outcrop's footprint, independent of brush size, stroke order or LOD.
+    const Vec c=up*planet.radius;
+    using Layer=TerrainLayer;
+    for (int z=Layer::cell(c.z-radius); z<=Layer::cell(c.z+radius); ++z)
+        for (int y=Layer::cell(c.y-radius); y<=Layer::cell(c.y+radius); ++y)
+            for (int x=Layer::cell(c.x-radius); x<=Layer::cell(c.x+radius); ++x) {
+                auto id=Layer::key(x,y,z);
+                const auto& page=planet.terrain->pages[Layer::page(id)];
+                if (!page) continue;
+                auto it=page->find(id);
+                if (it==page->end()) continue;
+                for (const auto& dab:it->second) {
+                    const double overlap=dab.radius+radius;
+                    if ((c-dab.center).length2()<overlap*overlap) return true;
+                }
+            }
+    return false;
+}
 bool applyTerrain(Planet& p, const TerrainEdit& e) {
     if (!(e.tool >= TerrainTool::Raise && e.tool <= TerrainTool::Flatten &&
           e.radius >= minBrushRadius && e.radius <= maxBrushRadius &&
@@ -432,6 +455,8 @@ static Sample seededSample(const Planet& planet, Vec n) {
             height+=lowland*shift/sqrt(1.+shift*shift/16.);
         }
     }
+    if (planet.weathered)
+        height-=frostRetreat(p,planet.seed,height,rock*inland*(1.-grass),orogen,heat,humidity,river,dune,wash);
     if (climate) heat=std::max(0.,heat-.00117*std::max(0.,height-65.));
     return {height, wash*inland*(1.-dune), rock*inland*(1.-grass)*(1.-dune), heat, humidity, river, dune,
             climate ? fabs(n.y) : -1., maritime};
@@ -604,11 +629,25 @@ bool tiltedContact(const Block& o, Vec delta, Vec up, double width, double step,
 }
 struct Floor {
     double terrain, bottom, ceiling;
+    bool blocked = false;
 };
 // Walk the radial line through the player's feet. Only consider surfaces on
 // the correct side of the player, even when a fast fall crosses a thin tile.
-Floor clearance(Vec up, double height, double terrain, const Blocks& blocks, double step) {
+Floor clearance(const Planet& planet, Vec up, double height, double terrain, const Blocks& blocks, double step) {
     Floor result{terrain, terrain, 1.e12};
+    // The same rock can support a walker on its roof and leave clear
+    // headroom in the passage below. Reject lateral entry into a pier.
+    arenite::intervals(planet, up*height, bodyWidth, [&](double low, double high) {
+        if (high <= height + step + .00001)
+            result.bottom = std::max(result.bottom, high);
+        else if (low >= height + bodyHeight - .00001)
+            result.ceiling = std::min(result.ceiling, low - bodyHeight - .0001);
+        else {
+            result.blocked = true;
+            // Recover a body spawned or teleported inside the rock.
+            result.bottom = std::max(result.bottom, high);
+        }
+    });
     auto probe=[&](const Block& o) {
         const Vec delta=up*height-o.center;
         double align = dot(o.axes.y, up);
@@ -736,7 +775,7 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         const auto& a = b.axes;
         Vec f = a.forward(m.yaw), travel = f * m.forward + cross(f, a.y) * m.strafe;
         double height = b.foot.length();
-        auto bounds = clearance(a.y, height, walkRadius(p, a.y), blocks, 0);
+        auto bounds = clearance(p, a.y, height, walkRadius(p, a.y), blocks, 0);
         double top = std::min(p.radius + 440., bounds.ceiling);
         if (top < bounds.bottom)
             return;
@@ -745,7 +784,8 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         Vec target = foot + unit(travel) * (std::max(10., p.sprint) * tick);
         if (slide(target, blocks, 0)) {
             auto next = unit(target);
-            if (walkRadius(p, next) <= height + .0001)
+            const auto nextBounds = clearance(p, next, height, walkRadius(p, next), blocks, 0);
+            if (!nextBounds.blocked && nextBounds.bottom <= height + .0001 && height <= nextBounds.ceiling + .0001)
                 foot = next * height;
         }
         b = {orient(unit(foot), a.x), foot, {}};
@@ -811,7 +851,7 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
     const Vec up = b.axes.y;
     const double start = b.foot.length();
     const double bare = p.radius + sample(p, up).height;
-    const Floor here = clearance(up, start, walkRadius(p, up, bare), blocks, .035);
+    const Floor here = clearance(p, up, start, walkRadius(p, up, bare), blocks, .035);
     const bool grounded = start <= here.bottom + .0001 && b.velocity.length2() < 1.e-10;
     // Consume a press only after the physics sweep finds a valid takeoff.
     // Prediction, replay and the server all buffer the same single edge.
@@ -889,12 +929,12 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
             Vec direction = unit(target);
             double finalLand = p.radius + sample(p, direction).height;
             double terrain = walkRadius(p, direction, finalLand);
-            Floor there = clearance(direction, height, terrain, blocks, step);
+            Floor there = clearance(p, direction, height, terrain, blocks, step);
             // A low ceiling can prevent a step up. Do not embed the head
             // in an overhang, even when approaching on a steep slope.
             // A rising foot meeting the side of a boulder or an uphill
             // step should keep ascending, not land on the first jump tick.
-            if ((nextSpeed <= 0. || there.bottom < height) && there.bottom <= there.ceiling &&
+            if (!there.blocked && (nextSpeed <= 0. || there.bottom < height) && there.bottom <= there.ceiling &&
                 finalLand <= std::max(height, bare) + (target - up * height).length() * maxGrade + .001 &&
                 (walking || terrain <= height + .18)) {
                 nextUp = direction;
@@ -1229,6 +1269,12 @@ struct Road {
         const double surface=walkRadius(planet,dirNormal,soil);
         double level=surface-point.length();
         if (stone) *stone=surface-soil;
+        arenite::intervals(planet,point,0.,[&](double, double high) {
+            double t=high-point.length();
+            if (t<=level || t>limit) return;
+            level=t;
+            if (stone) *stone=0.;
+        });
         for (const auto* slab : nearby) {
             if (!building(slab->finish/2)) continue;
             Vec dir=slab->axes.local(up);
@@ -1328,6 +1374,23 @@ struct Road {
         h.y-=lift;
         Vec center=car.center+car.axes.y*lift, up=unit(center);
         const Frame& f=car.axes;
+        // Probe the chassis perimeter separately from the tyres, so a
+        // bridge can carry a vehicle or provide headroom beneath it.
+        if (planet.weathered) {
+            for (double i : {-1.,0.,1.}) for (double j : {-1.,0.,1.}) {
+                const Vec offset=f.x*(i*h.x)+f.z*(j*h.z);
+                const Vec probe=center+offset;
+                const double y=probe.length(), half=h.y*fabs(dot(f.y,up));
+                Vec normal;
+                arenite::intervals(planet,probe,0.,[&](double low, double high) {
+                    if (high<=y-half+.001 || low>=y+half-.001) return;
+                    if (airborne && low>y) normal=up*-1.;
+                    else if (airborne && high<y) normal=up;
+                    else normal=offset.length2()>.001 ? unit(offset)*-1. : f.z;
+                });
+                if (normal.length2()>.5) return normal;
+            }
+        }
         for (auto* other : nearby) {
             Vec delta=center-other->center;
             Footprint shape=footprint(*other);
@@ -1388,7 +1451,8 @@ void leaveCar(Body& driver, const Block& car, const Planet& p, const Blocks& blo
         // A wheel is a point contact. Feet have width, so stand slightly
         // higher on a sloping deck using the same clearance as a walker.
         Vec point=candidate+up*level;
-        const auto bounds=clearance(unit(point),point.length(),point.length(),blocks,.23);
+        const auto bounds=clearance(p,unit(point),point.length(),point.length(),blocks,.23);
+        if (bounds.blocked || bounds.bottom+.015>bounds.ceiling) return false;
         Vec foot=unit(point)*(bounds.bottom+.015);
         for (const auto* o : road.nearby)
             if (o->overlaps(foot-outward*.32)) return false;
@@ -2134,6 +2198,8 @@ static double rayBox(const Block& block, Vec origin, Vec dir, Vec& normal, doubl
 // (including climbable boulders) that supports the player.
 double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec dir, double reach, uint32_t ignore) {
     if (reach <= 0) return 0;
+    Vec rockNormal;
+    if (arenite::ray(planet,origin,dir,reach,rockNormal)) reach=std::max(0.,reach-.21);
     for (const auto& object : blocks) {
         Vec normal;
         if ((ignore && object.id==ignore) || foliage(object.finish/2)) continue;
@@ -2158,7 +2224,7 @@ double cameraRoom(const Planet& planet, const Blocks& blocks, Vec origin, Vec di
     return reach;
 }
 static const Block* traceSurface(const Planet& p, const Blocks& blocks, Vec o, Vec dir, double& end,
-                                 Vec& normalOut, const Block* preview, bool objectsOnly) {
+                                 Vec& normalOut, const Block* preview, bool objectsOnly, bool& outcrop) {
     const Block* found = nullptr;
     const double reach = end;
     for (const auto& piece : blocks) {
@@ -2174,6 +2240,8 @@ static const Block* traceSurface(const Planet& p, const Blocks& blocks, Vec o, V
         }
     }
     if (objectsOnly && !found) return nullptr;
+    outcrop=arenite::ray(p,o,dir,end,normalOut);
+    if (outcrop) found=nullptr;
     auto above = [&](Vec v) { return v.length() - walkRadius(p, unit(v)); };
     for (double t = 0; t < end;) {
         double a = t;
@@ -2187,6 +2255,8 @@ static const Block* traceSurface(const Planet& p, const Blocks& blocks, Vec o, V
                     t = mid;
             }
             end = t;
+            outcrop=false;
+            normalOut=unit(o+dir*t);
             return nullptr;
         }
     }
@@ -2196,7 +2266,7 @@ Hit pickSurface(const Planet& p, const Blocks& blocks, Vec o, Vec dir, double re
                 const Block* preview, bool objectsOnly) {
     Hit hit;
     double end=reach;
-    auto found=traceSurface(p,blocks,o,dir,end,hit.normal,preview,objectsOnly);
+    auto found=traceSurface(p,blocks,o,dir,end,hit.normal,preview,objectsOnly,hit.outcrop);
     if (found) hit.target=found->id;
     hit.valid=found || (!objectsOnly && end<reach);
     hit.point=o+dir*end;
@@ -2249,6 +2319,19 @@ static void snapGround(Hit& hit, const Planet& p, bool water) {
     auto snap=[&](double x) { return round(x*scale/hit.gridStep)*hit.gridStep; };
     hit.normal=unit(patch.world({snap(local.x),p.radius,snap(local.z)}));
     hit.gridCenter=hit.normal*(water ? p.radius : walkRadius(p,hit.normal));
+    if (hit.outcrop) {
+        // Keep a snapped roof cell on the roof. At the lip, avoid snapping
+        // a placement through the opening onto a different floor.
+        double nearest=1.e12;
+        arenite::intervals(p,hit.gridCenter,0.,[&](double, double high) {
+            const double difference=fabs(high-hit.point.length());
+            if (difference < nearest) {
+                nearest=difference;
+                hit.gridCenter=hit.normal*high;
+            }
+        });
+        if (nearest>hit.gridStep*2.) hit.gridCenter=hit.normal*hit.point.length();
+    }
     const Frame axes=orient(hit.normal,patch.x);
     hit.gridX=axes.x;
     hit.gridZ=axes.z;
@@ -2287,7 +2370,7 @@ static Hit aimRay(const Body& b, Vec o, Vec dir, Vec forward, const Planet& p, c
         return Frame{compass.x*c + compass.z*s, axes.y, compass.z*c - compass.x*s};
     };
     double end = range;
-    auto found=traceSurface(p,blocks,o,dir,end,h.normal,nullptr,false);
+    auto found=traceSurface(p,blocks,o,dir,end,h.normal,nullptr,false,h.outcrop);
     bool terrain=!found && end<range;
     // A canoe placement ray stops on the sea surface, not the seabed.
     if (canoe(material) && p.ocean && o.length()>p.radius) {
@@ -2296,6 +2379,7 @@ static Hit aimRay(const Body& b, Vec o, Vec dir, Vec forward, const Planet& p, c
             double t=-a-sqrt(discriminant);
             if (t>=0 && t<end) {
                 h.valid=true;
+                h.outcrop=false;
                 h.point=o+dir*t;
                 h.normal=unit(h.point);
                 if (h.gridStep) snapGround(h,p,true);

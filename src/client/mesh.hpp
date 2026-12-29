@@ -32,6 +32,22 @@ struct PlantRange {
     uint64_t id;
     uint32_t first, count;
 };
+// A contiguous run of complete plants. Terrain between runs is always drawn.
+struct PlantPatch {
+    uint32_t first=0, count=0;
+    Float3 lo{1.e20,1.e20,1.e20}, hi{-1.e20,-1.e20,-1.e20};
+};
+template<class Visible, class Draw>
+void landscapeRanges(const std::vector<PlantPatch>& patches, uint32_t total, Visible visible, Draw draw) {
+    // Split only at culled patches. Adjacent visible patches and all the
+    // non-plant indices in between can share a single draw.
+    uint32_t first=0;
+    for (const auto& patch : patches) if (!visible(patch)) {
+        if (first<patch.first) draw(first,patch.first-first);
+        first=patch.first+patch.count;
+    }
+    if (first<total) draw(first,total-first);
+}
 // A small water map in the same local frame as the terrain. Snapping to
 // the sample spacing keeps overlapping texels fixed as the player moves.
 struct RiverMask {
@@ -54,6 +70,7 @@ struct Landscape {
     std::optional<Mesh> basinDetail;
     std::shared_ptr<const TerrainLayer> basinEdits;
     std::vector<RidgeSite> ridges;
+    std::vector<PlantPatch> plantPatches;
 };
 using ClearedPlants = std::unordered_set<uint64_t>;
 constexpr size_t maxClearedPlants = 65536;

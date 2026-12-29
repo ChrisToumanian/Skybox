@@ -22,7 +22,7 @@ def fixture(stage, folder, port):
     shutil.copytree(stage, folder, ignore=shutil.ignore_patterns("worlds", "cache", "*.log", "profile*"))
     (folder / "world.yaml").write_text(
         f'world_name: "Regions"\nseed: 3081991\nradius_m: 45000\nport: {port}\nbind: 127.0.0.1\n'
-        'max_players: 5\nwalk_mps: 4\nsprint_mps: 20\nocean: true\nallow_teleport: false\n')
+        'max_players: 5\nwalk_mps: 4\nsprint_mps: 20\nocean: true\nallow_teleport: true\n')
     (folder / "admins.yaml").write_text("admins: [Builder]\n")
     data = folder / "worlds" / "Regions" / "data"
     shutil.copytree(Path(__file__).resolve().parents[1] / "examples/manhattan/data", data)

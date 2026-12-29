@@ -6,13 +6,14 @@ struct AssetHost {
     Planet planet;
     int port = 25565, maxPlayers = 16;
     std::string bind, tool, triangles, starter, palette = "255 255 255";
-    bool allowClear = true, enabled = false, allowFlight = false, allowTeleport = false;
+    bool allowClear = true, enabled = false, allowFlight = false, allowTeleport = true;
     double size = 1, reach = 7;
 
     AssetHost();
     ~AssetHost();
     std::string adminNames();
     bool updateAdmin(const std::string& username, bool grant);
+    bool setTeleport(bool allow);
     void permissions();
     std::string scanAssets();
     std::string diagnostics();

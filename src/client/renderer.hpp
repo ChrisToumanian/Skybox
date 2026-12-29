@@ -149,6 +149,10 @@ class Renderer {
     Planet planet;
     std::future<Landscape> job;
     std::vector<PlantRange> plantRanges;
+    std::vector<PlantPatch> plantPatches;
+    std::vector<GLsizei> landscapeCounts;
+    std::vector<const void*> landscapeOffsets;
+    void drawLandscape(const Clip&);
     std::vector<RidgeSite> ridges;
     std::vector<uint64_t> whileBuilding;
     Vec landscapeFocus{};

@@ -23,8 +23,10 @@ def check(stage, folder):
     yaml = folder / "world.yaml"
     settings = (f"world_name: Study\nseed: 3081991\nradius_m: 45000\nport: {port}\n"
                 "bind: 127.0.0.1\nmax_players: 4\nwalk_mps: 4.4\nsprint_mps: 6.4\n"
-                "ocean: true\nclimate: true\n")
-    assert "basin: true" in (stage / "world.yaml").read_text().splitlines()
+                "ocean: true\nclimate: true\nallow_teleport: false\n")
+    defaults = (stage / "world.yaml").read_text().splitlines()
+    assert "basin: true" in defaults and "weathered: true" in defaults
+    # A pre-weathering configuration still generates relief2 on fresh seeds.
     yaml.write_text(settings + "basin: true\n")
     data = folder / "worlds/Study/data"
     data.mkdir(parents=True)
@@ -94,7 +96,42 @@ def check(stage, folder):
         for player in (a, b):
             rows, _ = transition(player, 555)
             assert ["MARK", "Basin"] not in rows
-    print("PASS: generated relief, normal spawns, lookout, seed changes and legacy saves")
+
+    # Enabling weathering on an existing relief2 seed must preserve the
+    # old save, but switching from that seed to a new one uses relief3.
+    yaml.write_text(settings + "basin: true\nweathered: true\n")
+    with host(folder, port, "Hiker", greeting="WELCOME_RELIEF2") as (a, b):
+        assert not (data / "3081991-45000-relief3.places").exists()
+        a.send("REGENERATE 3081991 9234")
+        for player in (a, b):
+            transition(player, 9234, event="PLANET_RELIEF3")
+    assert "weathered: true" in yaml.read_text().splitlines()
+    with host(folder, port, "Hiker", greeting="WELCOME_RELIEF3") as (a, b):
+        assert a.climate and b.climate
+        a.send("SAVE Talus")
+        assert a.read("MARK") == b.read("MARK") == ["MARK", "Talus"]
+        a.read("NOTE")
+        assert (data / "9234-45000-relief3.places").is_file()
+        a.send("REGENERATE 9234 3081991")
+        for player in (a, b):
+            rows, _ = transition(player, 3081991, event="PLANET_RELIEF2")
+            assert ["MARK", "Talus"] not in rows
+
+    # Conversely, an older config must return to a weathered seed with
+    # its own pins and height function. Check both peers and a restart.
+    yaml.write_text(settings + "basin: true\n")
+    with host(folder, port, "Hiker", greeting="WELCOME_RELIEF2") as (a, b):
+        a.send("REGENERATE 3081991 9234")
+        for player in (a, b):
+            rows, _ = transition(player, 9234, event="PLANET_RELIEF3")
+            assert ["MARK", "Talus"] in rows
+    with host(folder, port, "Hiker", greeting="WELCOME_RELIEF3") as (a, b):
+        assert "Talus" in a.places and "Talus" in b.places
+        assert not (data / "9234-45000-relief2.places").exists()
+        a.send("REGENERATE 9234 9235")
+        for player in (a, b):
+            transition(player, 9235, event="PLANET_RELIEF2")
+    print("PASS: generated relief, weathering, normal spawns, lookout, seed changes and legacy saves")
 
 
 if __name__ == "__main__":

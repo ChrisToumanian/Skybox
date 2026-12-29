@@ -637,7 +637,7 @@ std::vector<TravelBadge> travelLayout(const UiState& a, RectF view) {
 
 int badgeAt(const UiState& a,const Layout& layout,const std::vector<TravelBadge>& marks,int mx,int my) {
     const float x=mx/layout.s, y=my/layout.s;
-    if (!a.travelCapable || !layout.rect(MapView,a).Contains(x,y) ||
+    if (!a.canUsePins() || !layout.rect(MapView,a).Contains(x,y) ||
         layout.rect(Teleport,a).Contains(x,y)) return -2;
     for (const auto& m : marks)
         if ((m.id>=0 || a.sharedSpawn) && m.label.Contains(x,y)) return m.id;
@@ -1124,7 +1124,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.18.0", W - L - 89, H - 43, 13, ivory,
+        label("0.19.0", W - L - 89, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -2483,7 +2483,7 @@ void panMap(UiState& a, int w, int h, int dx, int dy) {
     a.mapY = std::clamp(a.mapY - dy / (m.s * r.Height * a.mapZoom), margin, 1. - margin);
 }
 int travelPinAt(const UiState& a, int w, int h, int x, int y) {
-    if (!a.mapOpen() || !a.travelCapable) return -2;
+    if (!a.mapOpen() || !a.canUsePins()) return -2;
     Layout m(w,h,false,Layout::enlarged(a));
     return badgeAt(a,m,travelLayout(a,m.rect(MapView,a)),x,y);
 }
@@ -2512,7 +2512,8 @@ void Ui::prepareMap(const Planet& p) {
     if ((pendingMap.valid() || !atlas.pixels.empty()) && mapPlanet.seed == p.seed &&
         mapPlanet.radius == p.radius && mapPlanet.ocean == p.ocean && mapPlanet.continents == p.continents &&
         mapPlanet.climate == p.climate && mapPlanet.basin == p.basin &&
-        mapPlanet.regional == p.regional && mapPlanet.terrain == p.terrain)
+        mapPlanet.regional == p.regional && mapPlanet.earlyRelief == p.earlyRelief &&
+        mapPlanet.weathered == p.weathered && mapPlanet.terrain == p.terrain)
         return;
     vrMapKey.clear();
     atlas = {};

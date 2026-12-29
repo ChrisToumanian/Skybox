@@ -43,7 +43,7 @@ def check(stage, folder):
         port = sock.getsockname()[1]
     yaml = folder / "world.yaml"
     defaults = yaml.read_text()
-    assert "allow_flight: false" in defaults and "allow_teleport: false" in defaults
+    assert "allow_flight: false" in defaults and "allow_teleport: true" in defaults
     yaml.write_text(f"# header\nseed: 4567  # keep\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                     "max_players: 6\nwalk_mps: 4\nsprint_mps: 8\nocean: true\nday_minutes: 23\n"
                     "allow_flight: false\nallow_teleport: false\n")
