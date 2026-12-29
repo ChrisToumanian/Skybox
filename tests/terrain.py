@@ -170,7 +170,6 @@ def run(stage, folder):
     shutil.copy2(stage / "assets/Blocks.skypack", pack)
     for name in ("Spruce", "Midnight-Sedan", "Lagoon-Canoe"):
         shutil.copy2(stage / f"assets/{name}.skypack", folder / "assets")
-    edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")})
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

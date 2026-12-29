@@ -196,6 +196,6 @@ def run(stage, sample, path):
 
 if __name__ == "__main__":
     source = Path(sys.argv[1]).resolve()
-    sample = Path(sys.argv[2]) if len(sys.argv) > 2 else source / "worlds" / "Manhattan" / "data"
+    sample = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1] / "examples" / "manhattan" / "data"
     with tempfile.TemporaryDirectory(dir=source.parent) as temp:
         run(source, sample, Path(temp) / "manhattan test")

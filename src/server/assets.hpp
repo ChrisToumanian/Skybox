@@ -5,7 +5,7 @@ namespace skybox {
 struct AssetHost {
     Planet planet;
     int port = 25565, maxPlayers = 16;
-    std::string bind, tool, triangles, starter, palette = "255 255 255";
+    std::string bind, tool, triangles, palette = "255 255 255";
     bool allowClear = true, enabled = false, allowFlight = false, allowTeleport = true;
     double size = 1, reach = 7;
 

@@ -15,7 +15,7 @@ from integration import host
 def run(stage, path):
     shutil.copytree(stage, path, ignore=shutil.ignore_patterns("worlds", "*.log"))
     sample = Path("worlds/Venice/data")
-    shutil.copytree(stage / sample, path / sample)
+    shutil.copytree(Path(__file__).resolve().parents[1]/"examples/venice/data", path / sample)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

@@ -25,6 +25,12 @@ public:
     void clear() { for (auto& model : models) model.reset(); }
     void erase(int slot) { models[slot].reset(); }
     bool load(int slot, const std::string& bytes);
+    std::pair<size_t,size_t> meshSize(int slot, bool distantMesh) const {
+        const auto& model=models[slot];
+        if (!model) return {96,324};
+        const auto& mesh=distantMesh ? model->distant : model->mesh;
+        return {mesh.vertices.size(),mesh.indices.size()};
+    }
     const Vec* emitter(int slot) const {
         return models[slot] && models[slot]->fixture ? &models[slot]->emitter : nullptr;
     }

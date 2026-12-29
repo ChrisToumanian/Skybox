@@ -1,4 +1,4 @@
-param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.20.0", [switch]$SkipInstall)
+param([string]$Destination = "$PSScriptRoot\dist\Skybox-0.21.0", [switch]$SkipInstall)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $cmake = (Get-Command cmake.exe -ErrorAction SilentlyContinue).Source
@@ -40,6 +40,8 @@ if ($LASTEXITCODE) { throw 'Starter collection packaging failed.' }
 if ($LASTEXITCODE) { throw 'Brutalism packaging failed.' }
 & .\build\python\python.exe -B tools/entertainment.py build
 if ($LASTEXITCODE) { throw 'Entertainment packaging failed.' }
+& .\build\python\python.exe -B tools/salvage.py build/assets
+if ($LASTEXITCODE) { throw 'Salvage Yard packaging failed.' }
 Invoke-CheckedCMake -S . -B build -G 'Visual Studio 17 2022' -A x64
 Invoke-CheckedCMake --build build --config Release
 & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build -C Release --output-on-failure

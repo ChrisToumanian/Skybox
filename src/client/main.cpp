@@ -6299,7 +6299,7 @@ class Game {
         waitFor([&]() { return ui.message == "Cove" && regionReady; });
         const size_t pierCount = blocks.size();
         if (pierCount != 68 || blockRows.size() != pierCount)
-            throw std::runtime_error("Expected the default pier at Cove, received " +
+            throw std::runtime_error("Expected the test pier at Cove, received " +
                                      std::to_string(pierCount) + " objects");
         ui.message.clear();
         view.pitch = -.217;

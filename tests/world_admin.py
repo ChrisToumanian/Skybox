@@ -10,7 +10,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from integration import host, Client, edit_pack
+from integration import host, Client
 
 
 def local_hour(env, foot, elapsed):
@@ -50,7 +50,6 @@ def check(stage, folder):
     admins = folder / "admins.yaml"
     admins.write_text("admins: [Scout]\n")
     pack = folder / "assets" / "Blocks.skypack"
-    edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")})
     with host(folder, port, "Dune") as (a, b):
         assert a.world[-5:-2] == ["1","1","1"] and b.world[-5:-2] == ["0","0","0"]
         assert a.places == ["Dunes"] and not b.places

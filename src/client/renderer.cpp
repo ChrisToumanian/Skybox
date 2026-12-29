@@ -420,9 +420,22 @@ static void snowCap(Mesh& m,const Planet& p,const Chart& chart,const Block& b) {
 }
 void Renderer::buildBatch(Batch& batch, const Chart& basis) {
     Mesh m;
-    // Chamfered building materials use 96 vertices and 324 indices per box.
-    m.vertices.reserve(96 * batch.next.size());
-    m.indices.reserve(324 * batch.next.size());
+    // A single kit part can be much larger than a chamfered block. Avoid
+    // copying the accumulated mesh on every capacity change during streaming.
+    size_t vertices=0,indices=0;
+    for (const auto& instance : batch.next) {
+        const int type=instance.block.finish/2;
+        if (type>=tv && (!building(type) || structural(type)) && !tower(type)) {
+            const auto size=furniture.meshSize(type,instance.distant);
+            vertices+=size.first;
+            indices+=size.second;
+        } else {
+            vertices+=96;
+            indices+=324;
+        }
+    }
+    m.vertices.reserve(vertices);
+    m.indices.reserve(indices);
     for (auto& instance : batch.next) {
         const auto& b = instance.block;
         const auto first = m.vertices.size();
@@ -586,17 +599,27 @@ void Renderer::drawLandscape(const Clip& clip) {
 void Renderer::drawObjects(const Clip& clip) {
     // Mobile geometry is never stamped into a cached sun or shelter map.
     if (!clip.span) boats.draw();
-    int bound = 0;
+    // Keep TV bindings grouped, but shade near walls before the blocks behind
+    // them. Shadow draws use their existing order and need no scratch list.
+    struct Draw { int screen; double distance; const Batch* batch; };
+    std::vector<Draw> visible;
+    if (!clip.span) visible.reserve(batches.size());
     for (const auto& [key,batch] : batches) {
         if (!batch.geometry.count || !clip.sees(batch.bounds)) continue;
-        if (!clip.span) {
-            stats.drawn += batch.visible.size();
-            if (std::get<0>(key) != bound) {
-                bound = std::get<0>(key);
-                furniture.bind(scene, clock, bound);
-            }
+        if (clip.span) batch.geometry.draw();
+        else visible.push_back({std::get<0>(key),batch.bounds.distance2(clip.origin),&batch});
+    }
+    std::sort(visible.begin(),visible.end(),[](const Draw& a,const Draw& b) {
+        return a.screen==b.screen ? a.distance<b.distance : a.screen<b.screen;
+    });
+    int bound = 0;
+    for (const auto& draw : visible) {
+        stats.drawn += draw.batch->visible.size();
+        if (draw.screen != bound) {
+            bound = draw.screen;
+            furniture.bind(scene, clock, bound);
         }
-        batch.geometry.draw();
+        draw.batch->geometry.draw();
     }
 }
 
@@ -1498,7 +1521,10 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     for (int side=0;side<(v.stereo ? 2 : 1);++side) {
     lensEye=v.stereo ? &v.stereo->eyes[side] : nullptr;
     BindFramebuffer(framebuffer, target);
-    bool supersample=state.aa==2 && !lensEye;
+    // Optional per-launch cap. Keep the edge pass and saved AA preference
+    // while avoiding the 2.25x scene pixel cost on high-resolution displays.
+    static const bool nativeResolution=GetEnvironmentVariableW(L"SKYBOX_NATIVE_RESOLUTION",nullptr,0)!=0;
+    const bool supersample=state.aa==2 && !lensEye && !nativeResolution;
     int rw = supersample ? w * 3 / 2 : w, rh = supersample ? h * 3 / 2 : h;
     if (rw != width || rh != height)
         resize(rw, rh);
@@ -1506,7 +1532,6 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // Orthographic shadows above always use the default OpenGL depth convention.
     cameraDepth(true);
     glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
-    glDisable(GL_DEPTH_TEST);
     sky.use();
     project(sky, v, aspect);
     double rotation = hour*solarRad;
@@ -1531,8 +1556,6 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     sky.set("grain", 0);
     texture(4, cloudMap);
     sky.set("cloudMap", 4);
-    BindVertexArray(emptyVAO);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
     glEnable(GL_DEPTH_TEST);
     occlusion.use();
     project(occlusion,v,aspect);
@@ -1672,7 +1695,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("canopyMap",12);
     texture(5, groundMap);
     scene.set("groundMap", 5);
-    // The sky is complete, so reuse its cloud texture unit.
+    // Unit 4 holds the sky's 2D cloud map and the terrain's 2D array.
     ActiveTexture(texture0+4);
     glBindTexture(0x8C1A,mossMap);
     scene.set("mossMap",4);
@@ -1707,7 +1730,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     const double halfX=lensEye ? std::max(fabs(lensEye->left),fabs(lensEye->right)) : aspect*halfY;
     const Clip landscapeClip{chart.toLocal(projected.offset),ahead,across,cross(across,ahead),
                              halfX/halfY,0.,halfY/viewScale};
-    if (!v.studio && !crowdFirst) drawLandscape(landscapeClip);
+    const bool objectsFirst=crowdFirst || (!v.studio && batches.size()>=32);
+    if (!v.studio && !objectsFirst) drawLandscape(landscapeClip);
     if (!v.studio && basinSurface.count) {
         // Reuse the prior sun map for one pass on 16-sampler hardware.
         // Moving shadows remain available when driving into the dunes.
@@ -1723,7 +1747,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     }
     if (crowdFirst) people.draw();
     drawObjects(Clip::camera(v,chart,aspect));
-    if (crowdFirst) drawLandscape(landscapeClip);
+    if (objectsFirst) drawLandscape(landscapeClip);
     if (drawPeople && !crowdFirst) {
         if (v.studio && v.studioMask) {
             // Write solid black at exactly the shaded fragments, independent
@@ -1733,6 +1757,23 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             people.draw();
             glDisable(GL_BLEND);
         } else people.draw();
+    }
+    if (!v.studio) {
+        // Only uncovered pixels need cloud integration. Keep the background
+        // at the depth clear value for fog, glass and the later resolve.
+        sky.use();
+        texture(1,forecastMap);
+        const double clearZ=reversedZ() ? 0. : 1.;
+        glDepthMask(GL_FALSE);
+        glDepthRange(clearZ,clearZ);
+        glDepthFunc(GL_EQUAL);
+        BindVertexArray(emptyVAO);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        glDepthRange(0.,1.);
+        glDepthFunc(reversedZ() ? GL_GREATER : GL_LESS);
+        glDepthMask(GL_TRUE);
+        texture(1,nearCascade.maps[nearCascade.current].depth);
+        scene.use();
     }
     glEnable(GL_BLEND);
     const auto clip = Clip::camera(v,chart,aspect);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Skybox VERSION 0.20.0 LANGUAGES CXX)
+project(Skybox VERSION 0.21.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The first build targets 64-bit Windows.")
 endif()
@@ -138,16 +138,6 @@ install(FILES third_party/openxr/LICENSE.txt DESTINATION engine RENAME OpenXR-LI
 # Windows loader if tools/openxr.ps1 has populated the local build cache.
 install(FILES "${CMAKE_BINARY_DIR}/openxr/sdk/x64/bin/openxr_loader.dll" DESTINATION engine OPTIONAL)
 install(DIRECTORY DESTINATION worlds)
-# Even a full install into a previously used directory must leave builds alone.
-install(CODE "
-    if(NOT EXISTS \"\${CMAKE_INSTALL_PREFIX}/worlds/Venice\")
-        file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/worlds/Venice\" TYPE DIRECTORY
-             FILES \"${CMAKE_CURRENT_SOURCE_DIR}/examples/venice/data\")
-    endif()
-    if(NOT EXISTS \"\${CMAKE_INSTALL_PREFIX}/worlds/Manhattan\")
-        file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/worlds/Manhattan\" TYPE DIRECTORY
-             FILES \"${CMAKE_CURRENT_SOURCE_DIR}/examples/manhattan/data\")
-    endif()" COMPONENT Example)
 # The same artwork is available to the in-game menu and the offline README.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS README.md)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/README.md" guide)

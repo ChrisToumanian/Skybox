@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+from collections import Counter
 from pathlib import Path
 import shutil
 import socket
@@ -54,53 +55,96 @@ def fetch(client, row):
     return data
 
 
-def check_materials(a, b, packs):
-    rows = {int(row[2]): row for row in a.assets.values() if 3 <= int(row[2]) <= 12}
-    # Match the IDs used by the example worlds, not their world-local slots.
-    expected = {}
-    for world, prefix, count in (("venice", "venice.", 32), ("manhattan", "city.", 26)):
-        registry = json.loads((sample.parent / world / "data" / "asset-ids.json").read_text())
-        kit = {key: value[1] for key, value in registry.items() if key.startswith(prefix)}
-        assert len(kit) == count, (world, kit)
-        expected.update(kit)
-    expected["venice.portal"] = 25
-    kinds = {"door": 25, "architecture": 19, "decor": 21, "planter": 22, "parasol": 23}
-    starters = {"cabin": 15, "villa": 16, "desert": 14, "entrances": 4, "brutalist": 14, "show": 25}
+def check_catalogue(a, b, packs):
+    # The installed filename need not follow the display name (Aframe.skypack).
+    # Check each pack against its ID in this fresh world's actual slot registry.
+    registry = json.loads((packs.parent / "worlds/AssetTest/data/asset-ids.json").read_text())
+    assert a.assets == b.assets and a.icons == b.icons
+    assert set(a.assets) == {r[0] for r in registry.values()}
+    assert set(a.assets) <= set(range(6, 256))
+    assert set(a.icons) == set(range(6)) | set(a.assets)
+    assert len(set(a.icons.values())) == len(a.assets) + 6
+    kinds = {"tv": 1, "table": 2, "bench": 13, "deck": 14, "rail": 15, "post": 16,
+             "lumber": 17, "foliage": 18, "architecture": 19, "canoe": 20, "decor": 21,
+             "planter": 22, "parasol": 23, "car": 24, "door": 25}
     roles = "spot beam strobe laser uplight floor neon mirror fog panel screen sign pad bear console camera".split()
+    installed = set()
+    received = {}
+    seeds = set()
+    critters = 0
     for asset in packs.glob("*.skypack"):
         if asset.name.startswith("bad-"):
             continue
         with zipfile.ZipFile(asset) as z:
             manifest = json.loads(z.read("asset.json"))
-        key = manifest["id"]
-        if key.partition(".")[0] in starters:
-            expected[key] = (26 + roles.index(manifest["role"]) if manifest["kind"] == "show"
-                             else kinds[manifest["kind"]])
-    for prefix, count in starters.items():
-        assert sum(key.startswith(prefix + ".") for key in expected) == count
-    assert a.assets == b.assets and len(a.assets) == len(materials) + 10 + 54 + len(expected)
-    collection = [r for r in a.assets.values() if 19 <= int(r[2]) < 26+len(roles)]
-    assert len(collection) == len(expected)
-    received = {}
-    for row in collection:
-        assert row[1].isdigit() and int(row[1]) in a.icons
-        assert 0 < int(row[7]) < 1048576
-        with zipfile.ZipFile(packs / ("-".join(row[9:]) + ".skypack")) as z:
-            manifest = json.loads(z.read("asset.json"))
-            assert manifest["name"] == " ".join(row[9:])
-            assert a.icons[int(row[1])] == z.read(manifest["icon"])
-            received[manifest["id"]] = int(row[2])
-    assert received == expected
-    assert sum(r[2]=="20" for r in collection) == 1
-    assert sum(r[2]=="24" for r in collection) == 4
-    assert sum(r[2]=="25" for r in collection) == 8
-    print("PASS: canal, city, starter and entrance assets with matching manifests and icons")
-    seeds = {fetch(a, r) for r in a.assets.values() if r[2]=="18"}
+            key, kind = manifest["id"], manifest["kind"]
+            assert key not in installed, key
+            installed.add(key)
+            if kind == "critter":
+                # Server-side wildlife and the six built-in tools take no ASSET slots.
+                assert key not in registry and z.read(manifest.get("config", "critter.json")), key
+                critters += 1
+                continue
+            if kind == "blocks":
+                assert key == "skybox.blocks" and key not in registry
+                for slot, tool in enumerate(("concrete", "travertine", "wood", "lamp", "pot", "tile")):
+                    assert a.icons[slot] == z.read(manifest["icons"][tool]), tool
+                continue
+            slot, saved_kind, bounds = registry[key]
+            row = a.assets[slot]
+            if kind == "show":
+                expected = 26 + roles.index(manifest["role"])
+            elif kind == "building":
+                expected = 3 + materials.index(manifest["name"])
+            else:
+                expected = kinds[kind]
+            assert saved_kind == int(row[2]) == expected, (key, row)
+            assert math.dist(bounds, list(map(float, row[3:6]))) < 1e-5, key
+            assert " ".join(row[9:]) == manifest["name"], (key, row)
+            assert a.icons[slot] == z.read(manifest["icon"]), key
+            assert int(row[7]) > 0, key
+            received[key] = expected
+            if kind == "foliage":
+                species = fetch(a, row)
+                assert species == manifest["species"] and species not in seeds, key
+                seeds.add(species)
+            if "model" in manifest:
+                # The server advertises the portable mesh even on clients
+                # built with private cabin artwork. Cars have a 3 MiB budget.
+                mesh = z.read(manifest["model"])
+                assert 0 < len(mesh) <= (3 if kind == "car" else 1) * 1024**2, key
+                texture = z.read(manifest["texture"]) if kind == "tv" else b""
+                screen = z.read(manifest["screen"]) if kind == "tv" else b""
+                payload = struct.pack("<III", len(mesh), len(texture), len(screen)) + mesh + texture + screen
+                assert len(payload) == int(row[7]) and hashlib.sha256(payload).hexdigest() == row[8], key
+    assert critters == 33 and "skybox.blocks" in installed
+    assert received.keys() == registry.keys() and len(received) == len(a.assets)
+    assert received["skybox.aframe"] == 25
+    groups = {"skybox": 75, "venice": 32, "city": 26, "cabin": 15, "villa": 16,
+              "desert": 14, "entrances": 4, "brutalist": 14, "show": 25}
+    if any(key.startswith("salvage.") for key in received):
+        groups["salvage"] = 27
+        assert received["salvage.door"] == 25
+    assert Counter(key.partition(".")[0] for key in received) == groups
+    counts = Counter(received.values())
+    assert counts[20] == 1 and counts[24] == 4 and counts[25] == 9 + int("salvage" in groups)
+    # Leave room for both live installs, including the vase's slot while removed.
+    assert len(a.icons) + 2 <= 256
+    # Match the IDs used by the example worlds, independent of their local slots.
+    for world, prefix, count in (("venice", "venice.", 32), ("manhattan", "city.", 26)):
+        example = json.loads((sample.parent / world / "data" / "asset-ids.json").read_text())
+        kit = {key: value[1] for key, value in example.items() if key.startswith(prefix)}
+        assert len(kit) == count, (world, kit)
+        if world == "venice":
+            kit["venice.portal"] = 25
+        assert {k: v for k, v in received.items() if k.startswith(prefix)} == kit
+    print(f"PASS: {len(installed)} packs, {len(a.assets)} inventory entries and {len(a.icons)} icons")
     assert len(seeds) == 54
-    for species in seeds:
-        with zipfile.ZipFile(packs/(species.title()+".skypack")) as z:
-            assert json.loads(z.read("asset.json"))["species"] == species
     print("PASS: 54 unique, downloadable foliage recipes")
+
+
+def check_materials(a, b):
+    rows = {int(row[2]): row for row in a.assets.values() if 3 <= int(row[2]) <= 12}
     structural = [r for r in a.assets.values() if 14 <= int(r[2]) <= 17]
     assert sorted(int(r[2]) for r in structural)==[14,15,16,17,17,17,17]
     for r in structural:
@@ -109,18 +153,11 @@ def check_materials(a, b, packs):
     seat=next(row for row in a.assets.values() if row[2]=="13")
     assert seat[9:]==["Rustic","Bench"]
     fetch(a,seat)
-    with zipfile.ZipFile(packs/"Rustic-Bench.skypack") as z:
-        assert a.icons[int(seat[1])]==z.read("icon.png")
-    assert set(a.icons) == set(range(6)) | set(a.assets) and a.icons == b.icons
-    assert len(set(a.icons.values())) == len(a.assets) + 6
     pose = None
     for kind, name in enumerate(materials, start=3):
         row = rows[kind]
         slot = int(row[1])
         assert " ".join(row[9:]) == name and list(map(float, row[3:6])) == [.5]*3
-        with zipfile.ZipFile(packs / (name.replace(" ", "-") + ".skypack")) as z:
-            assert a.icons[slot] == z.read("icon.png")
-            assert json.loads(z.read("asset.json"))["kind"] == "building"
         fetch(a, row)
         # Reuse the same ray. Every material must follow its exact impact.
         for yaw in (0, 1, -1, 2, -2, 3):
@@ -212,10 +249,9 @@ def run(stage, target):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    (target/"world.yaml").write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
+    (target/"world.yaml").write_text(f"world_name: AssetTest\nseed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                                      "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\nallow_teleport: true\n")
-    edit_pack(packs / "Blocks.skypack", {"blocks.yaml": lambda t: t.replace("starter_pier: true", "starter_pier: false")
-                                                         .replace("cooldown_ms: 160", "cooldown_ms: 0")})
+    edit_pack(packs / "Blocks.skypack", {"blocks.yaml": lambda t: t.replace("cooldown_ms: 160", "cooldown_ms: 0")})
     variant(sample, packs/"bad-path.skypack", "unsafe.path", "Unsafe", unsafe=True)
     variant(sample, packs/"bad-code.skypack", "unsafe.code", "Unsafe",
             'import os\nopen("bad.txt", "w")\n')
@@ -227,7 +263,8 @@ def run(stage, target):
             client.send("GO Meadow")
             client.read("ARRIVE")
         assert a.foot == b.foot
-        check_materials(a, b, packs)
+        check_catalogue(a, b, packs)
+        check_materials(a, b)
         stock = a.assets.copy()
         check_free_build(a, b)
         assert not (target/"engine"/"bad.txt").exists() and not (target/"escape.txt").exists()
@@ -273,6 +310,11 @@ def run(stage, target):
         assert tv_slot not in stock and tv_slot != vase_slot
         assert fetch(b, another) == original
     shutil.copyfile(sample, packs/"Renamed.skypack")
+    # With Cinderfall installed, both new IDs fill the remaining slots.
+    # One more valid pack must leave every previously assigned ID intact.
+    if len(stock) + 2 == 250:
+        assert set(stock) | {vase_slot, tv_slot} == set(range(6, 256))
+        variant(sample, packs/"Overflow.skypack", "example.overflow", "Overflow Vase")
     with host(target, port, "Builder") as (a, b):
         assert a.assets == b.assets == {**stock, vase_slot: row, tv_slot: another}
         assert a.blocks == b.blocks == [block]

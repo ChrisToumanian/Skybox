@@ -3,7 +3,6 @@ import pathlib
 import objects
 import re
 import tempfile
-import json
 import time
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
@@ -266,12 +265,17 @@ def save_seed(previous, seed, old_name, name):
 def blocks_pack(m, take):
     objects.check(m["id"] == "skybox.blocks", "unknown block set")
     switch = (bool, 0, 1)
+    content = take(m["config"], 8192, ".yaml").decode("utf-8-sig")
+    # Older Blocks packs still supply the retired key. Keep their building
+    # tools usable without reading or placing any bundled structures.
+    if "starter" in m:
+        content = re.sub(r"(?m)^[ \t]*starter_pier[ \t]*:.*$", "", content)
     config = settings("blocks.yaml", dict(
         enabled=switch, size_m=(float, .25, 4), reach_m=(float, 2, 12),
         max_blocks=(int, 1, 16384), allow_remove=switch, allow_finish=switch,
         cooldown_ms=(int, 0, 60000), tile_red=(int,0,255),
-        tile_green=(int,0,255), tile_blue=(int,0,255), starter_pier=switch), dict(starter_pier=False,tile_red=255,tile_green=255,tile_blue=255),
-        take(m["config"], 8192, ".yaml").decode("utf-8-sig"))
+        tile_green=(int,0,255), tile_blue=(int,0,255)),
+        dict(tile_red=255, tile_green=255, tile_blue=255), content)
     xml = ET.fromstring(take(m["ui"], 4096, ".xml"))
     if xml.tag != "tool" or xml.get("icon") != "cube":
         raise ValueError("Expected a cube tool")
@@ -279,15 +283,6 @@ def blocks_pack(m, take):
     strings = [xml.attrib["name"], labels["left"], labels["right"], labels["use"]]
     if any(not re.fullmatch(r"[A-Za-z0-9 -]{1,24}", item) for item in strings):
         raise ValueError("UI labels must be 1 to 24 plain characters")
-    cells = json.loads(take(m["starter"], 16384, ".json"))
-    objects.check(isinstance(cells, list) and len(cells) <= 256, "invalid pier layout")
-    for cell in cells:
-        objects.check(len(cell) == 4 and all(type(x) is int for x in cell)
-                      and abs(cell[0]) <= 32 and abs(cell[1]) <= 16 and abs(cell[2]) <= 32
-                      and 0 <= cell[3] < 12, "invalid pier cell")
-    starter = ""
-    if config["starter_pier"] and config["size_m"] == 1 and len(cells) <= config["max_blocks"]:
-        starter = "\n".join(" ".join(map(str, row)) for row in cells)
     if not config["allow_remove"]:
         strings[2] = "-"
     if not config["allow_finish"]:
@@ -295,7 +290,7 @@ def blocks_pack(m, take):
     return SimpleNamespace(key=m["id"], config=config,
         tool=f'1 {config["size_m"]} {config["reach_m"]} ' + "|".join(strings),
         palette=" ".join(str(config["tile_" + k]) for k in ("red", "green", "blue")),
-        starter=starter, model=normalize_obj(take(m["model"], 262144, ".obj")),
+        model=normalize_obj(take(m["model"], 262144, ".obj")),
         rules=objects.behavior(take(m["script"], 4096, ".py")))
 
 

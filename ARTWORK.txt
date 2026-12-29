@@ -13,3 +13,10 @@ https://www.cgtrader.com/free-3d-models/animal/mammal/realistic-rabbit-3d-model-
 
 The ground scans are from Poly Haven (CC0). See assets/ground/SOURCES.txt
 in the installed engine folder for the individual sources.
+
+Salvage Yard includes modified CC0 geometry from these sources.
+Broken Car and Crate by Quaternius, via Poly Pizza
+https://poly.pizza/m/Y67erogmR9
+https://poly.pizza/m/3OEFd1AWfa
+Barrel 03 by Poly Haven
+https://polyhaven.com/a/barrel_03

@@ -228,10 +228,21 @@ def check_motion(a, b):
     assert a.motion_capable and b.motion_capable
     hand = "80007ec07e40ff808080ff8082c40f"
     pose = "03800080008000ff808080ff80ff8080" + hand * 2
-    a.send(f"XRPOSE ON\nXRPOSE {pose}\nPING")
-    a.read("PONG")
-    b.send("XRPOSE ON\nPING")
-    b.read("PONG")  # No updates to a client before opt-in.
+    def opt_in(peer, extra=""):
+        peer.send("XRPOSE ON\n"+extra+"PING")
+        row = peer.read()
+        tools = []
+        if row[0] == "XRGRAB":
+            tools = [int(slot) for slot in row[1:]]
+            assert all(slot in peer.assets for slot in tools)
+            row = peer.read()
+        assert row[0] == "PONG", row
+        names = {" ".join(peer.assets[slot][9:]) for slot in tools}
+        expected = {" ".join(item[9:]) for item in peer.assets.values()} & {"Fuel Drum", "Freight Crate"}
+        assert names == expected
+        return tools
+    hands = opt_in(a, f"XRPOSE {pose}\n")
+    assert opt_in(b) == hands  # No pose updates before opt-in.
     sender = b.read("VISITOR")
     assert sender[-1] == "Scout"
     for invalid in ("00", "03" + "00"*45, "01"+pose[2:], "x"+pose[1:], "99 "+pose):
@@ -284,8 +295,11 @@ def check(source, path):
     yaml.write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                     "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\nallow_teleport: true\n")
     pack = path / "assets" / "Blocks.skypack"
-    edit_pack(pack, {"blocks.yaml": lambda text: text.replace("starter_pier: true", "starter_pier: false")
-                                                     .replace("cooldown_ms: 160", "cooldown_ms: 0"),
+    with zipfile.ZipFile(pack) as blocks:
+        assert "starter" not in json.loads(blocks.read("asset.json"))
+        assert "pier.json" not in blocks.namelist()
+        assert b"starter_pier" not in blocks.read("blocks.yaml")
+    edit_pack(pack, {"blocks.yaml": lambda text: text.replace("cooldown_ms: 160", "cooldown_ms: 0"),
                      "ui.xml": lambda text: text.replace('name="Concrete"', 'name="Cast stone"')})
     with host(path, port) as (a, b):
         assert a.world[-6:]==["FLY","0","0","1","FURNITURE","Scout"] and a.world[7:10]==["255","255","255"], a.world
@@ -294,6 +308,8 @@ def check(source, path):
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
         assert a.foot != b.foot
+        assert not a.blocks and not b.blocks
+        assert not list((path/"worlds"/"Skybox"/"data").glob("*.owb"))
         # Older clients cannot evict far objects or atomically swap neighbourhoods.
         with socket.create_connection(("127.0.0.1", port), timeout=4) as previous:
             previous.sendall(b"HELLO 12 OlderBuilder\n")
@@ -558,6 +574,12 @@ def check(source, path):
     if "--graphics" in sys.argv:
         yaml.write_text((source/"world.yaml").read_text().replace("bind: 0.0.0.0","bind: 127.0.0.1").replace("25565",str(port)).replace("weather: 0","weather: 1").replace("start_hour: 6.75", "start_hour: 8.35"))
         shutil.copyfile(source/"assets"/"Blocks.skypack", pack)
+        # Only the graphical swimming and deck collision probe needs a pier.
+        # Reopen a saved deck at Cove rather than generating one on every seed.
+        data = path/"worlds"/"Skybox"/"data"
+        data.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(__file__).with_name("fixtures")/"cove-deck.txt",
+                        data/"3081991-45000-relief3.owb")
 
         (path/"admins.yaml").write_text('admins: ["Ranger_8", "Scout", "Juniper"]\n')
         dest = Path(__file__).resolve().parents[1] / "build" / "probe"

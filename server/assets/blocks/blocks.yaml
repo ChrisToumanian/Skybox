@@ -9,5 +9,3 @@ cooldown_ms: 160
 tile_red: 255
 tile_green: 255
 tile_blue: 255
-# A first-visit example on new ocean worlds with metre-sized blocks
-starter_pier: true

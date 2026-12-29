@@ -74,7 +74,6 @@ std::string AssetHost::scanAssets() {
         tool = enabled ? run("host.objects.blocks.tool") : "0";
         triangles = enabled ? run("host.objects.blocks.model") : "";
         palette = enabled ? run("host.objects.blocks.palette") : "255 255 255";
-        starter = enabled && planet.ocean ? run("host.objects.blocks.starter") : "";
         size = 1;
         reach = 7;
         if (enabled) {

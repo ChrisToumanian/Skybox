@@ -46,7 +46,6 @@ public:
         fs::create_directories("data");
         path = fs::path("data") / (worldName(p) + ".owb");
     }
-    bool exists() const { return fs::exists(path); }
     void read(Blocks& blocks, uint32_t& next) {
         if (!fs::exists(path))
             return;
@@ -234,7 +233,7 @@ struct WorldState {
     uint32_t nextObject = 1;
     std::map<std::string, Body> atlas;
     explicit WorldState(Planet p) : planet(savedTerrain(p)), save(planet) {}
-    void load(const AssetHost& cfg) {
+    void load() {
         // Keep named destinations tied to the seed, even after a builder
         // changes the slope that made a particular site score highly.
         planet.terrain.reset();
@@ -249,7 +248,6 @@ struct WorldState {
         if (basin::available(planet) && !journal.landmarks.count("Basin"))
             atlas["Basin"] = basin::lookout(planet);
         terrain.load(planet,blocks,save.terrainCheckpoint);
-        starterPier(cfg);
         regions.rebuild(blocks);
     }
     bool blocked(Vec at) const {
@@ -279,35 +277,6 @@ struct WorldState {
         body.velocity = {};
         body.jumpGrace = body.jumpBuffer = 0;
         return body;
-    }
-    void starterPier(const AssetHost& cfg) {
-        if (save.exists() || cfg.starter.empty())
-            return;
-        const auto& site = atlas.at("Cove");
-        auto axes = site.axes;
-        Vec base = axes.y * (planet.radius + .16);
-        double start = 0;
-        for (int i = 2; i < 25; ++i) {
-            if (sample(planet, unit(base - axes.z * i)).height <= .71) {
-                start = i;
-                break;
-            }
-        }
-        if (start == 0 || sample(planet, unit(base - axes.z * (start + 13))).height > -.45)
-            return;
-        std::istringstream layout(cfg.starter);
-        int x, y, z, finish;
-        while (layout >> x >> y >> z >> finish) {
-            if (x < -32 || x > 32 || y < -16 || y > 16 || z < -32 || z > 32 || finish < 0 ||
-                finish >= 2 * tv)
-                throw std::runtime_error("Invalid starter pier cell");
-            if (finish / 2 == 4 && cfg.triangles.empty())
-                continue;
-            auto center = base + axes.world({double(x), double(y), z - start});
-            blocks.push_back({nextObject++, center, axes, 1, finish});
-        }
-        if (!save.write(blocks, nextObject, terrain.records.size()))
-            throw std::runtime_error("Could not save starter pier");
     }
 };
 
@@ -1395,7 +1364,7 @@ class Server {
             settings.basin = cfg.planet.basin;
             settings.weathered = cfg.planet.weathered;
             WorldState candidate(settings);
-            candidate.load(cfg);
+            candidate.load();
             std::map<uint32_t, Body> arrivals;
             for (auto& peer : players)
                 if (peer.ready)
@@ -2205,7 +2174,7 @@ public:
         listener.listenOn(cfg.bind, cfg.port);
         refreshAdmins();
         refreshAssets();
-        world.load(cfg);
+        world.load();
         auto status = [&]() {
             std::string names;
             for (auto& p : players)
@@ -2214,7 +2183,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.20.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.21.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
