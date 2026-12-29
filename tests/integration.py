@@ -13,17 +13,20 @@ import zipfile
 
 
 class Client:
-    def __init__(self, port, player=''):
+    def __init__(self, port, player='', *, greeting="WELCOME"):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=4)
         self.stream = self.sock.makefile("rb")
         self.events = []
         self.send("HELLO 14 " + player)
-        self.welcome = self.read("WELCOME")
+        self.welcome = self.read(greeting)
         self.foot = tuple(map(float, self.welcome[6:9]))
         self.east = tuple(map(float, self.welcome[9:12]))
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.camera_capable = self.world[-1] == "CAMERA"
+        if self.camera_capable:
+            self.world.pop()
         self.styling = self.world[-1] == "STYLE"
         if self.styling:
             self.world.pop()
@@ -185,7 +188,7 @@ class Client:
 
 
 @contextlib.contextmanager
-def host(path, port, second=""):
+def host(path, port, second="", *, greeting="WELCOME"):
     process = subprocess.Popen([path / "SkyboxServer.exe", "--headless"], cwd=path,
                                creationflags=subprocess.CREATE_NO_WINDOW)
     try:
@@ -193,13 +196,13 @@ def host(path, port, second=""):
             if process.poll() is not None:
                 raise RuntimeError("server failed to start")
             try:
-                a = Client(port, "Scout")
+                a = Client(port, "Scout", greeting=greeting)
                 break
             except ConnectionRefusedError:
                 time.sleep(.05)
         else:
             raise RuntimeError("server did not listen")
-        with contextlib.closing(a), contextlib.closing(Client(port, second)) as b:
+        with contextlib.closing(a), contextlib.closing(Client(port, second, greeting=greeting)) as b:
             yield a, b
     finally:
         process.terminate()
@@ -549,7 +552,7 @@ def check(source, path):
 
         (path/"admins.yaml").write_text('admins: ["Ranger_8", "Scout", "Juniper"]\n')
         dest = Path(__file__).resolve().parents[1] / "build" / "probe"
-        with host(path, port, "Juniper") as (a, b):
+        with host(path, port, "Juniper", greeting="WELCOME_RELIEF2") as (a, b):
             # Two real visitors standing on opposite sides of the camera's
             # travel destination, in view of the graphical client's name tags.
             for player, yaw in [(a, 3.32), (b, 3.92)]:
@@ -573,8 +576,15 @@ def check(source, path):
             with subprocess.Popen([exe, "--probe", str(port), dest]) as result:
                 try:
                     deadline = time.monotonic() + 70
+                    keepalive = time.monotonic() + 8
                     chat_sent = False
                     while result.poll() is None and time.monotonic() < deadline:
+                        # A cold shader cache can outlast the host's idle
+                        # timeout. Keep both visitors online during startup.
+                        if not chat_sent and time.monotonic() >= keepalive:
+                            a.send("PING")
+                            b.send("PING")
+                            keepalive = time.monotonic() + 8
                         if not chat_sent and (client / "engine" / "ready-for-chat").exists():
                             opus = (client / "engine" / "ready-for-chat").read_text()
                             if not opus:
@@ -600,7 +610,9 @@ def check(source, path):
                             copy.replace(path / "assets" / sample.name)
                             break
                         time.sleep(.05)
-                    result.wait(timeout=40)
+                    # The remaining travel checks can rebuild several full
+                    # landscapes and reload graphics assets on a cold cache.
+                    result.wait(timeout=100)
                 finally:
                     if result.poll() is None:
                         result.terminate()

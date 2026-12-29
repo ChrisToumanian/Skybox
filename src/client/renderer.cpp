@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "basin.hpp"
 #include "doors.hpp"
 #include "forms.hpp"
 #include "ground_cover.hpp"
@@ -15,6 +16,13 @@
 namespace skybox {
 using namespace gl;
 namespace {
+constexpr int forecastSize=21;
+constexpr double forecastSpacing=.34, forecastInterval=8.;
+// The rain forecast spans the sky. Dust only needs the 3.8 km view ray
+// plus camera travel inside one chart. Resolve its ground at 204 m
+// intervals instead of interpolating across 612 m of mixed habitat.
+constexpr int dustSize=49;
+constexpr double dustSpacing=204.;
 #include "entrance.inl"
 void texture(int i, GLuint tex) {
     ActiveTexture(texture0 + i);
@@ -42,11 +50,14 @@ Renderer::Renderer() {
     GenFramebuffers(1, &target);
     GenFramebuffers(1, &eyeTarget);
     GenFramebuffers(1, &glowTarget);
+    GenFramebuffers(1, &resolveTarget);
+    glGenTextures(1,&resolved);
     glGenTextures(1,&glow);
     irradiance.init("screen.vert","irradiance.frag");
     glGenTextures(2, screen);
     bolt.init("bolt.vert","bolt.frag");
     finish.init("screen.vert", "finish.frag");
+    edges.init("screen.vert", "edges.frag");
     sky.init("screen.vert", "sky.frag");
     scene.init("scene.vert", "scene.frag");
     depth.init("depth.vert", "depth.frag");
@@ -64,7 +75,7 @@ Renderer::Renderer() {
     glGenTextures(1, &foliageMap);
     texture(3, foliageMap);
     const auto& leaves = plants::foliageAtlas();
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::textureSize, 2*plants::textureSize, 0, 0x8227,
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x822B, plants::textureSize, plants::atlasHeight, 0, 0x8227,
                  GL_UNSIGNED_BYTE, nullptr);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, plants::textureSize, plants::textureSize, 0x8227,
                     GL_UNSIGNED_BYTE, leaves.data());
@@ -76,6 +87,17 @@ Renderer::Renderer() {
     detailTexture(groundMap, 5, GL_RGBA, textures::ground());
     detailTexture(rockMap, 11, GL_RGBA, textures::strata());
     detailTexture(mossMap, 4, GL_RGBA, textures::moss());
+    glGenTextures(1,&forecastMap);
+    glGenTextures(1,&dustMap);
+    for (GLuint tex:{forecastMap,dustMap}) {
+        texture(1,tex);
+        const int size=tex==dustMap ? dustSize : forecastSize;
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,size,size,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,clampEdge);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
+    }
     glGenTextures(1,&riverMap);
     texture(4,riverMap);
     glTexImage2D(GL_TEXTURE_2D,0,0x8229,RiverMask::size,RiverMask::size,0,GL_RED,GL_UNSIGNED_BYTE,nullptr);
@@ -96,12 +118,16 @@ Renderer::~Renderer() {
     DeleteFramebuffers(1, &target);
     DeleteFramebuffers(1, &eyeTarget);
     DeleteFramebuffers(1, &glowTarget);
+    DeleteFramebuffers(1, &resolveTarget);
+    glDeleteTextures(1,&resolved);
     glDeleteTextures(1,&glow);
     glDeleteTextures(2, screen);
     DeleteVertexArrays(1, &emptyVAO);
     glDeleteTextures(1, &noiseMap);
     glDeleteTextures(1, &foliageMap);
     glDeleteTextures(1, &cloudMap);
+    glDeleteTextures(1, &forecastMap);
+    glDeleteTextures(1, &dustMap);
     glDeleteTextures(1, &groundMap);
     glDeleteTextures(1, &rockMap);
     glDeleteTextures(1, &mossMap);
@@ -158,7 +184,8 @@ void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     boats.upload({});
     rebasing = true;
     frameSeconds = 1./60.;
-    auto initial = buildLandscape(planet, {body.axes, body.foot}, {}, *cleared);
+    pendingVegetation=vegetation;
+    auto initial = buildLandscape(planet, {body.axes, body.foot}, {}, *cleared,pendingVegetation);
     terrain[active].upload(initial.terrain);
     accept(std::move(initial), blocks);
     for (auto& entry : batches) buildBatch(entry.second, chart);
@@ -198,13 +225,18 @@ bool Renderer::restorePlant(uint64_t id, Vec point) {
     }
     // Otherwise the indices were zeroed or the root was omitted altogether.
     // Rebuild the latest requested ring asynchronously, even while stationary.
-    // Outside the tree ring, only the ID changes. Allow a margin for
-    // contacts on branches away from their roots.
-    if ((unit(point) - unit(landscapeFocus)).length() * planet.radius < treeRange+30.)
+    // Include crowns attached to distant terrain rings. Allow a margin
+    // for contacts on branches away from their roots.
+    const auto layer=(id>>46)/6;
+    double reach=treeRange;
+    if (planet.basin && layer==5) reach=std::max(treeRange,alpineReach*vegetation.treeScale());
+    if (planet.basin && !planet.regional && layer==3) reach=std::max(treeRange,woodlandReach*vegetation.treeScale());
+    if ((unit(point) - unit(landscapeFocus)).length() * planet.radius < reach+30.)
         refreshLandscape = true;
     return true;
 }
 void Renderer::accept(Landscape&& result, const Blocks& blocks) {
+    visibleVegetation=pendingVegetation;
     // Publish the masks with the matching mesh. A pack reload may reorder
     // the layer IDs while the previous ring is still being drawn.
     if (!stagedCards.empty()) {
@@ -216,13 +248,30 @@ void Renderer::accept(Landscape&& result, const Blocks& blocks) {
         stagedCards.clear();
         dirty=true;
     }
+    if(rebasing) {
+        forecastTime=-1.;
+        dustSources.clear();
+    }
     chart = result.chart;
+    if(auto site=basin::region(planet,chart.origin)) basinAxes=*site;
+    if (result.basinDetail) {
+        basinSurface.upload(*result.basinDetail);
+        basinEdits=result.basinEdits;
+    } else if (rebasing) {
+        basinEdits=planet.terrain;
+        if (basinMeshActive(planet,chart)) basinSurface.upload(basinMesh(planet,chart));
+        else {
+            basinSurface.release();
+            sandShadow.reset();
+        }
+    }
     lastCenter = result.center;
     riverRegion=result.rivers.region;
     texture(4,riverMap);
     glTexSubImage2D(GL_TEXTURE_2D,0,0,0,RiverMask::size,RiverMask::size,GL_RED,GL_UNSIGNED_BYTE,
                     result.rivers.values.data());
     plantRanges=std::move(result.plants);
+    ridges=std::move(result.ridges);
     // Edits may arrive during CPU generation or partway through a GPU
     // upload. Patch the new index buffer before it can draw a single frame.
     for (auto id : whileBuilding)
@@ -607,8 +656,50 @@ void Renderer::lighting(const Program& p) {
     p.set("phase", clock);
     p.set("climate", air);
     p.set("cityCover",cityCover);
+    if (p.id==scene.id || p.id==sky.id) {
+        p.set("reliefWorld",planet.basin ? 1 : 0);
+        if(planet.basin) p.set("cloudSeed",double(hash32(planet.seed+1381u)%8192u)/8192.);
+    }
     p.set("weather", weather);
+    if (weather.z>.01 && (p.id==particles.id || p.id==scene.id || p.id==depth.id)) {
+        // Follow the wall's noise advection in finish.frag, projected onto
+        // the planet's tangent plane, independently of camera yaw and roll.
+        const Vec flow=chart.axes.local({-4.6,0.,-6.81});
+        Vec tangent{flow.x,0.,flow.z};
+        if(tangent.length2()<.01) tangent={1,0,0};
+        p.set("sandWind",unit(tangent)*(.46+.54*dustGust(clock)));
+    }
     p.set("radius", planet.ocean ? planet.radius : 0.);
+    if (p.id==sky.id || p.id==finish.id) {
+        double range=basinSurface.count ? (projected.offset-basinAxes.y*(planet.radius+basin::datum)).length() : 3000.;
+        double atmosphere=1.-smooth(610.,1990.,range);
+        if (planet.basin && !planet.regional) {
+            auto ground=sample(planet,unit(projected.offset));
+            double clear=(1.-smooth(.21,.49,ground.moisture))*smooth(1.,20.,ground.height);
+            atmosphere=.12+.69*std::max({clear,ground.dune,smooth(69.,212.,ground.height)});
+        }
+        p.set("basinAir",atmosphere);
+    }
+    if (p.id==scene.id || p.id==sky.id) {
+        p.set("highBasin",basinSurface.count!=0 ? 1 : 0);
+        if (basinSurface.count) {
+            p.set("basinOrigin",chart.toLocal(basinAxes.y*(planet.radius+basin::datum)));
+            p.set("eastB",chart.axes.local(basinAxes.x));
+            p.set("upB",chart.axes.local(basinAxes.y));
+            p.set("southB",chart.axes.local(basinAxes.z*-1.));
+        } else if (planet.basin) {
+            auto axes=northFrame(unit(chart.origin));
+            p.set("eastB",chart.axes.local(axes.x));
+            p.set("upB",chart.axes.local(axes.y));
+            p.set("southB",chart.axes.local(axes.z*-1.));
+            if(p.id==scene.id) {
+                p.set("worldOrigin",chart.origin);
+                p.set("worldX",chart.axes.x);
+                p.set("worldY",chart.axes.y);
+                p.set("worldZ",chart.axes.z);
+            }
+        }
+    }
     if (p.id==finish.id || p.id==particles.id) {
         // Anchor waves to world space. Split the phase on the CPU so a
         // floating-origin change cannot rotate or restart the sea.
@@ -621,6 +712,76 @@ void Renderer::lighting(const Program& p) {
         wave("windB",{-.39,1.06,.62});
         wave("windC",{.91,.43,1.79});
     }
+}
+// Cache the same weather seen by travellers ahead of the camera. The two
+// forecast times share one bilinear texture lookup. No sampling the planet
+// per pixel or per frame, and both headset eyes see the same storm.
+void Renderer::projectForecast(const View& v) {
+    texture(1,forecastMap);
+    sky.set("forecastMap",1);
+    if (planet.weather!=0 && v.fronts.empty()) {
+        forecastTime=-1.;
+        dustNearby=planet.weather==5;
+        sky.set("forecastMix",-1.);
+        return;
+    }
+    const double radius=forecastRadius(planet);
+    // Keep the new dry or wet edge at full weight from its start time.
+    double created=0.;
+    for(const auto& f:v.fronts)
+        if(f.started<=clock) created=std::max(created,f.started);
+    const double start=created+floor((clock-created)/forecastInterval)*forecastInterval;
+    if (forecastTime!=start || forecastMode!=planet.weather ||
+        !std::equal(v.fronts.begin(),v.fronts.end(),forecastCells.begin(),forecastCells.end(),
+            [](const Forecast& a,const Forecast& b){
+                return a.started==b.started && a.kind==b.kind && (a.center-b.center).length2()<1.e-18;
+            })) {
+        std::array<uint8_t,forecastSize*forecastSize*4> cells{};
+        auto pixel=cells.begin();
+        dustNearby=weather.z>.01;
+        for(int j=0;j<forecastSize;++j) for(int i=0;i<forecastSize;++i) {
+            Vec cell{double(i-forecastSize/2),0.,double(j-forecastSize/2)};
+            auto n=unit(chart.toWorld(cell*(radius*forecastSpacing)));
+            DustSource source;
+            for(double t:{start,start+forecastInterval}) {
+                auto skyHere=weatherAt(planet,v.fronts,n,t,source);
+                dustNearby|=skyHere.z>.01;
+                *pixel++=uint8_t(255.*skyHere.x+.5);
+                *pixel++=uint8_t(255.*cloudCover(planet,v.fronts,n,t)+.5);
+            }
+        }
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,forecastSize,forecastSize,GL_RGBA,GL_UNSIGNED_BYTE,cells.data());
+        if(dustNearby) {
+            // Only survey ground under an active front. Cache the land
+            // mask between forecast updates until the chart or land changes.
+            dustSources.resize(dustSize*dustSize);
+            std::array<uint8_t,dustSize*dustSize*4> sand{};
+            dustNearby=false;
+            for(int j=0;j<dustSize;++j) for(int i=0;i<dustSize;++i) {
+                Vec cell{double(i-dustSize/2),0.,double(j-dustSize/2)};
+                if(cell.length2()>double(dustSize/2)*(dustSize/2)) continue;
+                auto n=unit(chart.toWorld(cell*dustSpacing));
+                auto& source=dustSources[j*dustSize+i];
+                auto mass=sand.begin()+4*(j*dustSize+i);
+                for(double t:{start,start+forecastInterval}) {
+                    const double dust=weatherAt(planet,v.fronts,n,t,source).z;
+                    // Premultiply height so clear cells cannot pull a
+                    // partially occupied wall down through the ground.
+                    *mass++=uint8_t(255.*dust+.5);
+                    *mass++=uint8_t(dust*std::clamp(source.height,0.,255.)+.5);
+                    dustNearby|=dust>.01;
+                }
+            }
+            texture(7,dustMap);
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,dustSize,dustSize,GL_RGBA,GL_UNSIGNED_BYTE,sand.data());
+        }
+        forecastCells=v.fronts;
+        forecastMode=planet.weather;
+        forecastTime=start;
+    }
+    Vec origin=chart.toLocal(v.body.foot)/radius;
+    sky.set("forecastGrid",Vec{origin.x,origin.z,1./(forecastSpacing*forecastSize)});
+    sky.set("forecastMix",(clock-start)/forecastInterval);
 }
 void Renderer::project(const Program& p, const View& v, double aspect) {
     Vec eye=v.eye();
@@ -698,7 +859,8 @@ static void lightning(Mesh& mesh, const Chart& chart, Vec eye, const Strike& str
         channel(root-frame.y*drop+scatter(drop*1.95),root,32,.52,energy*.43);
     }
 }
-void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiState& state) {
+void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiState& state,
+                    const fs::path* scenePhoto) {
     const double dt = v.seconds-clock;
     if (dt > 0 && dt < .25) frameSeconds = mix(frameSeconds,dt,.15);
     clock = v.seconds;
@@ -907,9 +1069,19 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         }
         rebasing = center.length() > std::min(850., planet.radius * .072);
         Chart next = rebasing ? Chart{v.body.axes, v.body.foot} : chart;
+        // Ordinary movement reuses the large stationary mesh. If the
+        // floating origin or a brush changes, prepare a matching snapshot
+        // off the render thread and swap both surfaces on the same frame.
+        bool detail=basinMeshActive(planet,next) && (rebasing || basinEdits!=planet.terrain);
+        pendingVegetation=vegetation;
         job = std::async(std::launch::async,
-            [p=planet, next, focus=rebasing ? Vec{} : center, removals=cleared] {
-                return buildLandscape(p, next, focus, *removals);
+            [p=planet, next, focus=rebasing ? Vec{} : center, removals=cleared,detail,settings=pendingVegetation] {
+                auto result=buildLandscape(p, next, focus, *removals,settings);
+                if(detail) {
+                    result.basinDetail=basinMesh(p,next);
+                    result.basinEdits=p.terrain;
+                }
+                return result;
             });
     }
     glEnable(GL_DEPTH_TEST);
@@ -932,10 +1104,42 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             BindFramebuffer(framebuffer, map.fbo);
             glViewport(0, 0, map.res, map.res);
             glClear(GL_DEPTH_BUFFER_BIT);
-            depth.set("span", i == 0 ? 48. : 590.);
+            // The far shadow covers the entire valley from the plain to
+            // the divide. Keep the contact cascade anchored to the player.
+            bool valley=i==1 && basinSurface.count;
+            Vec focus=valley ? chart.toLocal(basinAxes.y*(planet.radius+basin::datum+96.)-basinAxes.z*1110.) : shadowFocus;
+            // Reuse the far cascade across ordinary mountain ranges. The
+            // vertical span contracts as the sun drops towards the horizon.
+            bool broad=i==1 && planet.basin && !planet.regional;
+            double span=i==0 ? 48. : valley ? 1320. : broad ? 1770. : 590.;
+            depth.set("center",focus);
+            depth.set("span",span);
+            depth.set("valley",valley ? 1 : broad ? 3 : 0);
             terrain[active].draw();
-            drawObjects({shadowFocus,sun,lightX,lightY,0,i == 0 ? 48. : 590.});
+            if (basinSurface.count) basinSurface.draw();
+            drawObjects({focus,sun,lightX,lightY,0,span});
         }
+        if (basinSurface.count) {
+            // A shallow third projection resolves the sun's grazing angle
+            // on the dune faces without expanding the planet-wide maps.
+            if (!sandShadow) {
+                sandShadow=std::make_unique<gl::Shadow>();
+                ActiveTexture(texture0);
+                sandShadow->init(3072);
+            }
+            BindFramebuffer(framebuffer,sandShadow->fbo);
+            glViewport(0,0,sandShadow->res,sandShadow->res);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            Vec focus=chart.toLocal(basinAxes.y*(planet.radius+basin::datum+16.)-basinAxes.z*548.);
+            depth.set("center",focus);
+            depth.set("span",352.);
+            depth.set("valley",2);
+            basinSurface.draw();
+            terrain[active].draw();
+            drawObjects({focus,sun,lightX,lightY,0,352.});
+        }
+        depth.set("center",shadowFocus);
+        depth.set("valley",0);
     }
     if (dirty) {
         // Cache the overhead silhouette on terrain/object changes only.
@@ -948,6 +1152,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         depth.set("sun", Vec{0,1,0});
         depth.set("span",80.);
         terrain[active].draw();
+        if (basinSurface.count) basinSurface.draw();
         drawObjects({shadowFocus,{},{1,0,0},{0,0,1},0,80.});
         // Rain shelter uses a small orthographic depth map along the
         // direction of travel. Rebuild only with object or chart changes.
@@ -980,6 +1185,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     std::array<Puff, 16> breath;
     size_t puffCount = 0;
     const double snowFraction = rain > .01 ? snowAt(planet,v.body.foot) : 0.;
+    liquidRain = rain * (1.-snowFraction);
     if (drawPeople) {
         avatars.vertices.clear();
         avatars.indices.clear();
@@ -1160,30 +1366,13 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     Vec airMass=unit(v.body.foot)*(planet.radius/4900.)+Vec{.0023*clock,.0003*clock,.00066*clock};
     sky.set("convection",smooth(-.46,.35,noise(airMass,planet.seed+774)));
     texture(0, noiseMap);
-    // A storm is a bank above its ground footprint, visible from outside
-    // the rain. Avoid changing the whole sky when the player crosses it.
-    Forecasts background;
-    const double radius = forecastRadius(planet);
-    int bankCount = 0;
-    for (const auto& front : v.fronts) {
-        if (!front.moving()) {
-            background.push_back(front);
-            continue;
-        }
-        const double strength = frontStrength(front,clock);
-        Vec delta = (frontCenter(planet,front,clock)-unit(v.body.foot))*(planet.radius/radius);
-        if (strength<=0 || delta.length2()>16.) continue;
-        Vec local = chart.axes.local(delta);
-        sky.set(("rainBanks["+std::to_string(bankCount++)+"]").c_str(),
-                Vec{local.x,local.z,strength*(front.kind==3 ? 1. : .65)});
-    }
-    sky.set("bankCount",bankCount);
-    sky.set("baseRain",weatherAt(planet,background,v.body.foot,clock).x);
+    projectForecast(v);
+    sky.set("baseRain",weather.x);
     const auto localClimate=planet.continents && planet.ocean ? sample(planet,unit(v.body.foot)) : Sample{};
     const double sandAir=localClimate.dune;
     const double humidAir=smooth(.39,.68,localClimate.heat)*smooth(.51,.78,localClimate.moisture);
     sky.set("sandAir",sandAir);
-    sky.set("coverage",cloudCover(planet,background,v.body.foot,clock));
+    sky.set("coverage",cloudCover(planet,v.fronts,v.body.foot,clock));
     sky.set("grain", 0);
     texture(4, cloudMap);
     sky.set("cloudMap", 4);
@@ -1199,7 +1388,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     texture(8, shadows[prior][1].depth);
     scene.set("oldNearMap", 7);
     scene.set("oldFarMap", 8);
-    scene.set("shadowMix", shadowBlend ? std::clamp((clock - lastLight) / interval, 0., 1.) : 1.);
+    const double shadowWeight=shadowBlend ? std::clamp((clock - lastLight) / interval, 0., 1.) : 1.;
+    scene.set("shadowMix",shadowWeight);
     for (int j = 0; j < 2; ++j) {
         Vec direction = shadowDirs[j ? shadowIndex : prior], right = unit(cross(direction, {0, 1, 0}));
         scene.set(j ? "currentSun" : "previousSun", direction);
@@ -1214,6 +1404,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                       furniture.lightAt(screenLights[i], clock));
     scene.set("grain", 0);
     scene.set("alpineAir",double(alpineAir));
+    scene.set("broadShadows",planet.basin && !planet.regional ? 1 : 0);
     scene.set("sandAir",sandAir);
     scene.set("humidAir",humidAir);
     scene.set("snowFraction",snowFraction);
@@ -1340,6 +1531,17 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // depth from the foreground first so hidden terrain skips stage lighting.
     const bool crowdFirst=!v.studio && !concert.fixtures.empty() && !concert.bears.empty();
     if (!v.studio && !crowdFirst) terrain[active].draw();
+    if (!v.studio && basinSurface.count) {
+        // Reuse the prior sun map for one pass on 16-sampler hardware.
+        // Moving shadows remain available when driving into the dunes.
+        texture(8,sandShadow->depth);
+        scene.set("shadowMix",1.);
+        scene.set("detailPass",1);
+        basinSurface.draw();
+        scene.set("detailPass",0);
+        texture(8,shadows[prior][1].depth);
+        scene.set("shadowMix",shadowWeight);
+    }
     if (crowdFirst) people.draw();
     drawObjects(Clip::camera(v,chart,aspect));
     if (crowdFirst) terrain[active].draw();
@@ -1415,6 +1617,24 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         if (CheckFramebufferStatus(framebuffer)!=0x8CD5)
             throw std::runtime_error("Incomplete OpenXR eye framebuffer");
     }
+    // Shorelines are constructed by finish, after the scene depth pass.
+    // Resolve at display resolution, once per eye, before drawing the UI.
+    if (state.aa==2) {
+        BindFramebuffer(framebuffer,resolveTarget);
+        if (w!=resolveWidth || h!=resolveHeight) {
+            texture(0,resolved);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,clampEdge);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
+            FramebufferTexture2D(framebuffer,0x8CE0,GL_TEXTURE_2D,resolved,0);
+            if (CheckFramebufferStatus(framebuffer)!=0x8CD5)
+                throw std::runtime_error("Unable to create anti-aliasing target");
+            resolveWidth=w;
+            resolveHeight=h;
+        }
+    }
     glViewport(0, 0, w, h);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -1424,7 +1644,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     texture(4,riverMap);
     finish.set("riverMap",4);
     finish.set("riverRegion",riverRegion);
-    finish.set("aa", lensEye ? 1 : state.aa);
+    finish.set("aa", state.aa);
+    finish.set("supersample",supersample ? 1 : 0);
     project(finish, v, aspect);
     if (v.studio) finish.set("radius",0.);
     texture(2, noiseMap);
@@ -1432,6 +1653,56 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     const Vec optical= lensEye ? projected.offset : v.eye();
     finish.set("altitude", optical.length() - planet.radius);
     finish.set("radial", chart.axes.local(unit(optical)));
+    // Rank the condensation sites independently of the view direction.
+    // Feather the last plume out as another becomes more prominent.
+    struct Plume { double amount=0.; const RidgeSite* site=nullptr; };
+    std::array<Plume,9> banks{};
+    if(!v.studio && planet.ocean && (planet.weather!=1 || !v.fronts.empty())) {
+        for(const auto& ridge:ridges) {
+            const double moisture=cloudCover(planet,v.fronts,ridge.peak,clock);
+            if(moisture<.31) continue;
+            const double ridgeDistance=(v.body.foot-ridge.peak).length();
+            double passing=noise(unit(ridge.peak)*(planet.radius/503.)+
+                                 Vec{.007*clock,0.,.0027*clock},planet.seed+1827);
+            double supply=.72*moisture+.36*ridge.moisture+.26*passing-.09*ridge.variation;
+            double amount=smooth(.42,.89,supply)*(.29+.71*ridge.lift)*(.76+.24*ridge.variation)*
+                          (1.-smooth(2140.,3290.,ridgeDistance))*smooth(.31,.59,moisture);
+            if(amount<=banks.back().amount) continue;
+            size_t index=banks.size()-1;
+            while(index && amount>banks[index-1].amount) {
+                banks[index]=banks[index-1];
+                --index;
+            }
+            banks[index]={amount,&ridge};
+        }
+    }
+    int plumes=0;
+    for(size_t i=0;i+1<banks.size() && banks[i].site;++i) {
+        auto& ridge=*banks[i].site;
+        double amount=banks[i].amount*smooth(0.,.095,banks[i].amount-banks.back().amount);
+        if(amount<.004) continue;
+        auto slot="["+std::to_string(plumes++)+"]";
+        const auto axes=northFrame(unit(ridge.peak));
+        finish.set(("peakSite"+slot).c_str(),chart.toLocal(ridge.peak));
+        finish.set(("peakWind"+slot).c_str(),chart.axes.local(axes.x*(-.922)-axes.z*.387));
+        finish.set(("peakAir"+slot).c_str(),Vec{amount,ridge.variation,ridge.lift});
+    }
+    finish.set("peakCount",plumes);
+    texture(5,cloudMap);
+    finish.set("peakNoise",5);
+    texture(6,forecastMap);
+    finish.set("weatherCells",6);
+    texture(7,dustMap);
+    finish.set("dustCells",7);
+    finish.set("hasDust",dustNearby && !v.studio ? 1 : 0);
+    if(dustNearby) {
+        finish.set("dustOrigin",optical);
+        finish.set("dustX",chart.axes.x);
+        finish.set("dustY",chart.axes.y);
+        finish.set("dustZ",chart.axes.z);
+    }
+    finish.set("frontMap",Vec{1./(forecastRadius(planet)*forecastSpacing*forecastSize),
+                               forecastTime<0. ? -1. : (clock-forecastTime)/forecastInterval,1./(dustSpacing*dustSize)});
     texture(0, screen[0]);
     texture(1, screen[1]);
     finish.set("sceneTex", 0);
@@ -1462,24 +1733,43 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     }
     BindVertexArray(emptyVAO);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (state.aa==2) {
+        BindFramebuffer(framebuffer,lensEye ? eyeTarget : 0);
+        edges.use();
+        texture(0,resolved);
+        edges.set("composite",0);
+        glDrawArrays(GL_TRIANGLES,0,3);
+    }
     texture(3,foliageMap);
     glEnable(GL_BLEND);
     // A flake a metre from the eye is in front of distant fog, even
     // when the pixel behind it is sky. Compare against resolved scene
     // depth after aerial perspective, then blend at output resolution.
     double level = optical.length() - planet.radius;
-    if (!v.studio && (rain > .01 || sprayCount || puffCount || (planet.ocean && level < .25))) {
+    const bool sand=weather.z>.01 && (!planet.ocean || level>0.) && !v.insideCabin();
+    if (!v.studio && (sand || rain > .01 || sprayCount || puffCount || (planet.ocean && level < .25))) {
         particles.use();
         project(particles, v, aspect);
         texture(6, shelter.depth);
         particles.set("shelter", 6);
-        particles.set("pixelScale", (lensEye ? lensEye->top-lensEye->bottom : 2.*viewScale)/h);
+        particles.set("pixelScale", (lensEye ? lensEye->top-lensEye->bottom : 2.*viewScale*v.lens)/h);
         particles.set("altitude", level);
         particles.set("radial", chart.axes.local(unit(optical)));
         BindVertexArray(emptyVAO);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         particles.set("viewport",Vec{double(w),double(h),0.});
         particles.set("depthTex",1);
+        if (sand) {
+            // A repeating world-space volume. Both eyes see the same grains,
+            // even across a change of the terrain mesh's floating origin.
+            particles.set("water",4);
+            particles.set("sandEye",Vec{remainder(optical.x,22.),remainder(optical.y,22.),remainder(optical.z,22.)});
+            particles.set("sandX",chart.axes.x);
+            particles.set("sandY",chart.axes.y);
+            particles.set("sandZ",chart.axes.z);
+            particles.set("sandLift",level-sample(planet,unit(optical)).height);
+            glDrawArrays(GL_TRIANGLES,0,6*10800);
+        }
         if (rain > .01 && (!planet.ocean || level > -.25)) {
             particles.set("snowFraction", snowFraction);
             particles.set("water", 0);
@@ -1524,6 +1814,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     cameraDepth(false);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     ActiveTexture(texture0);
+    // Read the same frame before drawing names and menus. The player still
+    // sees the normal interface and we do not need another scene pass.
+    if (scenePhoto && !lensEye) ui.screenshot(w,h,*scenePhoto);
     const bool desktopTags = !lensEye && ((state.showTags && !v.visitors.empty()) ||
                                          !state.speech.empty() || !ui.bubbles.empty());
     if (state.page == Page::Play && planet.avatars && (desktopTags || !state.speaking.empty()))

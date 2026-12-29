@@ -111,6 +111,9 @@ void buttress(Mesh& m, Vec base, Vec out, double h, Vec bark, double rise, doubl
 
 void broadClimateTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm form) {
     bool near=dist<26., med=dist<57.;
+    // Keep the same seeded forks and individual crowns through the middle
+    // distance. Spend fewer triangles on the tubes as they narrow on screen.
+    bool compact=dist>98.;
     bool olive=form==TreeForm::Olive, savanna=form==TreeForm::Acacia;
     bool kapok=form==TreeForm::Kapok, tidal=form==TreeForm::Mangrove;
     Dice tree{seed};
@@ -128,7 +131,7 @@ void broadClimateTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, T
     Vec fork=base+(up*trunkH+wind*tree.range(.018,.094))*h;
     Vec bend=wind*(h*(kapok?.035:olive?.16:.095));
     limb(m,bark,foot,middle-bend,middle+bend*1.34,fork,width,width*.64,
-         near?13:med?8:5,near?9:4,surface);
+         compact?3:near?13:med?8:5,compact?3:near?9:4,surface);
     if (olive && med) {
         // Two ridges twist forward and split below the first fork.
         for (int k:{-1,1}) {
@@ -149,7 +152,7 @@ void broadClimateTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, T
             Vec end=base+(d*root.range(.22,.49)-up*.132)*h;
             Vec a=start+(d*.23+up*.017+side*.053)*h;
             Vec c=end+(up*.36-d*.11)*h;
-            limb(m,bark,start,a,c,end,h*.021,h*.006,near?7:4,near?7:3,Bark);
+            limb(m,bark,start,a,c,end,h*.021,h*.006,compact?3:near?7:4,compact?2:near?7:3,Bark);
             if (med) {
                 Vec branch=curve(start,a,c,end,.53);
                 Vec toe=end+(side*.139+d*.042)*h;
@@ -172,12 +175,12 @@ void broadClimateTree(Mesh& m, Vec base, double h, uint32_t seed, double dist, T
         Vec a=fork+(out*(reach*(savanna?.32:.24))+side*h*b.range(-.083,.083)+up*h*(savanna?.126:.132));
         Vec c=top-out*(reach*.09)-up*h*(savanna?.228:.194);
         double thickness=width*(olive?.39:savanna?.55:.50);
-        limb(m,bark*1.09,joint,a,c,top,thickness,h*.005,near?8:4,near?7:3,surface);
+        limb(m,bark*1.09,joint,a,c,top,thickness,h*.005,compact?3:near?8:4,compact?2:near?7:3,surface);
         double radius=h*(kapok?.171:savanna?.27:.236)*b.range(.86,1.14);
         double depth=savanna?.367:kapok?.693:.9;
         Vec tint=green*b.range(.81,1.19);
         auto start=m.vertices.size();
-        crown(m,top,radius,tint,hash32(seed+31*i),dist,depth);
+        crown(m,top,radius,tint,hash32(seed+31*i),dist,depth,compact);
         // Flatten only the foliage. The sunlit umbrella is much thinner
         // than its span, and the open space below exposes long, low forks.
         double aspect=savanna?.43:kapok?.72:olive?.82:.84;

@@ -295,11 +295,12 @@ struct Headset::Impl {
             if (held) *held=pressed;
             return pressed && state.changedSinceLastSync;
         };
-        auto trigger=[&](XrAction action) {
+        auto trigger=[&](XrAction action,bool& available) {
             read.action=action;
             auto state=structure<XrActionStateFloat>(XR_TYPE_ACTION_STATE_FLOAT);
             check(xrGetActionStateFloat(session,&read,&state),"trigger");
-            return state.isActive ? std::clamp((state.currentState-.05)/.95,0.,1.) : 0.;
+            available=state.isActive!=XR_FALSE;
+            return available ? std::clamp((state.currentState-.05)/.95,0.,1.) : 0.;
         };
         auto stick=[&](XrAction action) {
             read.action=action;
@@ -316,8 +317,8 @@ struct Headset::Impl {
         const auto rotation=stick(turn);
         out.turnX=rotation.x;
         out.turnY=rotation.y;
-        out.throttle=trigger(accelerate);
-        out.brake=trigger(brake);
+        out.throttle=trigger(accelerate,out.throttleActive);
+        out.brake=trigger(brake,out.brakeActive);
         out.focused=true;
         out.pack=button(pack,&out.packHeld);
         out.jump=button(jump,&out.up);

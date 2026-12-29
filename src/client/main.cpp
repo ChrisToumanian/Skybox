@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "basin.hpp"
 #include "venue.hpp"
 #include "car_entry.hpp"
 #include "wheels.hpp"
@@ -99,8 +100,11 @@ struct Window {
             h = std::min(h, sh - 125);
         }
         RECT r{0, 0, w, h};
-        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-        hwnd = CreateWindow(wc.lpszClassName, L"Skybox", WS_OVERLAPPEDWINDOW, (sw - w) / 2,
+        // A framed window is clamped to the monitor's working height by
+        // Windows, which changes the aspect ratio of tall gallery captures.
+        DWORD style=hidden ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+        AdjustWindowRect(&r, style, FALSE);
+        hwnd = CreateWindow(wc.lpszClassName, L"Skybox", style, (sw - w) / 2,
                             std::max(0, (sh - h - 54) / 2), r.right - r.left, r.bottom - r.top, nullptr,
                             nullptr, instance, owner);
         if (!hwnd)
@@ -265,7 +269,9 @@ class Game {
     std::string sessionName;
     std::unique_ptr<Channel> net;
     std::future<std::unique_ptr<Channel>> connecting;
-    bool keys[256]{}, quit = false, snap = false, welcome = false, testing = false;
+    bool keys[256]{}, quit = false, welcome = false, testing = false;
+    enum class Photo { Off, Frame, Scene };
+    Photo snap = Photo::Off;
     double elapsed = 0, packetTime = 0, pingTime = 0, notice = 0;
     double epoch = now(), lastLook = 0;
     bool checkFloor = true;
@@ -314,6 +320,8 @@ class Game {
     uint32_t sequence = 0;
     std::deque<Motion> pending;
     double pickYaw = 0, pickPitch = 0;
+    std::optional<Vec> pickOffset;
+    bool cameraBuild=false;
     bool turning = false, scrolling = false;
     UINT cameraButton = 0;
     HCURSOR handHover = nullptr;
@@ -535,7 +543,7 @@ class Game {
     }
     void clearInput() {
         if (ui.floatingSettings) {
-            ui.floatingSettings=ui.audioPage=ui.keyPage=ui.vrPage=false;
+            ui.floatingSettings=ui.graphicsPage=ui.audioPage=ui.keyPage=ui.vrPage=false;
             ui.naming=ui.editing=ui.selectAll=false;
             ui.picking=ui.dropdown=-1;
         }
@@ -667,6 +675,17 @@ class Game {
                     std::string address;
                     if (row >> address && address.size() <= 259 && validAddress(address))
                         lastServer = address;
+                } else if (format == "vegetation" || format == "vegetation2") {
+                    int ground,trees;
+                    if (row >> ground >> trees) {
+                        // Move legacy defaults to the middle, preserving custom values.
+                        auto setting=[&](int value) {
+                            return format=="vegetation" && value==100 ? UiState::vegetationDefault :
+                                   std::clamp(value,0,UiState::vegetationMax);
+                        };
+                        ui.groundDensity=setting(ground);
+                        ui.treeVisibility=setting(trees);
+                    }
                 } else if (format == "view" || format == "view2") {
                     int steps;
                     bool full, radar, snapGrid;
@@ -707,6 +726,7 @@ class Game {
              << vrOptions.turnDegrees << ' ' << vrOptions.smoothing;
         file << "\naudio " << std::quoted(audioDevices[0]) << ' ' << std::quoted(audioDevices[1]);
         if (!lastServer.empty()) file << "\nserver " << lastServer;
+        file << "\nvegetation2 " << ui.groundDensity << ' ' << ui.treeVisibility;
         file << "\nview2 " << preferFullscreen << ' ' << ui.radar << ' '
              << preferSnap << ' ' << preferredZoom << ' ' << ui.brushRadius;
         file << '\n';
@@ -764,6 +784,7 @@ class Game {
         auto wardrobe = ui.wardrobe;
         auto look = ui.look;
         int aa = ui.aa;
+        const int ground=ui.groundDensity, trees=ui.treeVisibility;
         bool showTags = ui.showTags;
         auto player = ui.player;
         auto address = ui.address;
@@ -781,6 +802,8 @@ class Game {
         ui.look = look;
         ui.bindings = bindings;
         ui.aa = aa;
+        ui.groundDensity=ground;
+        ui.treeVisibility=trees;
         ui.address = address;
         ui.player = player;
         ui.showTags = showTags;
@@ -802,6 +825,27 @@ class Game {
             return false;
         const int number = std::stoi(port);
         return number > 0 && number <= 65535;
+    }
+    // Launch arguments are suggestions for the address field. Only a user
+    // action in the lobby may start the first connection, including in VR.
+    std::string initialAddress(int argc, const wchar_t* const* argv) const {
+        const bool local = argc > 1 && std::wstring(argv[1]) == L"--local";
+        if (!local) {
+            if (argc > 1) return fs::path(argv[1]).u8string();
+            if (!lastServer.empty()) return lastServer;
+        }
+        std::ifstream file{local && argc > 2 ? fs::path(argv[2]) : home().parent_path() / "world.yaml"};
+        std::string line, host = "127.0.0.1", port = "25565";
+        while (std::getline(file, line)) {
+            line = line.substr(0, line.find('#'));
+            line.erase(std::remove_if(line.begin(), line.end(),
+                       [](unsigned char c) { return isspace(c) || c == '\'' || c == '"'; }), line.end());
+            if (line.rfind("port:", 0) == 0) port = line.substr(5);
+            if (local && line.rfind("bind:", 0) == 0 && line.substr(5) != "0.0.0.0")
+                host = line.substr(5);
+        }
+        const auto address = host + ":" + port;
+        return validAddress(address) ? address : "127.0.0.1:25565";
     }
     void connect(bool retry = false) {
         if (connecting.valid())
@@ -873,11 +917,40 @@ class Game {
         }
         return true;
     }
+    // Only an explicit trip to the generated lookout changes the camera.
+    // Preserve ordinary spawns, saved positions, custom pins and VR views.
+    void frameBasin() {
+        if (headset || !basin::available(planet)) return;
+        const auto site=basin::lookout(planet);
+        if ((view.body.axes.y-site.axes.y).length2()>1.e-16 ||
+            (view.body.axes.x-site.axes.x).length2()>1.e-16) return;
+        zoomSteps=0;
+        zoom=0.;
+        view.cameraOffset={};
+        view.lens=1./basin::magnification;
+        view.pitch=basin::pitch;
+    }
+    bool addFoliageRule(std::istream& data) {
+        FoliageRule r;
+        if (!(data>>r.species>>r.biomes>>r.spawnrate>>r.size>>r.color>>r.card) ||
+            !(((r.species>=0 && r.species<16) || (r.species>=34 && r.species<=41) ||
+               (r.species>=44 && r.species<=53)) &&
+              r.biomes>=1 && r.biomes<=habitatBits && r.spawnrate>=0 &&
+              r.spawnrate<=((r.species<16 || (r.species>=44 && r.species<=50)) ? 100 : 2000) &&
+              r.size>=.25 && r.size<=3. && r.color<=0xffffff && r.card>=0 && r.card<8 &&
+              planet.foliageRules.size()<materialCount)) return false;
+        if (!(data>>r.silhouette) || !r.assignLayer(planet.foliageRules.size())) return false;
+        planet.foliageRules.push_back(std::move(r));
+        return true;
+    }
     bool receive(const std::string& line) {
         std::istringstream data(line);
         std::string key;
         data >> key;
-        if (key == "WELCOME" && !welcome) {
+        if ((key == "WELCOME" || key == "WELCOME_BASIN" || key == "WELCOME_RELIEF" || key == "WELCOME_RELIEF2") && !welcome) {
+            planet.regional = key == "WELCOME_BASIN";
+            planet.earlyRelief = key == "WELCOME_RELIEF";
+            planet.basin = planet.regional || planet.earlyRelief || key == "WELCOME_RELIEF2";
             Vec foot, east;
             int version;
             if (!(data >> version >> planet.seed >> planet.radius >> planet.walk >> planet.sprint >>
@@ -957,7 +1030,10 @@ class Game {
             if (!d.weatherChanged) d.weather = weatherChoice(planet,view.fronts,view.body.foot,now()-epoch);
             if (!d.changed && !d.sliding)
                 d.minute = localMinute();
-        } else if (key == "PLANET") {
+        } else if (key == "PLANET" || key == "PLANET_BASIN" || key == "PLANET_RELIEF" || key == "PLANET_RELIEF2") {
+            planet.regional = key == "PLANET_BASIN";
+            planet.earlyRelief = key == "PLANET_RELIEF";
+            planet.basin = planet.regional || planet.earlyRelief || key == "PLANET_RELIEF2";
             Vec foot, east;
             if (!(data >> transition >> planet.seed >> foot >> east >> planet.continents >> std::quoted(ui.worldName)) || !transition || !visuals.open(ui.worldName) ||
                 !(fabs(foot.length() - planet.radius) < 500 && fabs(east.length() - 1) < .001 &&
@@ -965,6 +1041,7 @@ class Game {
                 return false;
             planet.climate=false;
             if (data>>std::ws && !data.eof() && !(data>>planet.climate)) return false;
+            if (planet.basin && !(planet.ocean && planet.continents && planet.climate)) return false;
             renderer->newGarden();
             planet.terrain.reset();
             ui.terrainReady=false;
@@ -1073,6 +1150,8 @@ class Game {
                 if (!(data>>planet.climate)) return false;
                 styleCapable=bool(data>>capability) && capability=="STYLE";
             }
+            cameraBuild=styleCapable && bool(data>>capability) && capability=="CAMERA";
+            if (planet.basin && !(planet.ocean && planet.continents && planet.climate)) return false;
             ui.gridSnap = ui.canSnap && preferSnap;
             planet.foliageRules.clear();
             bearing.reset();
@@ -1317,6 +1396,7 @@ class Game {
             restGoal = 0;
             lastStance = supportNormal = {};
             view.pitch = zoomSteps ? -.32 : -.125;
+            if (name=="Basin") frameBasin();
             view.fade = 0;
             view.hit = {};
             if (brushing) drop();
@@ -1380,12 +1460,13 @@ class Game {
                     if (ui.page == Page::Build && !ui.tool && !ui.sculpting()) {
                         // A length edit can put the midpoint well out of reach.
                         // Prefer the selected contact, then try the new bounds.
-                        Vec eye = view.body.eye();
+                        const Vec eye=buildOffset() ? aimCamera().eye() : view.body.eye();
                         for (Vec point : {eye + view.body.axes.forward(pickYaw, pickPitch),
                                           b.center, b.closestPoint(eye)}) {
                             auto v = view.body.axes.local(unit(point - eye));
                             auto yaw = atan2(v.x, -v.z), pitch = asin(std::clamp(v.y, -1., 1.));
-                            auto hit = aim(view.body, yaw, pitch, planet, blocks, cell, std::max(reach, 7.));
+                            auto hit=pickSurfaceFrom(view.body,eye,view.body.axes.forward(yaw,pitch),
+                                                    planet,blocks,editReach,nullptr,true);
                             if (hit.target == b.id) {
                                 selectObject(b, yaw, pitch, hit.point);
                                 break;
@@ -1408,16 +1489,7 @@ class Game {
         } else if (wildCapable && key=="GROWTH_RESET") {
             planet.foliageRules.clear();
         } else if (wildCapable && key=="GROWTH") {
-            FoliageRule r;
-            if (!(data>>r.species>>r.biomes>>r.spawnrate>>r.size>>r.color>>r.card) ||
-                !(((r.species>=0 && r.species<16) || (r.species>=34 && r.species<=41) ||
-                   (r.species>=44 && r.species<=53)) &&
-                  r.biomes>=1 && r.biomes<=habitatBits && r.spawnrate>=0 &&
-                  r.spawnrate<=((r.species<16 || (r.species>=44 && r.species<=50)) ? 100 : 2000) &&
-                  r.size>=.25 && r.size<=3. && r.color<=0xffffff && r.card>=0 && r.card<8 &&
-                  planet.foliageRules.size()<materialCount)) return false;
-            if (!(data>>r.silhouette) || !r.assignLayer(planet.foliageRules.size())) return false;
-            planet.foliageRules.push_back(std::move(r));
+            return addFoliageRule(data);
         } else if (wildCapable && key=="GROWTH_END") {
             renderer->updateGrowth(planet);
         } else if (key == "RESTORE_PLANT" && canUndo) {
@@ -1636,8 +1708,7 @@ class Game {
                 return;
             }
             if (line == "RESTART " || line == "SHUTDOWN ") {
-                menu(line == "RESTART " ? "Server restarting..." : "Server stopped.");
-                if (line == "RESTART ") connect(true);
+                menu(line == "RESTART " ? "Server restarting. Choose Continue when it's ready." : "Server stopped.");
                 return;
             }
             if (!receive(line)) {
@@ -1657,18 +1728,34 @@ class Game {
             pingTime = now();
         }
     }
-    double lastStorm = -1, nextStorm = 0;
+    double lastStorm = -1, nextStorm = 0, nextWindCheck = 0;
+    bool underRoof = false, closedCabin = false;
+    std::optional<Vec> weatherEye;
+    // Use the same presented camera as the rain and dust, including while
+    // the character enters a car or switches to a passenger's viewpoint.
+    void weatherCamera(const View& shown) {
+        const Vec eye=shown.self.ownEyes ? shown.self.eyeAnchor : shown.eye();
+        if (!weatherEye || (eye-*weatherEye).length2()>4. || closedCabin!=shown.insideCabin()) {
+            nextWindCheck=0;
+            underRoof=false;
+        }
+        weatherEye=eye;
+        closedCabin=shown.insideCabin();
+    }
     Vec stormOrigin;
     std::vector<Strike> thunderQueue;
     void resetStorm() {
         lastStorm = -1;
         nextStorm = 0;
+        nextWindCheck = 0;
+        underRoof = closedCabin = false;
+        weatherEye.reset();
         thunderQueue.clear();
         view.flashes.clear();
     }
     void updateStorm() {
         double t = view.seconds;
-        Vec ear = view.body.eye();
+        Vec ear = weatherEye.value_or(view.eye());
         if (lastStorm < 0) lastStorm = t;
         if (t >= nextStorm || (ear-stormOrigin).length2()>2500) {
             view.flashes = strikes(planet,view.fronts,ear,t);
@@ -1683,7 +1770,7 @@ class Game {
             if (t < strike.arrival(ear)) return false;
             Vec right = view.body.axes.world({cos(view.yaw),0,sin(view.yaw)});
             if (t-strike.time < 5)
-                sound.thunder(strike.distance(ear),dot(unit(strike.ground-ear),right),strike.seed);
+                sound.thunder(strike.distance(ear),dot(unit(strike.ground-ear),right),strike.seed,closedCabin);
             return true;
         });
         thunderQueue.erase(end,thunderQueue.end());
@@ -1764,8 +1851,8 @@ class Game {
                 if (pad.rightVehicle) button(ActionSlot+2);
             }
             if (pad.lookX || pad.lookY) {
-                view.yaw=remainder(view.yaw+pad.lookX*dt*2.75,6.28318530718);
-                view.pitch=std::clamp(view.pitch+pad.lookY*dt*1.98,-1.51,1.51);
+                view.yaw=remainder(view.yaw+pad.lookX*dt*2.75*view.lens,6.28318530718);
+                view.pitch=std::clamp(view.pitch+pad.lookY*dt*1.98*view.lens,-1.51,1.51);
             }
         }
         view.self.useLight(ui.flash,dt);
@@ -1775,7 +1862,16 @@ class Game {
         }
         bool audible = ui.page == Page::Play || ui.buildMode();
         bool submerged = planet.ocean && view.body.eye().length() < planet.radius;
-        sound.ambience(dt, audible, submerged);
+        const Vec ear=weatherEye.value_or(view.eye());
+        const bool earUnderwater=planet.ocean && ear.length()<planet.radius;
+        const double dust = audible && !earUnderwater ? renderer->localDust() : 0.;
+        const double rain = audible && !earUnderwater ? renderer->localRain() : 0.;
+        if (!closedCabin && (dust>.01 || rain>.01) && view.seconds>=nextWindCheck) {
+            nextWindCheck = view.seconds+.18;
+            const auto roof=pickSurface(planet,blocks,ear,unit(ear),30.,nullptr,true);
+            underRoof=roof.valid && roof.target!=boatId;
+        } else if(dust<=.01 && rain<=.01) underRoof=false;
+        sound.ambience(dt,audible,earUnderwater,dust,dustGust(view.seconds),underRoof || closedCabin,rain);
         // A held S stops the car. Reverse requires releasing it and pressing
         // again from rest, including after a correction from the host.
         if (!ui.drivingCar || !(keys[ui.physical('S')] || pad.brake>0.)) braking=false;
@@ -2001,7 +2097,7 @@ class Game {
         }
         view.fade = std::clamp(view.fade + dt * (active ? 6. : -4.7), 0., 1.);
     }
-    void draw() {
+    void draw(const fs::path* scenePhoto=nullptr) {
         if (ui.mapOpen()) {
             if (ui.floatingMap && now()>=mapMarkerAt) {
                 mapMarkerAt=now()+.20;
@@ -2125,8 +2221,12 @@ class Game {
                 shown.self.eyeAnchor=shown.eye()+shown.self.tracking.offset;
             }
         }
-        else director.play(shown,blocks);
-        renderer->draw(shown, blocks, win.w, win.h, ui);
+        else {
+            director.play(shown,blocks);
+            if (director.selected) shown.cockpit=false;
+        }
+        weatherCamera(shown);
+        renderer->draw(shown, blocks, win.w, win.h, ui, scenePhoto);
         for (auto& pose:poses) *pose.first=pose.second;
     }
     // Build-only picking, previews and edits.
@@ -2155,8 +2255,8 @@ class Game {
             result.foot=result.foot+rigAxes(view.body.axes,snapYaw).world(stereo.head.offset);
         return result;
     }
-    // Cast through the screen pixel from the follow camera. Recheck the
-    // contact from the player's eye, exactly as the server validates it.
+    // The screen ray starts at the follow camera. A controller points
+    // from its tracked hand, independently of the headset view.
     Body aimCamera() const {
         Body c=camera();
         if (presenting && ui.space.active) c.foot=c.foot+(ui.space.source-c.eye());
@@ -2168,8 +2268,20 @@ class Game {
         Vec f = axes.forward(view.yaw, view.pitch);
         Vec r = axes.world({cos(view.yaw), 0, sin(view.yaw)});
         Vec u = cross(r, f);
-        return unit(f + r * ((2 * ui.mx - win.w) * viewScale / win.h) +
-                    u * ((win.h - 2 * ui.my) * viewScale / win.h));
+        const double slope = viewScale * view.lens;
+        return unit(f + r * ((2 * ui.mx - win.w) * slope / win.h) +
+                    u * ((win.h - 2 * ui.my) * slope / win.h));
+    }
+    // Send the orbit offset in the avatar's frame alongside the original
+    // ray. The host can reconstruct the visible face and cap player reach
+    // independently of zoom. Older hosts still expect an eye-space ray.
+    std::optional<Vec> buildOffset() const {
+        if (!cameraBuild || presenting || boatId || view.self.bench) return {};
+        return view.body.axes.local(aimCamera().eye()-view.body.eye());
+    }
+    template<class... Args> void sendBuild(const std::optional<Vec>& offset,const Args&... args) {
+        if(offset) net->sendLine(args...,"CAMERA",*offset);
+        else net->sendLine(args...);
     }
     void updateBrush(bool press=false) {
         view.brushCenter.reset();
@@ -2178,14 +2290,15 @@ class Game {
         // into the camera ray or drops away. Turning or walking retargets it.
         const Vec ray=cursorRay(), foot=unit(view.body.foot)*planet.radius;
         if (!brushing || (brushRay-ray).length2()>1.e-10 || (brushFoot-foot).length2()>.0004) {
-            const Hit hit=pickSurface(planet,blocks,aimCamera().eye(),ray,zoom+editReach);
+            const Hit hit=pickSurfaceFrom(view.body,aimCamera().eye(),ray,planet,blocks,editReach);
             if (!hit.valid || hit.target) return;
             brushDirection=unit(hit.point);
             brushRay=ray;
             brushFoot=foot;
         }
         const Vec point=surface(planet,brushDirection);
-        if (!terrainVisible(planet,blocks,view.body.eye(),point)) return;
+        const auto offset=buildOffset();
+        if (!terrainVisibleFrom(view.body,offset ? aimCamera().eye() : view.body.eye(),planet,blocks,point)) return;
         view.brushCenter=point;
         if (press) {
             ++strokeId;
@@ -2198,7 +2311,7 @@ class Game {
             // it in place would only steepen the blended edge.
             if (!press && ui.terrainTool==int(TerrainTool::Flatten) && ui.brushRadius==lastBrushRadius &&
                 (brushDirection-lastBrushDirection).length()*planet.radius<.04*ui.brushRadius) return;
-            net->sendLine("SCULPT",ui.terrainTool,point,ui.brushRadius,strokeId);
+            sendBuild(offset,"SCULPT",ui.terrainTool,point,ui.brushRadius,strokeId);
             nextDab=t+.125;
             lastBrushDirection=brushDirection;
             lastBrushRadius=ui.brushRadius;
@@ -2209,8 +2322,7 @@ class Game {
         return (ui.material<tv || building(ui.material)) ? reach : 7.;
     }
     bool snapping() const { return ui.canSnap && ui.gridSnap && !joining(); }
-    // Pick from the hand (or follow camera) first. The server casts from the
-    // avatar eye, so use that second hit for both preview and commit.
+    // Fallback for interaction keys, tracked controllers and older hosts.
     Hit pointerContact(bool placing) const {
         const Body camera=aimCamera();
         const double range=pointerRange(placing)+(camera.eye()-view.body.eye()).length();
@@ -2221,6 +2333,16 @@ class Game {
                    planet,blocks,cell,range,ui.material);
     }
     bool pointerAim(double& yaw,double& pitch,bool placing,Hit& hit) const {
+        if (placing && buildOffset()) {
+            const Vec direction=cursorRay(), local=view.body.axes.local(direction);
+            yaw=atan2(local.x,-local.z);
+            pitch=asin(std::clamp(local.y,-1.,1.));
+            const int item=ui.material;
+            const double size=!structural(item) && (item<tv || building(item)) ? cell : 1.;
+            hit=aimFrom(view.body,aimCamera().eye(),direction,planet,blocks,size,placementReach,
+                        item,joining(),joining() ? std::nullopt : bearing,snapping() ? cell : 0.);
+            return hit.valid;
+        }
         const Hit contact=placing && presenting && vrContact ? *vrContact : pointerContact(placing);
         if (!contact.valid) return false;
         const double limit=pointerRange(placing);
@@ -2337,19 +2459,21 @@ class Game {
         const Vec eye=view.body.eye(), origin=aimCamera().eye(), ray=cursorRay();
         const double limit=editReach;
         const Block* preview=ui.page==Page::Edit ? &ui.edit.preview : nullptr;
-        auto contact=pickSurface(planet,blocks,origin,ray,zoom+limit,preview,true);
+        const bool fromCamera=buildOffset().has_value();
+        auto contact=pickSurfaceFrom(view.body,origin,ray,planet,blocks,limit,preview,true);
         const bool clearing=!ui.hasBlocks || ui.labels[2]!="-";
         // The target under the edit cursor wins over wild vegetation.
         // A foreground branch must not steal a placed object's delete click.
         if (removing && !contact.target && clearing && renderer->canClearPlant()) {
-            const auto ground=pickSurface(planet,blocks,origin,ray,zoom+7.,preview);
+            const double plantReach=fromCamera ? editReach : 7.;
+            const auto ground=pickSurfaceFrom(view.body,origin,ray,planet,blocks,plantReach,preview);
             const double distance=(ground.point-origin).length();
             const auto plant=renderer->pickPlant(eye,origin,ray,distance);
             if (plant.id) {
                 Vec delta=plant.point-eye;
                 double d=delta.length();
-                if (d<=.001 || d>7.01 ||
-                    (d>.035 && pickSurface(planet,blocks,eye,delta/d,d-.035).valid)) return {};
+                if (d<=.001 || d>plantReach+.01 ||
+                    (!fromCamera && d>.035 && pickSurface(planet,blocks,eye,delta/d,d-.035).valid)) return {};
                 return {0,plant};
             }
         }
@@ -2364,20 +2488,21 @@ class Game {
         // Aim at the object on the server, including when its unsaved
         // preview has moved away from the originally selected face.
         const bool selected=preview && preview->id==piece.id;
-        Vec delta=(selected ? ui.edit.pickedPoint : contact.point)-eye;
+        const Vec source=fromCamera ? origin : eye;
+        Vec delta=(selected ? ui.edit.pickedPoint : contact.point)-source;
         if (delta.length2()<1.e-8) return {};
         const Vec direction=unit(delta);
         const double range=editReach;
-        auto actual=pickSurface(planet,blocks,eye,direction,range,nullptr,true);
+        auto actual=pickSurfaceFrom(view.body,source,direction,planet,blocks,range,nullptr,true);
         if (actual.target!=piece.id || (!selected && (actual.point-contact.point).length2()>=.0025)) return {};
         auto local=view.body.axes.local(direction);
         return {piece.id,{},atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),actual.point};
     }
     void removePick(const BuildPick& target) {
         if (target.plant.id)
-            net->sendLine("UPROOT",target.plant.id,target.plant.point);
+            sendBuild(buildOffset(),"UPROOT",target.plant.id,target.plant.point);
         else if (target.object && targetedRemove)
-            net->sendLine("ACT",1,target.yaw,target.pitch,ui.material,"TARGET",target.object);
+            sendBuild(buildOffset(),"ACT",1,target.yaw,target.pitch,ui.material,"TARGET",target.object);
         else if (target.object)
             net->sendLine("ACT",1,target.yaw,target.pitch,ui.material);
     }
@@ -2394,7 +2519,8 @@ class Game {
             if (cameraButton==WM_RBUTTONDOWN && pressedBuild) {
                 if (turning || !overPress(ui.mx,ui.my) || !buildPointerFree() ||
                     (pressedBuild.object && !pressedBuild.same(pickBuild(false))) ||
-                    (pressedBuild.plant.id && (pressedBuild.plant.point-view.body.eye()).length2()>49.14))
+                    (pressedBuild.plant.id && (pressedBuild.plant.point-view.body.eye()).length()>
+                     (buildOffset() ? editReach : 7.01)))
                     pressedBuild={};
                 else glyph=CursorGlyph::Trash;
             }
@@ -2424,8 +2550,9 @@ class Game {
         if (!pointerAim(yaw,pitch,key==0,hit)) return;
         auto send = [&](auto... options) {
             auto commit=[&](auto... args) {
-                if (key==0 && snapping()) net->sendLine("ACT",key,yaw,pitch,ui.material,args...,"SNAP");
-                else net->sendLine("ACT",key,yaw,pitch,ui.material,args...);
+                auto offset=key==0 ? buildOffset() : std::nullopt;
+                if (key==0 && snapping()) sendBuild(offset,"ACT",key,yaw,pitch,ui.material,args...,"SNAP");
+                else sendBuild(offset,"ACT",key,yaw,pitch,ui.material,args...);
             };
             if (key==0 && bearing && !joining()) commit(options...,"TURN",*bearing);
             else commit(options...);
@@ -2482,7 +2609,7 @@ class Game {
                 if (sound.selectOutput(out)) outputFallback=false;
                 else if (out!=audioDevices[1]) {
                     ui.audioPage=true;
-                    ui.keyPage=false;
+                    ui.graphicsPage=ui.keyPage=false;
                     ui.audioIssue="Speaker unavailable. Choose a different output.";
                     return;
                 }
@@ -2490,7 +2617,7 @@ class Game {
             if (ui.micLive && mic!=audioDevices[0] && !sound.microphone(mic,true)) {
                 ui.micLive=false;
                 ui.audioPage=true;
-                ui.keyPage=false;
+                ui.graphicsPage=ui.keyPage=false;
                 ui.audioIssue="Microphone unavailable. Voice muted.";
                 return;
             }
@@ -2518,6 +2645,9 @@ class Game {
         ui.player = ui.draft;
         ui.showTags = ui.draftTags;
         ui.aa = ui.draftAA;
+        ui.groundDensity=ui.draftGroundDensity;
+        ui.treeVisibility=ui.draftTreeVisibility;
+        renderer->setVegetation({ui.groundDensity,ui.treeVisibility});
         ui.bindings = ui.draftKeys;
         ui.message.clear();
         if (rejoin) {
@@ -2544,6 +2674,7 @@ class Game {
         continueId = 0;
         pickYaw = yaw;
         pickPitch = pitch;
+        pickOffset = buildOffset();
         clearPreview();
         jumpPressed = false;
         ui.page = Page::Edit;
@@ -2654,11 +2785,11 @@ class Game {
             if (keepSelection)
                 continueId = e.source.id;
             if (!e.source.prop())
-                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
+                sendBuild(pickOffset,"EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
                               e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
                               -1,e.source.stretch,e.savedStretch);
             else
-                net->sendLine("EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
+                sendBuild(pickOffset,"EDIT", e.source.id, e.source.center, e.source.axes.x, e.source.axes.y,
                               e.savedOffset, e.savedRotation, e.savedTilt, pickYaw, pickPitch, e.preview.paint,
                               -2, e.source.size, e.savedSize,
                               e.preview.finish == e.source.finish ? -1 : 1 - e.preview.finish % 2);
@@ -2666,8 +2797,8 @@ class Game {
         endPreview(changed && keepSelection);
     }
     void mouseDelta(int x, int y) {
-        view.yaw = remainder(view.yaw + x * .00195, 6.28318530718);
-        view.pitch = std::clamp(view.pitch - y * .00195, -1.553, 1.553);
+        view.yaw = remainder(view.yaw + x * .00195 * view.lens, 6.28318530718);
+        view.pitch = std::clamp(view.pitch - y * .00195 * view.lens, -1.553, 1.553);
     }
     void setBuilding(bool enabled) {
         if (enabled) ui.space.hidden=false;
@@ -2797,11 +2928,11 @@ class Game {
             // deltas, with no wait for the tap timer or accumulated jump.
             return;
         }
-        double angle = dx*.004;
+        double angle = dx*.004*view.lens;
         if (cameraButton == WM_LBUTTONDOWN) orbit = remainder(orbit+angle,6.28318530718);
         else orbit = 0;
         view.yaw = remainder(view.yaw + angle,6.28318530718);
-        view.pitch = std::clamp(view.pitch-dy*.004,-1.553,1.553);
+        view.pitch = std::clamp(view.pitch-dy*.004*view.lens,-1.553,1.553);
     }
     void pointer(int x, int y) {
         if (ui.page == Page::Edit && ui.edit.handle >= 0) {
@@ -2813,6 +2944,8 @@ class Game {
             scrollList(ui, win.w, win.h, y);
         if (ui.environment() && ui.world.sliding)
             changeTime(ui, win.w, win.h, x);
+        if (ui.graphicsSlider!=None)
+            changeVegetation(ui,win.w,win.h,x);
         if (ui.panning) {
             if (ui.mapDragged)
                 panMap(ui, win.w, win.h, x - ui.mx, y - ui.my);
@@ -2833,6 +2966,7 @@ class Game {
         pressedObject = 0;
         pressedBuild = {};
         ui.panning = turning = scrolling = ui.world.sliding = false;
+        ui.graphicsSlider=None;
         cameraButton = 0;
         if (!middleWalk.held && GetCapture() == win.hwnd)
             ReleaseCapture();
@@ -3050,6 +3184,9 @@ class Game {
         ui.draft = ui.player;
         ui.draftTags = ui.showTags;
         ui.draftAA = ui.aa;
+        ui.draftGroundDensity=ui.groundDensity;
+        ui.draftTreeVisibility=ui.treeVisibility;
+        ui.graphicsPage=false;
         vrModeEdited=false;
         ui.draftVR=preferVR || bool(headset);
         ui.draftControls=vrOptions;
@@ -3063,6 +3200,31 @@ class Game {
         ui.editing = false;
     }
     void settingsButton(int id) {
+        if (id==GeneralTab || id==GraphicsTab) {
+            ui.graphicsPage=id==GraphicsTab;
+            ui.audioPage=ui.keyPage=ui.vrPage=ui.controllerPage=false;
+            ui.dropdown=ui.picking=-1;
+            ui.naming=ui.editing=ui.selectAll=false;
+            return;
+        }
+        if (ui.graphicsPage) {
+            if (id>=AntiAliasOff && id<=AntiAliasHigh) {
+                ui.draftAA=id-AntiAliasOff;
+                return;
+            }
+            if (id==GroundDensityBar || id==TreeVisibilityBar) {
+                ui.graphicsSlider=id;
+                if (!testing && !vrDispatch) SetCapture(win.hwnd);
+                changeVegetation(ui,win.w,win.h,ui.mx);
+                return;
+            }
+            if (id==Defaults) {
+                ui.draftAA=UiState::defaultAA;
+                ui.draftGroundDensity=ui.draftTreeVisibility=UiState::vegetationDefault;
+                return;
+            }
+            if (id==KeyPanel || id==VrTab || id==AudioTab) ui.graphicsPage=false;
+        }
         if (id==AudioTab) {
             if (ui.audioPage) { ui.audioPage=false; ui.dropdown=-1; }
             else chooseAudio();
@@ -3124,8 +3286,6 @@ class Game {
         }
         if (id == CancelSettings || id == ApplySettings)
             settings(id == ApplySettings);
-        else if (id == AntiAlias)
-            ui.draftAA = (ui.draftAA + 1) % 3;
         else if (id == ToggleTags)
             ui.draftTags = !ui.draftTags;
         else if (id == ToggleVR) {
@@ -3321,7 +3481,7 @@ class Game {
         ui.editing = id == Address;
         ui.naming = id == Name;
         ui.selectAll = ui.editing || ui.naming;
-        if (id == Connect)
+        if (id == Connect && ui.page == Page::Welcome && !ui.vrTyping)
             connect();
         if (id == MenuClose)
             play();
@@ -3354,6 +3514,30 @@ class Game {
                 : L"Receiving updates for " + std::to_wstring(count) +
                     (count == 1 ? L" nearby player." : L" nearby players.")));
         }
+    }
+    void opticalZoom(const std::wstring& command) {
+        if (presenting) {
+            chatLine(L"",L"Optical zoom is available on the desktop. VR uses the headset's field of view.");
+            return;
+        }
+        const auto start=command.find_first_not_of(L' ',5);
+        if (start!=std::wstring::npos) {
+            const auto arg=command.substr(start);
+            std::wistringstream number(arg);
+            double magnification=1.;
+            if (arg!=L"reset" && (!(number>>magnification) || !number.eof() ||
+                                  !(magnification>=1. && magnification<=16.))) {
+                chatLine(L"",L"Use /zoom 1 to /zoom 16, for example /zoom 3.5, or /zoom reset.");
+                return;
+            }
+            // The projection stores the tangent of the half-angle. Leave
+            // camera distance, collision, interaction reach and VR alone.
+            view.lens=1./magnification;
+            director.selected=0;
+        }
+        std::wostringstream status;
+        status<<L"Optical zoom "<<1./view.lens<<L"x    /zoom 1-16    /zoom reset";
+        chatLine(L"",status.str());
     }
     void chatKey(int key) {
         auto& draft = ui.chatInput;
@@ -3436,12 +3620,19 @@ class Game {
                 else chatLine(L"",L"Unknown destination. Type /help to see the list.");
             }
             else if (text == L"/showplayers") playerVisibilityNotice();
+            else if (text == L"/zoom" || text.rfind(L"/zoom ",0)==0) opticalZoom(text);
             else if (text == L"/clear") {
                 ui.chat.clear();
                 ui.speech.clear();
                 ++ui.chatRevision;
             } else if (text == L"/help") {
-                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n/showplayers   Check nearby avatar updates\n/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n/dance   /cheer   /bounce   Move to stop\n/disconnect   Leave world      /quit   Exit Skybox");
+                chatLine(L"", L"/help   Show commands       /clear   Clear chat\n"
+                              L"/showplayers   Check nearby avatar updates\n"
+                              L"/zoom 1-16   Optical zoom      /zoom reset   Normal view\n"
+                              L"Shift+F2   Save a desktop photo without the interface\n"
+                              L"/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n"
+                              L"/dance   /cheer   /bounce   Move to stop\n"
+                              L"/disconnect   Leave world      /quit   Exit Skybox");
                 if (ui.travelCapable) {
                     chatLine(L"",L"/tp <name>   Travel to a map marker or use /tp Spawn");
                     chatLine(L"",L"/set tp <name>   Create or move a public marker here   (admin)",true);
@@ -3614,7 +3805,7 @@ class Game {
             else if (key >= '2' && key < '2'+ui.buildSlots())
                 button(UiState::buildButton(key-'2'));
             else if (key == VK_F2)
-                snap = true;
+                snap = Photo::Frame;
             else if (ui.page == Page::Edit) {
                 if (key == VK_ESCAPE || key == VK_RETURN)
                     saveEdit();
@@ -3648,6 +3839,10 @@ class Game {
             }
         }
         if (ui.page == Page::Welcome || ui.page == Page::Settings) {
+            if (ui.vrTyping && (key == VK_RETURN || key == VK_ESCAPE)) {
+                ui.vrTyping = false;
+                return;
+            }
             if (key == VK_F3) {
                 ui.naming = true;
                 ui.editing = false;
@@ -3656,7 +3851,7 @@ class Game {
             }
             auto& input = ui.page == Page::Settings ? ui.draft : ui.naming ? ui.player : ui.address;
             if (key == VK_RETURN)
-                connect();
+                button(Connect);
             else if (key == VK_ESCAPE)
                 quit = true;
             else if (key == VK_TAB) {
@@ -3703,7 +3898,7 @@ class Game {
             panel(Page::Paused);
             break;
         case VK_F2:
-            snap = true;
+            snap = keys[VK_SHIFT] && !presenting ? Photo::Scene : Photo::Frame;
             break;
         }
     }
@@ -3872,6 +4067,7 @@ class Game {
             pressedObject = 0;
             pressedBuild = {};
             ui.world.sliding = false;
+            ui.graphicsSlider=None;
             ui.edit.handle = -1;
             ui.panning = false;
             turning = scrolling = false;
@@ -3879,6 +4075,12 @@ class Game {
             ui.drag = ui.origin = -1;
             return 0;
         case WM_MOUSEWHEEL:
+            if (ui.settingsOpen() && ui.graphicsPage && (!presenting || ui.space.target==Pane::Settings)) {
+                const int id=ui.graphicsSlider!=None ? ui.graphicsSlider : ui.hover;
+                const int value=id==GroundDensityBar ? ui.draftGroundDensity : ui.draftTreeVisibility;
+                ui.setVegetation(id,value+5*GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA);
+                return 0;
+            }
             if (ui.settingsOpen() && ui.audioPage && (!presenting || ui.space.target==Pane::Settings)) {
                 ui.scrollAudio(-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA);
                 return 0;
@@ -4016,6 +4218,11 @@ class Game {
                 }
                 return 0;
             }
+            if (ui.graphicsSlider!=None) {
+                pointer(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
+                drop();
+                return 0;
+            }
             if (ui.world.sliding || ui.edit.handle >= 0)
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (ui.mapTarget() && ui.panning && !ui.mapDragged) {
@@ -4098,8 +4305,8 @@ class Game {
         }
         return DefWindowProc(win.hwnd, msg, wp, lp);
     }
-    // Headless regression route using the actual networking, prediction and
-    // rendering paths. Only run against the disposable loopback fixture.
+    // Port zero exercises desktop and headset startup entirely offline.
+    // Positive ports use a disposable loopback fixture for gameplay.
     void probe(int port, const fs::path& folder) {
         testing = true;
         fs::create_directories(folder);
@@ -4108,11 +4315,103 @@ class Game {
         report << glGetString(GL_RENDERER) << " / " << glGetString(GL_VERSION) << '\n';
         profile = folder / "probe-profile.txt";
         menu();
+        auto locate = [&](int id) {
+            for (int y = 10; y < win.h; y += 8)
+                for (int x = 10; x < win.w; x += 8)
+                    if (hitButton(win.w, win.h, x, y, ui) == id)
+                        return MAKELPARAM(x + 3, y + 3);
+            throw std::runtime_error("Missing button " + std::to_string(id));
+        };
+        if (port == 0) {
+            View vehicle;
+            vehicle.self.enclosed=true;
+            vehicle.cameraOffset={0.,2.,6.};
+            weatherCamera(vehicle);
+            if (closedCabin || (*weatherEye-vehicle.eye()).length2()>1.e-8)
+                throw std::runtime_error("Exterior weather listener");
+            vehicle.cockpit=true;
+            weatherCamera(vehicle);
+            if (!closedCabin) throw std::runtime_error("Closed cockpit weather listener");
+            vehicle.cockpit=false;
+            weatherCamera(vehicle);
+            if (closedCabin) throw std::runtime_error("Chase camera kept cabin muffling");
+            vehicle.cockpit=true;
+            vehicle.self.enclosed=false;
+            weatherCamera(vehicle);
+            if (closedCabin) throw std::runtime_error("Open vehicle muffled the weather");
+            resetStorm();
+            report << "PASS: closed cockpit, exterior camera and open vehicle weather" << std::endl;
+            const wchar_t* plain[] = {L"Skybox.exe"};
+            const wchar_t* direct[] = {L"Skybox.exe", L"test.example:12345"};
+            const auto yaml = folder / "probe-world.yaml";
+            const wchar_t* local[] = {L"Skybox.exe", L"--local", yaml.c_str()};
+            std::ofstream(yaml) << "bind: 0.0.0.0\nport: 25565\n";
+            lastServer = "remembered.example:4567";
+            ui.address = initialAddress(2, direct);
+            if (ui.address != "test.example:12345" || !saveProfile())
+                throw std::runtime_error("Direct launch hint or profile save failed");
+            lastServer.clear();
+            loadProfile();
+            if (initialAddress(1, plain) != "remembered.example:4567")
+                throw std::runtime_error("An unjoined address replaced the saved server");
+            ui.address = initialAddress(3, local);
+            if (ui.address != "127.0.0.1:25565" || ui.page != Page::Welcome || connecting.valid() || net)
+                throw std::runtime_error("Local launch skipped Continue");
+            draw();
+            renderer->ui.screenshot(win.w, win.h, folder / "welcome.png");
+            report << "PASS: last joined server, direct and local address hints stay offline" << std::endl;
+#include "vr-lobby-probe.inl"
+            button(OpenSettings);
+            if (ui.aa!=2 || ui.draftAA!=2)
+                throw std::runtime_error("New profiles should start with High anti-aliasing");
+            button(GraphicsTab);
+            auto chooseAA=[&](int id) {
+                const auto pos=locate(id);
+                dispatch(WM_LBUTTONDOWN,0,pos);
+                dispatch(WM_LBUTTONUP,0,pos);
+                if (ui.draftAA!=id-AntiAliasOff || ui.graphicsSlider!=None)
+                    throw std::runtime_error("Graphics anti-aliasing hit target");
+            };
+            chooseAA(AntiAliasStandard);
+            chooseAA(AntiAliasHigh);
+            chooseAA(AntiAliasOff);
+            button(Defaults);
+            if (ui.draftAA!=2 || ui.draftGroundDensity!=250 || ui.draftTreeVisibility!=250)
+                throw std::runtime_error("Graphics defaults should be High with both sliders at midpoint");
+            draw();
+            renderer->ui.screenshot(win.w,win.h,folder / "graphics.png");
+            chooseAA(AntiAliasStandard);
+            for (int id : {GroundDensityBar,TreeVisibilityBar}) {
+                const auto pos=locate(id);
+                dispatch(WM_LBUTTONDOWN,0,pos);
+                dispatch(WM_MOUSEMOVE,0,MAKELPARAM(0,GET_Y_LPARAM(pos)));
+                if ((id==GroundDensityBar ? ui.draftGroundDensity : ui.draftTreeVisibility)!=0)
+                    throw std::runtime_error("Graphics slider minimum");
+                dispatch(WM_LBUTTONUP,0,MAKELPARAM(win.w-1,GET_Y_LPARAM(pos)));
+            }
+            button(ApplySettings);
+            ui.groundDensity=ui.treeVisibility=0;
+            ui.aa=0;
+            loadProfile();
+            if (ui.aa!=1 || ui.groundDensity!=500 || ui.treeVisibility!=500 || net || connecting.valid())
+                throw std::runtime_error("Graphics range or profile round trip");
+            button(OpenSettings);
+            button(GraphicsTab);
+            chooseAA(AntiAliasOff);
+            button(CancelSettings);
+            if (ui.aa!=1) throw std::runtime_error("Cancel changed anti-aliasing");
+            report << "PASS: Graphics anti-aliasing selection, High default, persistence and cancel" << std::endl;
+            report << "PASS: graphics midpoint, minimum, maximum and save" << std::endl;
+            return;
+        }
         ui.player = "Harbor";
         button(OpenSettings);
         for (char c : std::string("Mesa-7"))
             character(c);
         button(ToggleTags);
+        button(GraphicsTab);
+        ui.setVegetation(GroundDensityBar,145);
+        ui.setVegetation(TreeVisibilityBar,120);
         button(VrTab);
         button(VrHand);
         button(VrTurn);
@@ -4120,17 +4419,24 @@ class Game {
         button(ApplySettings);
         ui.player.clear();
         ui.showTags = true;
+        ui.groundDensity=ui.treeVisibility=UiState::vegetationDefault;
         vrOptions={};
         loadProfile();
         if (ui.player != "Mesa-7" || ui.showTags || !vrOptions.leftHanded ||
+            ui.groundDensity!=145 || ui.treeVisibility!=120 ||
             vrOptions.turnDegrees!=45 || vrOptions.smoothing!=2 || preferVR)
             throw std::runtime_error("Profile did not persist");
         button(OpenSettings);
+        button(GraphicsTab);
+        button(Defaults);
+        button(GeneralTab);
         button(VrTab);
         button(Defaults);
         button(KeyPanel);
         button(ToggleTags);
         button(ApplySettings);
+        if (ui.groundDensity!=250 || ui.treeVisibility!=250)
+            throw std::runtime_error("Graphics defaults did not apply");
         ui.address = "127.0.0.1:" + std::to_string(port);
         connect(true);
         auto waitFor = [&](auto condition,double timeout=8.) {
@@ -4179,13 +4485,6 @@ class Game {
             pointer(int(round(marker.center.x * marker.scale)),
                     int(round(marker.center.y * marker.scale)));
             return MAKELPARAM(ui.mx,ui.my);
-        };
-        auto locate = [&](int id) {
-            for (int y = 10; y < win.h; y += 8)
-                for (int x = 10; x < win.w; x += 8)
-                    if (hitButton(win.w, win.h, x, y, ui) == id)
-                        return MAKELPARAM(x + 3, y + 3);
-            throw std::runtime_error("Missing button " + std::to_string(id));
         };
         auto mouseClick = [&](int id) {
             auto xy = locate(id);
@@ -4540,7 +4839,7 @@ class Game {
             report<<"Airborne for "<<flight<<" ticks after braking input"<<std::endl;
             // The long-travel 4x4 can hop again while it slows. Brakes do
             // nothing in flight, so budget only the ticks spent on the sand.
-            for (int grounded=0,elapsed=0;grounded<170 && elapsed<300;++elapsed) {
+            for (int grounded=0,brakingTicks=0;grounded<170 && brakingTicks<300;++brakingTicks) {
                 settle(1);
                 grounded+=!view.body.carMotion.airTicks;
             }
@@ -4586,9 +4885,27 @@ class Game {
         for (char c : std::string("Ranger_8"))
             character(c);
         capture("settings");
+        mouseClick(GraphicsTab);
+        auto densityBar=locate(GroundDensityBar);
+        dispatch(WM_LBUTTONDOWN,0,densityBar);
+        dispatch(WM_MOUSEMOVE,0,MAKELPARAM(0,GET_Y_LPARAM(densityBar)));
+        if (ui.draftGroundDensity!=0 || ui.draftTreeVisibility!=250)
+            throw std::runtime_error("Ground vegetation minimum or slider independence");
+        dispatch(WM_LBUTTONUP,0,MAKELPARAM(win.w-1,GET_Y_LPARAM(densityBar)));
+        auto treeBar=locate(TreeVisibilityBar);
+        dispatch(WM_LBUTTONDOWN,0,treeBar);
+        dispatch(WM_LBUTTONUP,0,MAKELPARAM(win.w-1,GET_Y_LPARAM(treeBar)));
+        if (ui.graphicsSlider!=None || ui.draftGroundDensity!=500 || ui.draftTreeVisibility!=500)
+            throw std::runtime_error("Vegetation slider release");
+        dispatch(WM_MOUSEMOVE,0,treeBar);
+        dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),treeBar);
+        if (ui.draftTreeVisibility!=495 || ui.draftGroundDensity!=500)
+            throw std::runtime_error("Tree visibility wheel adjustment");
+        capture("graphics");
         keyDown(VK_ESCAPE);
-        if (ui.player != "Mesa-7" || ui.page != Page::Paused)
+        if (ui.player != "Mesa-7" || ui.page != Page::Paused || ui.groundDensity!=250 || ui.treeVisibility!=250)
             throw std::runtime_error("Cancel changed the profile");
+        report << "PASS: independent vegetation sliders, wheel, bounds, defaults, persistence and cancel" << std::endl;
         button(OpenSettings);
         for (char c : std::string("Ranger_8"))
             character(c);
@@ -4903,6 +5220,43 @@ class Game {
         updateCamera(1);
         if (view.cameraOffset.length2() || zoom) throw std::runtime_error("First person return");
         report << "PASS: follow camera, orbit direction, zoom limit and first-person return" << std::endl;
+        {
+            const auto lines=ui.chat.size();
+            const double previousUntil=chatUntil;
+            auto command=[&](const std::string& text) {
+                for (char c:text) character(c);
+                keyDown(VK_RETURN);
+            };
+            command("/zoom 4.5");
+            command("/zoom 0");
+            command("/zoom 16x");
+            if (view.lens!=1./4.5 || zoomSteps || view.cameraOffset.length2())
+                throw std::runtime_error("Optical zoom changed camera distance or accepted invalid input");
+            const int mx=ui.mx, my=ui.my;
+            ui.mx=win.w/4;
+            ui.my=win.h/3;
+            EditTool target;
+            target.preview.center=view.eye()+cursorRay()*5.;
+            projectHandles(target);
+            if (fabs(target.center.x*target.scale-ui.mx)>.01 || fabs(target.center.y*target.scale-ui.my)>.01)
+                throw std::runtime_error("Zoomed cursor and edit handles disagree");
+            ui.mx=mx;
+            ui.my=my;
+            keys[VK_SHIFT]=true;
+            keyDown(VK_F2);
+            keys[VK_SHIFT]=false;
+            if (snap!=Photo::Scene) throw std::runtime_error("Clean photo shortcut");
+            const auto photo=folder/"zoom.png";
+            draw(&photo);
+            snap=Photo::Off;
+            command("/zoom reset");
+            if (view.lens!=1. || !fs::exists(photo)) throw std::runtime_error("Optical zoom reset or photo");
+            ui.chat.resize(lines);
+            chatUntil=previousUntil;
+            ui.chatVisible=now()<chatUntil;
+            ++ui.chatRevision;
+            report<<"PASS: optical zoom, cursor projection, clean photo and reset"<<std::endl;
+        }
         keyDown(VK_ESCAPE);
         bool wasAdmin=ui.admin;
         ui.admin=false;
@@ -4911,7 +5265,9 @@ class Game {
         if (ui.page!=Page::Paused || ui.toolsOpen) throw std::runtime_error("Guest menu changed mode");
         ui.admin=wasAdmin;
         button(OpenSettings);
-        button(AntiAlias);
+        mouseClick(GraphicsTab);
+        mouseClick(AntiAliasStandard);
+        mouseClick(AntiAliasHigh);
         button(KeyPanel);
         capture("bindings");
         mouseClick(ControllerTab);
@@ -5389,14 +5745,21 @@ class Game {
         simulate(.4);
         if (view.fade != 0.)
             throw std::runtime_error("Preview visible without a target");
-        for (int i = 0; i < 12 && !view.hit.canPlace; i++) {
+        // Later steps use the same block for short-range interactions.
+        // On downhill sites the editor can reach far beyond that radius.
+        auto withinArm = [&]() {
+            return view.hit.canPlace && (view.hit.preview.center-view.body.eye()).length()<reach-.9;
+        };
+        for (int i = 0; i < 12 && !withinArm(); i++) {
             view.yaw = .5236 * i;
             view.pitch = -.7;
             aimAhead();
             simulate(.19);
         }
-        if (!view.hit.canPlace || view.fade < .9)
+        if (!withinArm() || view.fade < .9)
             throw std::runtime_error("No building site");
+        if (!cameraBuild || !buildOffset())
+            throw std::runtime_error("Build camera not negotiated");
         if (view.hit.preview.paint!=3) throw std::runtime_error("Missing inventory paint on preview");
         if (cross(view.hit.preview.center - view.hit.point, view.hit.normal).length() > .0001)
             throw std::runtime_error("Building preview shifted away from cursor");
@@ -6418,6 +6781,93 @@ class Game {
                 view=saved;
             }
         };
+        if (std::ifstream plan{folder/"basin.plan"};plan) {
+            // The offline camera uses the same seed, surface, sun and zoom
+            // as /go Basin. Each row is x, depth, lift, yaw, pitch, hour, zoom.
+            planet=Planet{};
+            planet.basin=planet.climate=true;
+            planet.study=fs::exists(folder/"reference.plan");
+            planet.regional=planet.study || fs::exists(folder/"legacy-basin.plan");
+            planet.weather=1;
+            planet.dayMinutes=0;
+            view={};
+            view.seconds=.2;
+            ui.page=Page::Play;
+            ui.aa=2;
+            if (!(plan>>planet.seed)) throw std::runtime_error("Missing basin seed");
+            // Replay validated server foliage records for offline LOD comparisons.
+            if (std::ifstream growth{folder/"growth.plan"};growth) {
+                for (std::string rule; std::getline(growth,rule);) {
+                    std::istringstream row(rule);
+                    if (!rule.empty() && !addFoliageRule(row))
+                        throw std::runtime_error("Invalid gallery plant recipe");
+                }
+            }
+            Frame site;
+            // Survey an arbitrary unedited location on a procedural planet.
+            // Only the camera moves. Never insert a basin to frame the shot.
+            if (std::ifstream location{folder/"location.plan"};location) {
+                Vec up,right;
+                if (!(location>>up.x>>up.y>>up.z>>right.x>>right.y>>right.z)
+                    || cross(unit(up),unit(right)).length2()<.9 || planet.study)
+                    throw std::runtime_error("Invalid survey frame");
+                site=orient(unit(up),unit(right));
+            } else {
+                if(!basin::available(planet)) throw std::runtime_error("No suitable dry catchment");
+                site=basin::lookout(planet).axes;
+            }
+            double x,z,lift,magnification,localTime;
+            // Optional weather replay uses the game's own dynamic field and
+            // server-time shower controls. It never changes the terrain.
+            std::ifstream skies{folder/"weather.plan"};
+            // Offline material test with separately editable, flush cubes.
+            if (fs::exists(folder/"concrete.plan")) {
+                const Vec origin=surface(planet,site.y);
+                for(int row=0;row<2;++row) for(int i=0;i<3;++i) for(int j=0;j<=1-row;++j) {
+                    Block block;
+                    block.id=uint32_t(blocks.size()+1);
+                    block.axes=site;
+                    block.center=origin+site.world({double(i-1),j+.5,double(row)});
+                    blocks.push_back(block);
+                }
+                renderer->changed(blocks);
+            }
+            if (std::ifstream quality{folder/"vegetation.plan"}; quality) {
+                if (!(quality>>ui.groundDensity>>ui.treeVisibility) ||
+                    ui.groundDensity<0 || ui.groundDensity>UiState::vegetationMax ||
+                    ui.treeVisibility<0 || ui.treeVisibility>UiState::vegetationMax)
+                    throw std::runtime_error("Invalid gallery vegetation settings");
+                renderer->setVegetation({ui.groundDensity,ui.treeVisibility});
+            }
+            Vec meshCenter{};
+            int index=0;
+            while (plan>>x>>z>>lift>>view.yaw>>view.pitch>>localTime>>magnification && index<32) {
+                auto up=basin::axis(site,planet.radius,x,z);
+                view.body={orient(up,site.x),surface(planet,up)+up*lift};
+                if(skies.is_open()){
+                    int kind;
+                    double east,depth;
+                    if(!(skies>>planet.weather>>view.seconds>>kind>>east>>depth) ||
+                       planet.weather<0 || planet.weather>5 || kind<0 || kind>5 || view.seconds<0.)
+                        throw std::runtime_error("Invalid gallery forecast");
+                    view.fronts.clear();
+                    if(kind) view.fronts.push_back({basin::axis(site,planet.radius,east,depth),kind,0.});
+                    view.flashes=strikes(planet,view.fronts,view.body.eye(),view.seconds);
+                }
+                planet.hour=wrapHour(localTime+std::atan2(up.z,up.x)/solarRad);
+                previousFoot=view.body.foot;
+                view.lens=1./std::clamp(magnification,1.,16.);
+                if(!index || (view.body.foot-meshCenter).length()>14.) {
+                    meshCenter=view.body.foot;
+                    renderer->reset(planet,view.body,blocks);
+                } else renderer->environment(planet);
+                fs::path file=folder/("basin-"+std::to_string(++index)+".png");
+                draw(&file);
+                if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("OpenGL error in basin gallery");
+                if (benchmark) capture("benchmark-"+std::to_string(index));
+            }
+            return;
+        }
         menu();
         capture("welcome");
         ui.page = Page::Play;
@@ -7070,6 +7520,10 @@ public:
             win.w = 1920;
             win.h = 1280;
         }
+        if (hidden && argc==3 && fs::exists(fs::path(argv[2])/"basin.plan")) {
+            win.w=2400;
+            win.h=1514;
+        }
         if (hidden && argc==4 && (fs::exists(fs::path(argv[3])/"drive.probe") ||
                                  fs::exists(fs::path(argv[3])/"landscape.probe") ||
                                  fs::exists(fs::path(argv[3])/"biomes.probe") ||
@@ -7095,40 +7549,12 @@ public:
         }
         profile = profileSlot.acquire();
         loadProfile();
+        renderer->setVegetation({ui.groundDensity,ui.treeVisibility});
         outputFallback = audioDevices[1]!="Default" && !sound.selectOutput(audioDevices[1]);
         if (preferFullscreen && !win.full) win.fullscreen();
         menu();
+        ui.address = initialAddress(argc, argv);
         if (forceVR || preferVR) startVR();
-        const bool local=argc>2 && std::wstring(argv[1])==L"--local";
-        if (argc==1 && !lastServer.empty()) {
-            ui.address = lastServer;
-        } else if (local || argc==1) {
-                // Populate the normal connection screen from the co-installed
-                // server port. Only an explicit --local requests auto-join.
-                std::ifstream file{local ? fs::path(argv[2]) : home().parent_path()/"world.yaml"};
-                std::string line, host = "127.0.0.1", port = "25565";
-                while (std::getline(file, line)) {
-                    line = line.substr(0, line.find('#'));
-                    line.erase(std::remove_if(
-                                   line.begin(), line.end(),
-                                   [](unsigned char c) { return isspace(c) || c == '\'' || c == '"'; }),
-                               line.end());
-                    if (line.rfind("port:", 0) == 0)
-                        port = line.substr(5);
-                    if (line.rfind("bind:", 0) == 0 && line.substr(5) != "0.0.0.0")
-                        host = line.substr(5);
-                }
-                if (local) {
-                    ui.address = host + ":" + port;
-                    connect(true);
-                } else if (!port.empty() && port.size()<=5 && port.find_first_not_of("0123456789")==std::string::npos &&
-                           std::stoi(port)>0 && std::stoi(port)<=65535) {
-                    ui.address = "127.0.0.1:" + port;
-                }
-        } else {
-            ui.address = fs::path(argv[1]).u8string();
-            connect();
-        }
         double previous = now();
         while (!quit) {
             MSG msg;
@@ -7151,18 +7577,21 @@ public:
             simulate(dt);
             updateHandCursor();
             if (presenting || !IsIconic(win.hwnd)) {
-                draw();
+                fs::path photo;
+                if (snap!=Photo::Off) {
+                    fs::create_directories(home() / "photos");
+                    auto name = std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + ".png";
+                    photo = home() / "photos" / name;
+                }
+                const bool clean=snap==Photo::Scene && !presenting;
+                draw(clean ? &photo : nullptr);
                 if (presenting) {
                     try { headset->end(); }
                     catch (const std::exception& e) { vrFailure(e.what()); }
                 }
-                if (snap) {
-                    snap = false;
-                    fs::create_directories(home() / "photos");
-                    auto name =
-                        std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
-                        ".png";
-                    renderer->ui.screenshot(win.w, win.h, home() / "photos" / name);
+                if (snap!=Photo::Off) {
+                    snap = Photo::Off;
+                    if (!clean) renderer->ui.screenshot(win.w, win.h, photo);
                     message("Photo saved to photos", 3);
                 }
                 if (!IsIconic(win.hwnd)) SwapBuffers(win.dc);

@@ -260,6 +260,11 @@
     action={}; action.exit=true; input(action);
     if (ui.page!=Page::Paused) throw std::runtime_error("VR pause");
     trigger(OpenSettings);
+    trigger(GraphicsTab);
+    trigger(TreeVisibilityBar);
+    if (ui.draftGroundDensity!=250 || ui.draftTreeVisibility>=250 || ui.graphicsSlider!=None)
+        throw std::runtime_error("VR tree visibility slider");
+    trigger(Defaults);
     trigger(AudioTab);
     trigger(MicSelect);
     if (!ui.audioPage || ui.dropdown!=0 || sound.capturing()) throw std::runtime_error("VR microphone dropdown");

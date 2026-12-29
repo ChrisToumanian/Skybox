@@ -60,7 +60,7 @@ void vrFailure(const std::string& reason) {
     ui.vrIssue=reason.find("loader")!=std::string::npos ? "OpenXR loader missing. Check the installation." :
         "Check your headset and OpenXR runtime, then retry.";
     if (ui.page==Page::Settings) {
-        ui.keyPage=ui.vrPage=ui.controllerPage=false;
+        ui.graphicsPage=ui.keyPage=ui.vrPage=ui.controllerPage=false;
     } else reportFailure("VR unavailable. "+ui.vrIssue);
 }
 bool startVR() {
@@ -126,7 +126,7 @@ Frame vrAxes() const {
     return compose(rigAxes(view.body.axes,snapYaw),stereo.head.axes);
 }
 void projectHandles(EditTool& edit) {
-    if (!presenting) return edit.project(win.w,win.h,camera(),view.yaw,view.pitch);
+    if (!presenting) return edit.project(win.w,win.h,camera(),view.yaw,view.pitch,nullptr,viewScale*view.lens);
     auto& p=ui.space[Pane::Handles];
     Vec pivot=edit.preview.center;
     if (edit.source.id && (pivot-edit.pickedPoint).length2()>25.)
@@ -254,7 +254,7 @@ void vrEvent(UINT event,WPARAM wp=0) {
     vrDispatch=false;
 }
 void vrWheel(int direction) {
-    if (ui.mapTarget() || (ui.space.target==Pane::Settings && ui.audioPage) || overDock(ui,win.w,win.h,ui.mx,ui.my) ||
+    if (ui.mapTarget() || (ui.space.target==Pane::Settings && (ui.audioPage || ui.graphicsPage)) || overDock(ui,win.w,win.h,ui.mx,ui.my) ||
         (ui.buildMode() && vr.modifier && (ui.tool || ui.sculpting()))) {
         vrEvent(WM_MOUSEWHEEL,MAKEWPARAM(0,direction*WHEEL_DELTA));
     } else if (ui.buildMode()) {
@@ -290,8 +290,11 @@ void vrClicks(bool pointed) {
     }
     if (ui.vrTyping) {
         const int id=ui.hover;
-        if (id>=VrKey && id<VrCaps)
-            character((ui.vrCaps ? vrShiftKeys : vrKeys)[id-VrKey]);
+        const bool address=ui.page==Page::Welcome && ui.editing;
+        if (address && (id==VrCaps || id==VrSpace))
+            ui.selectAll=id==VrCaps;
+        else if (id>=VrKey && id<VrCaps)
+            character((!address && ui.vrCaps ? vrShiftKeys : vrKeys)[id-VrKey]);
         else if (id==VrCaps) ui.vrCaps=!ui.vrCaps;
         else if (id==VrSpace) character(' ');
         else if (id==VrErase) keyDown(VK_BACK);
@@ -300,6 +303,7 @@ void vrClicks(bool pointed) {
             else keyDown(VK_DELETE);
         } else if (id==VrDone) {
             ui.vrTyping=false;
+            if (ui.page==Page::Welcome) ui.editing=ui.naming=ui.selectAll=false;
             if (ui.chatting || (ui.page==Page::Edit && ui.edit.dimension>=0)) keyDown(VK_RETURN);
         }
         return;
@@ -317,7 +321,7 @@ void vrClicks(bool pointed) {
         if (ui.page==Page::Paused && ui.space.target!=Pane::Pause) play();
         vrClickSent=true;
         vrEvent(WM_LBUTTONDOWN);
-        if (ui.edit.handle>=0 || ui.world.sliding || ui.panning || scrolling) {
+        if (ui.edit.handle>=0 || ui.world.sliding || ui.graphicsSlider!=None || ui.panning || scrolling) {
             capturedPane=ui.space.target;
             capturePlane=ui.space[capturedPane];
         }
@@ -345,7 +349,11 @@ void trackHead(double dt) {
         ui.vrSlot=0;
         vrArmed=false;
     }
-    if (!vr.focused) {
+    // An inactive OpenXR action also reads as zero. Require a real release
+    // with the pointer tracked before a trigger can press Continue.
+    const bool lobbyUnavailable=ui.page==Page::Welcome &&
+        (!vr.aim.tracked || vr.aim.direction.length2()<.01 || !vr.throttleActive);
+    if (!vr.focused || lobbyUnavailable) {
         if (ui.micLive) {
             sound.microphone({},false);
             ui.micLive=false;

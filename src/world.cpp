@@ -4,6 +4,8 @@
 #include "inset.hpp"
 #include "scenery.hpp"
 #include "geography.hpp"
+#include "basin.hpp"
+#include "runoff.hpp"
 #include <random>
 #include <unordered_map>
 
@@ -23,11 +25,13 @@ uint32_t hash32(uint32_t x) {
     x *= 0x846ca68bU;
     return x ^ (x >> 16);
 }
-static double noiseSlope(Vec p, uint32_t seed, Vec* gradient) {
+static double noiseSlope(Vec p, uint32_t seed, Vec* gradient, bool quintic=false) {
     int ix = int(floor(p.x)), iy = int(floor(p.y)), iz = int(floor(p.z));
     constexpr uint32_t A = 0x9e3779b1U, B = 0x7f4a7c15U, C = 0x94d049bbU;
     uint32_t base = seed + ix * A + iy * B + iz * C;
-    auto fade = [](double t) { return t * t * (3 - 2 * t); };
+    auto fade = [quintic](double t) {
+        return quintic ? t*t*t*(10.+t*(6.*t-15.)) : t*t*(3.-2.*t);
+    };
     double x = fade(p.x - ix), y = fade(p.y - iy), z = fade(p.z - iz);
     auto row = [&](uint32_t h) { return mix(hash32(h), hash32(h + A), x); };
     // Route fine erosion along the gradient of the parent elevation.
@@ -38,7 +42,11 @@ static double noiseSlope(Vec p, uint32_t seed, Vec* gradient) {
         double gx=mix(mix(dx(base),dx(base+B),y),mix(dx(base+C),dx(base+B+C),y),z);
         double gy=mix(row(base+B)-row(base),row(base+C+B)-row(base+C),z);
         double gz=mix(row(base+C),row(base+B+C),y)-mix(row(base),row(base+B),y);
-        *gradient=Vec{gx*d.x*(1-d.x),gy*d.y*(1-d.y),gz*d.z*(1-d.z)}*(12./4294967295.);
+        auto slope=[quintic](double t) {
+            double a=t*(1.-t);
+            return quintic ? 5.*a*a : a;
+        };
+        *gradient=Vec{gx*slope(d.x),gy*slope(d.y),gz*slope(d.z)}*(12./4294967295.);
     }
     return mix(mix(row(base), row(base + B), y), mix(row(base + C), row(base + C + B), y), z) *
                (2. / 4294967295.) -
@@ -88,6 +96,8 @@ double duneField(Vec n, Vec p, const Planet& planet) {
            +std::max(high,low)+saddle*saddle/6.6;
 }
 } // namespace
+
+#include "erosion.inl"
 
 // Index the unperturbed sphere in metres, so strokes cross poles and longitude
 // seams without special cases. Each sample visits only its own cell, in server
@@ -277,7 +287,8 @@ static Sample seededSample(const Planet& planet, Vec n) {
     const double orogen=climate ? std::max(belt,(1.-smooth(.185,.42,heat))*
         (.13+.78*smooth(-.28,.36,f(p,2340.,313)))) : 0.;
     if (climate) cold=orogen;
-    double rolling = 7 + floorH * .23 + 8 * f(q, 123, 47) + 3 * f(r, 51, 48) + drift;
+    const double hillock=3.*f(r,51,48);
+    double rolling = 7 + floorH * .23 + 8 * f(q, 123, 47) + hillock + drift;
     double ridged = 1. - fabs(f(r, 204, 49));
     double mountain = 47 + ridged * ridged * 105 + 35 * f(q, 365, 50) + h * .47 + drift;
     double land = mix(mix(desert + strata, rolling, grass), mountain, cold);
@@ -349,6 +360,7 @@ static Sample seededSample(const Planet& planet, Vec n) {
             double spur=f(r,43,183)+.26*f(p,16,184);
             double chute=1.-smooth(.002,.29,std::abs(spur));
             base+=bowl*(2.37*f(p,25,185)-3.91*chute);
+            if (planet.basin) base=alpineWeathering(n,p,planet,base,alpine);
             // Leave enough clearance below the server's flight ceiling.
             if (climate) {
                 if (base>310.) base=310.+54.*(base-310.)/(54.+base-310.);
@@ -388,14 +400,45 @@ static Sample seededSample(const Planet& planet, Vec n) {
         const double erg=-f(p,span,222)-.28*f(p,span*.37,201);
         dune=smooth(.03,.335,erg)*(climate ? smooth(.54,.705,heat)*(1.-smooth(.11,.55,orogen)) : smooth(.415,.575,heat))*(1.-smooth(.289,.45,humidity))
              *smooth(.19,.31,coast)*smooth(9.,27.,height);
-        if (dune>0.) height=mix(height,duneField(n,p,planet),dune);
+        if (dune>0.) height=mix(height,planet.basin ? windDunes(n,p,planet) : duneField(n,p,planet),dune);
+    }
+    if (climate && planet.basin && !planet.regional && !planet.earlyRelief) {
+        // Roll the wooded and grassland shoulders back from the shore.
+        // Use continuous climate fields, leaving active channels, sand
+        // ridges and the high range to their own erosion models.
+        double lowland=smooth(8.,30.,height)*smooth(172.,99.,height)*smooth(.96,.24,orogen)
+                      *smooth(.24,.455,humidity)*smooth(.15,.25,heat)
+                      *smooth(.32,0.,dune)*smooth(.17,0.,river);
+        if (lowland>0.) {
+            Vec grade;
+            double rise=noiseSlope((p*.80+q*.20)/259.,planet.seed+501u*19531u,&grade,true);
+            // Bend shallow drains along the broad hill's contour. Let the
+            // bend die away smoothly where there is no preferred direction.
+            Vec along=cross(n,grade);
+            along=along/sqrt(.38+along.length2());
+            Vec reach=p*.66+q*.34+along*(43.*mass);
+            double valley=f(reach,134.,502);
+            double branch=f(reach+(r-q)+along*(21.*valley),63.,503);
+            double bank=fabs(valley+.24*branch);
+            double hollow=1.-smooth(.0,.29+.11*mass,bank);
+            double shoulder=smooth(.0,.54,bank)*(1.-smooth(.54,1.04,bank));
+            double wet=smooth(.37,.79,humidity);
+            double runoff=smooth(-.54,.42,branch-.27*rise)*(.69+1.35*wet);
+            // Open grasslands keep longer uninterrupted slopes. Wetter
+            // woods have a little more relief and deeper, broken swales.
+            double rolls=(4.2+1.65*wet)*rise+1.84*shoulder-.69-runoff*hollow;
+            double shift=rolls-grass*(.46-.21*wet)*(hillock+drift);
+            // Ease into a four-metre limit without clipping the crowns.
+            height+=lowland*shift/sqrt(1.+shift*shift/16.);
+        }
     }
     if (climate) heat=std::max(0.,heat-.00117*std::max(0.,height-65.));
     return {height, wash*inland*(1.-dune), rock*inland*(1.-grass)*(1.-dune), heat, humidity, river, dune,
             climate ? fabs(n.y) : -1., maritime};
 }
+#include "basin.inl"
 Sample sample(const Planet& planet, Vec n) {
-    Sample result = seededSample(planet,n);
+    Sample result = planet.basin && planet.regional ? basin::landform(planet,n) : seededSample(planet,n);
     if (planet.terrain)
         result.height = planet.terrain->height(n*planet.radius, result.height);
     return result;
@@ -2159,13 +2202,38 @@ Hit pickSurface(const Planet& p, const Blocks& blocks, Vec o, Vec dir, double re
     hit.point=o+dir*end;
     return hit;
 }
-bool terrainVisible(const Planet& p, const Blocks& blocks, Vec eye, Vec center) {
-    const Vec ray = center-eye;
+// Clip a unit camera ray to the avatar's reach sphere, including its rim.
+// The camera may be either nearer to or further from the hit than the eye.
+static double cameraRange(Vec eye, Vec origin, Vec dir, double reach) {
+    Vec offset=origin-eye;
+    const double chord2=reach*reach-cross(offset,dir).length2();
+    if (!(reach>0. && chord2>=0.)) return 0.;
+    return std::max(0.,sqrt(chord2)-dot(offset,dir)+1.e-8);
+}
+Hit pickSurfaceFrom(const Body& b, Vec origin, Vec direction, const Planet& p, const Blocks& blocks,
+                    double reach, const Block* preview, bool objectsOnly) {
+    const double length=direction.length();
+    if (!(length>1.e-9 && std::isfinite(length))) return {};
+    const Vec dir=direction/length;
+    const double range=cameraRange(b.eye(),origin,dir,reach);
+    if (range<=0.) return {};
+    auto hit=pickSurface(p,blocks,origin,dir,range,preview,objectsOnly);
+    if (hit.valid && (hit.point-b.eye()).length2()>reach*reach+1.e-5) return {};
+    return hit;
+}
+static bool terrainAccessible(const Planet& p, const Blocks& blocks, Vec eye, Vec origin, Vec center) {
+    const Vec ray = center-origin;
     const double distance = ray.length();
-    if (!(distance > .001 && distance <= editReach)) return false;
-    auto hit = pickSurface(p,blocks,eye,ray/distance,distance);
+    if (!(distance > .001 && (center-eye).length2() <= editReach*editReach+1.e-5)) return false;
+    auto hit = pickSurface(p,blocks,origin,ray/distance,distance);
     // pickSurface includes small boulders rooted on this same patch.
     return !hit.target && (!hit.valid || (hit.point-center).length2() <= 2.2*2.2);
+}
+bool terrainVisible(const Planet& p, const Blocks& blocks, Vec eye, Vec center) {
+    return terrainAccessible(p,blocks,eye,eye,center);
+}
+bool terrainVisibleFrom(const Body& b, Vec origin, const Planet& p, const Blocks& blocks, Vec center) {
+    return terrainAccessible(p,blocks,b.eye(),origin,center);
 }
 
 // Use fixed tangent patches on the reference sphere. Rounding the direction
@@ -2201,9 +2269,15 @@ static void snapFace(Hit& hit, const Block& face) {
     hit.gridCenter=face.center+axes.world({snap(axes.x),dot(delta,hit.normal),snap(axes.z)});
 }
 
-Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
-        double reach, int material, bool join, std::optional<int> bearing, double gridStep) {
+static Hit aimRay(const Body& b, Vec o, Vec dir, Vec forward, const Planet& p, const Blocks& blocks,
+                  double size, double reach, int material, bool join, std::optional<int> bearing, double gridStep) {
     Hit h;
+    // A follow camera can see a top face above the player's eyes. Casting
+    // again from the eyes would select a side or a nearer block instead.
+    const Vec eye=b.eye();
+    const double range=cameraRange(eye,o,dir,reach);
+    if (!(range>0.)) return h;
+    auto reachable=[&](Vec point) { return (point-eye).length2()<=reach*reach+1.e-5; };
     if (!join && gridStep>0.) h.gridStep=gridStep;
     // Turn in the placement plane before computing contact, clearance or flotation.
     auto turned = [&](Frame axes) {
@@ -2212,10 +2286,9 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         double c = cos(*bearing*turnStep), s = sin(*bearing*turnStep);
         return Frame{compass.x*c + compass.z*s, axes.y, compass.z*c - compass.x*s};
     };
-    Vec o = b.eye(), dir = b.axes.forward(yaw, pitch);
-    double end = reach;
+    double end = range;
     auto found=traceSurface(p,blocks,o,dir,end,h.normal,nullptr,false);
-    bool terrain=!found && end<reach;
+    bool terrain=!found && end<range;
     // A canoe placement ray stops on the sea surface, not the seabed.
     if (canoe(material) && p.ocean && o.length()>p.radius) {
         double a=dot(o,dir), discriminant=a*a-(o.length2()-p.radius*p.radius);
@@ -2230,8 +2303,8 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
                 boat.finish=material*2;
                 boat.size=size;
                 boat.center=h.normal*(p.radius+canoeFreeboard*boat.size);
-                boat.axes=turned(orient(h.normal,cross(h.normal,b.axes.forward(yaw))));
-                h.canPlace=(!h.gridStep || (h.gridCenter-o).length2()<=reach*reach) &&
+                boat.axes=turned(orient(h.normal,cross(h.normal,forward)));
+                h.canPlace=reachable(h.point) && (!h.gridStep || reachable(h.gridCenter)) &&
                            !boat.overlaps(b.foot) && afloat(p,boat,blocks);
                 return h;
             }
@@ -2241,12 +2314,12 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         return h;
     h.valid = true;
     h.point = o + dir * end;
+    if (!reachable(h.point) || (found && h.normal.length2()<.5)) return h;
     auto& next = h.preview;
     next.size = size;
     next.finish = material * 2;
     if (h.gridStep) {
         if (terrain) snapGround(h,p,false);
-        else if (h.normal.length2()<.5) return h; // Inside the target, no struck face.
         else if (hasDoor(*found)) {
             // A swung leaf, jamb or tower wall has its own finite surface.
             Block piece;
@@ -2258,8 +2331,8 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
     // +Z is the front of all prop models, including the television glass.
     // At a vertical aim use the player's heading to resolve the singularity.
     auto facePlayer = [&](Vec up, Vec at) {
-        Vec east = cross(up, o - at);
-        if (east.length2() < 1.e-8) east = cross(b.axes.forward(yaw), up);
+        Vec east = cross(up, eye - at);
+        if (east.length2() < 1.e-8) east = cross(forward, up);
         return turned(orient(up, east));
     };
     if (join && !terrain && (door(material) || glazing(material)) && std::abs(dot(h.normal,unit(h.point)))<.35) {
@@ -2267,7 +2340,7 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         if (!wallOpening(*found,h)) return h;
         Block fitted=next;
         fitted.id=found->id;
-        h.canPlace=fitted.withinReach(o,reach) && !fitted.overlaps(b.foot) && canFit(fitted,blocks,p);
+        h.canPlace=fitted.withinReach(eye,reach) && !fitted.overlaps(b.foot) && canFit(fitted,blocks,p);
         h.inset=true;
         return h;
     }
@@ -2318,12 +2391,24 @@ Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& 
         if (!join || !joinStructure(h, *found, blocks)) {
             next.axes = turned(next.axes);
             next.center = point + h.normal * next.support(h.normal);
-        } else if (!next.withinReach(o, reach))
+        } else if (!next.withinReach(eye, reach))
             return h;
     }
-    h.canPlace = (!h.gridStep || (point-o).length2()<=reach*reach) &&
+    h.canPlace = (!h.gridStep || reachable(point)) &&
                  (!automobile(material) || parked(p,next,blocks)) &&
                  !next.overlaps(b.foot) && (join ? canFit(next, blocks, p) : canBuildAt(next, blocks, p));
     return h;
+}
+Hit aimFrom(const Body& b, Vec origin, Vec direction, const Planet& p, const Blocks& blocks,
+            double size, double reach, int material, bool join, std::optional<int> bearing, double gridStep) {
+    const double length=direction.length();
+    if (!(length>1.e-9 && std::isfinite(length))) return {};
+    const Vec dir=direction/length;
+    const Vec local=b.axes.local(dir);
+    return aimRay(b,origin,dir,b.axes.forward(atan2(local.x,-local.z)),p,blocks,size,reach,material,join,bearing,gridStep);
+}
+Hit aim(const Body& b, double yaw, double pitch, const Planet& p, const Blocks& blocks, double size,
+        double reach, int material, bool join, std::optional<int> bearing, double gridStep) {
+    return aimRay(b,b.eye(),b.axes.forward(yaw,pitch),b.axes.forward(yaw),p,blocks,size,reach,material,join,bearing,gridStep);
 }
 } // namespace skybox

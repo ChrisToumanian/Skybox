@@ -14,6 +14,7 @@ uniform float aspect,scale;
 uniform vec3 principal;
 out vec3 pos,norm,mat,uv;
 out vec3 erosion;
+out vec3 sandBounce;
 out float river;
 out vec4 groundTint;
 // See groundCoords in mesh.cpp. Unpack before interpolation across a patch.
@@ -27,7 +28,14 @@ void main(){
     pos=plantPosition(position,material.x,coords.z,phase,weather);norm=normal;mat=material;uv=coords;
     groundTint=vec4(0.);
     river=0.;
+    sandBounce=vec3(0.);
     if(material.x<.5){
+        // Terrain alpha holds five bits of horizon and a compass octant.
+        // Interpolate vectors, never the discontinuous angles themselves.
+        float key=floor(255.*paint.a+.5);
+        float angle=.7853981634*floor(key/32.);
+        sandBounce=mod(key,32.)/31.*vec3(1.,cos(angle),sin(angle));
+        coating.a=0.;
         float code=floor(.5*material.y);
         mat.y-=2.*code;
         river=code/255.;

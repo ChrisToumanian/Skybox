@@ -16,6 +16,7 @@ from seats import setup
 
 def check_distance_and_grid(builder, observer):
     assert builder.snap_capable and observer.snap_capable
+    assert builder.camera_capable and observer.camera_capable
 
     def action(command):
         time.sleep(.18)
@@ -45,6 +46,36 @@ def check_distance_and_grid(builder, observer):
         assert not action(f"ACT 2 {ray} 0")  # Ordinary interactions remain local.
         assert action(f"ACT 1 {ray} 0 TARGET {block[1]}") == [["DELETE", block[1]]]
     print("PASS: 500 ft placement, contact snapping, paint, wood, turns and local interaction range")
+
+    # Camera above and behind the player, aimed off axis. The third
+    # cube's contact is above eye level, invisible from the avatar.
+    def ray(x, y, z):
+        return f"{math.atan2(x, 3-z)} {math.atan2(y-4, math.hypot(x, 3-z))}"
+
+    camera = "CAMERA 0 2.32 3"
+    stack = []
+    for level in range(3):
+        block, = action(f"ACT 0 {ray(.32, level, -2.28)} 0 SNAP {camera}")
+        assert math.dist(position(block), (.5, 45400.5+level, -2.5)) < .0001, block
+        stack.append(block)
+    # Both bad offsets would otherwise place a legitimate distant block.
+    assert not action("ACT 0 0 -.4 0 CAMERA .5 0 -5")  # inside the stack's shadow
+    assert not action("ACT 0 0 -.4 0 CAMERA 0 26 0")   # outside follow-camera range
+    top = stack[-1]
+    edited, = action(f"EDIT {top[1]} {' '.join(top[2:11])} 0 0 0 0 0 "
+                     f"{ray(.5, 3, -2.5)} 4 -1 1 1 1 1 1 1 {camera}")
+    assert edited[1] == top[1] and edited[13:] == ["4"], edited
+    for level in (2, 1, 0):
+        target = stack[level][1]
+        assert action(f"ACT 1 {ray(.5, level+1, -2.5)} 0 TARGET {target} {camera}") == [["DELETE", target]]
+
+    # A 155 m ray from the camera can still be within 500 ft of the
+    # player. Moving the camera cannot extend the player's actual reach.
+    assert not action(f"ACT 0 {ray(.23, 0, -152.41)} 0 {camera}")
+    block, = action(f"ACT 0 {ray(.23, 0, -151.25)} 0 SNAP {camera}")
+    assert math.dist(position(block), (.5, 45400.5, -151.5)) < .0001, block
+    assert action(f"ACT 1 {ray(.5, 1, -151.5)} 0 TARGET {block[1]} {camera}") == [["DELETE", block[1]]]
+    print("PASS: off-axis camera stack, paint, delete, obstructed camera and player-relative reach")
 
 
 def check(builder, observer, port):

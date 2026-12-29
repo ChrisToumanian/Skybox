@@ -96,6 +96,55 @@ static void checkFacePlacement(const Planet& p, const Body& site) {
         }
     }
 }
+static void checkBuildCamera(const Planet& p) {
+    // The second cube's top is above eye level, but plainly visible from
+    // the follow camera. An eye ray aimed at that point hits its side.
+    Body player{{},{0.,p.radius+410.,0.}};
+    const Vec camera=player.foot+Vec{.47,4.,3.};
+    Block lower{1,player.foot+Vec{0.,.5,-1.2},{},1.};
+    Block upper{2,lower.center+Vec{0.,1.,0.},{},1.};
+    const Blocks stack{lower,upper};
+    const Vec top=upper.center+Vec{0.,.5,0.};
+    for (double x:{-.43,.0,.43}) {
+        Vec target=top+Vec{x,0.,.13}, dir=target-camera;
+        auto hit=aimFrom(player,camera,dir,p,stack,1.,placementReach,0,false,{},1.);
+        auto picked=pickSurfaceFrom(player,camera,dir,p,stack,editReach,nullptr,true);
+        check(hit.canPlace && hit.target==upper.id && picked.target==upper.id &&
+              (picked.point-target).length()<1.e-7 && (hit.point-target).length()<1.e-7 &&
+              (hit.preview.center-upper.center-Vec{0.,1.,0.}).length()<1.e-7,
+              "follow camera could not stack on visible top");
+        auto prop=aimFrom(player,camera,dir,p,stack,1.,placementReach,3);
+        check(prop.canPlace && prop.target==upper.id &&
+              fabs(prop.preview.axes.local(player.eye()-prop.preview.center).x)<1.e-6,
+              "off-axis prop should still face the avatar");
+    }
+    Block deck{3,player.foot-Vec{0.,.5,0.},{},1.};
+    auto self=aimFrom(player,camera,player.foot-camera,p,{deck},1.,placementReach,0,false,{},1.);
+    check(self.target==deck.id && !self.canPlace,"camera placement ignored player collision");
+    check(!aimFrom(player,camera,{},p,stack,1.,placementReach).valid,"empty build ray");
+    // Only the eye-to-contact distance counts, even with the camera
+    // displaced several metres toward or away from the contact.
+    const Vec edge=player.eye()-Vec{0.,0.,152.4};
+    for (double z:{-3.,3.}) {
+        const Vec from=player.eye()+Vec{1.,2.,z};
+        for (double extra:{0.,.01}) {
+            const Vec face=edge-Vec{0.,0.,extra};
+            const Block block{4,face-Vec{0.,0.,.5},{},1.};
+            auto hit=aimFrom(player,from,face-from,p,{block},1.,placementReach,0,false,{},1.);
+            auto pick=pickSurfaceFrom(player,from,face-from,p,{block},editReach,nullptr,true);
+            check(hit.canPlace==(extra==0.) && pick.valid==(extra==0.),"500 ft camera reach");
+        }
+    }
+    const Vec ground{0.,walkRadius(p,{0.,1.,0.}),0.};
+    deck.center=ground+Vec{0.,24.,0.};
+    player.foot=ground+Vec{0.,editReach-1.68,0.};
+    check(terrainVisibleFrom(player,player.eye()+Vec{0.,3.,0.},p,{},ground) &&
+          !terrainVisibleFrom(player,player.eye()+Vec{0.,3.,0.},p,{deck},ground),
+          "camera brush visibility or obstruction");
+    player.foot.y+=.01;
+    check(!terrainVisibleFrom(player,player.eye()-Vec{0.,3.,0.},p,{},ground),
+          "camera extended terrain reach");
+}
 static void checkGroundGrid(const Planet& p) {
     // A different observer, heading and elevation must pick the same cell.
     // Include a pole, the map seam and a diagonal across three cube faces.
@@ -784,6 +833,24 @@ static void checkEnvironment(Planet p) {
     setWeather(p,weather,here,3);
     check(weatherAt(p,weather,here,0).x==1 && weatherAt(p,weather,opposite,0).x==0,
           "regional thunderstorm");
+    // Cross the same storm in the direction of travel. The leading shelf
+    // should be sharper than the trailing rain and move with the radar.
+    const auto compass=northFrame(unit(here));
+    Vec travel=unit(compass.x*(-.69)-compass.z*.29);
+    auto edge=[&](double offset) {return here+travel*(forecastRadius(p)*offset);};
+    double head=0.,wake=0.;
+    for(int i=0;i<64;++i) {
+        const double d=.32+.62*i/64.;
+        auto wet=[&](Vec at) {
+            auto rain=weatherAt(p,weather,at,0.).x;
+            check(fabs(cloudCover(p,weather,at,0.)-(.17+.79*rain))<1.e-8,"rain out of step with cloud shelf");
+            return rain*(1.-rain);
+        };
+        head+=wet(edge(d));
+        wake+=wet(edge(-d));
+    }
+    check(head<wake && weatherAt(p,weather,edge(1.05),0.).x==0. &&
+          weatherAt(p,weather,edge(1.05),190.).x>0.,"weather front direction or travel");
     setWeather(p,weather,opposite,4);
     check(weatherAt(p,weather,opposite,0).y==1 && weatherAt(p,weather,here,0).x==1,
           "independent weather");
@@ -830,6 +897,66 @@ static void checkEnvironment(Planet p) {
           cloudCover(p,fronts,here,303.)==cloudCover(p,{},here,303.),"clearing persisted");
     pruneForecasts(fronts,303.);
     check(fronts.empty(),"expired front still on radar");
+
+    // Watch a naturally seeded dry front pass over a dune field. A forced
+    // thunderstorm exposes the same potential cells for comparison.
+    p.climate=p.basin=true;
+    const Vec desert=unit({-.559,.373,-.741})*p.radius;
+    Planet thunder=p, dust=p;
+    thunder.weather=3;
+    dust.weather=5;
+    Sample soil{45.,0.,0.,.80,.18,0.,0.,.36};
+    check(dustSupply(soil)==1.,"dry desert lost its dust source");
+    soil.moisture=.26;
+    const double fringe=dustSupply(soil);
+    soil.moisture=.305;
+    check(fringe>0. && fringe<1. && dustSupply(soil)<fringe,"desert edge did not taper");
+    soil.moisture=.18;
+    soil.heat=.53;
+    check(habitatOf(soil)==Habitat::Steppe && dustSupply(soil)==0.,"dry grassland lifted dust");
+    soil.heat=.35;
+    check(dustSupply(soil)==1.,"cold desert lost its dust source");
+    soil.heat=.80;
+    soil.dune=1.;
+    check(dustSupply(soil)==1.,"dry dunes lost their dust source");
+    soil.river=.27;
+    check(dustSupply(soil)==0.,"dust over a river");
+    soil.river=0.;
+    soil.height=-.1;
+    check(dustSupply(soil)==0.,"dust over water");
+    const Vec pole{0.,1.,0.};
+    Forecasts localDust;
+    setWeather(thunder,localDust,pole,5);
+    check(weatherAt(thunder,localDust,pole,0.).x==1. &&
+          weatherAt(thunder,localDust,pole,0.).z==0. &&
+          cloudCover(thunder,localDust,pole,0.)==cloudCover(thunder,{},pole,0.),
+          "local dust replaced weather outside a desert");
+    check(weatherAt(dust,{},pole,0.).z==1.,"explicit planet-wide dust override");
+    int cores=0, dryBolts=0;
+    for (int t=480;t<744;t+=12) {
+        check(strikes(dust,{},desert,t).empty(),"forced blowing dust generated lightning");
+        for (const auto& bolt : strikes(thunder,{},desert,t)) {
+            if (weatherAt(p,{},bolt.ground,bolt.time).z>.75 && cloudCover(p,{},bolt.ground,bolt.time)>.85)
+                ++cores;
+        }
+        for (const auto& bolt : strikes(p,{},desert,t)) {
+            auto local=weatherAt(p,{},bolt.ground,bolt.time);
+            if (local.x>.83) continue;
+            check(local.z>.75 && cloudCover(p,{},bolt.ground,bolt.time)>.85,"lightning in weak dust");
+            const auto source=sample(p,unit(bolt.ground));
+            const Forecasts blowing{{unit(bolt.ground),5}};
+            double elevation=0.;
+            auto bank=weatherAt(thunder,blowing,bolt.ground,t,&elevation);
+            check(fabs(bank.z-dustSupply(source))<1.e-8 && fabs(elevation-source.height)<1.e-6,
+                  "local dust failed to follow the same source or elevation as natural dust");
+            auto nearby=strikes(p,{},bolt.ground,t);
+            check(std::any_of(nearby.begin(),nearby.end(),[&](const Strike& other) {
+                return other.time==bolt.time && other.seed==bolt.seed;
+            }),"dry lightning changed between listeners");
+            ++dryBolts;
+        }
+    }
+    check(dryBolts>0 && dryBolts<cores,"dust should excite only occasional storm cells");
     std::cout << "Regional sunlight, weather, lightning and thunder delay passed.\n";
 }
 static void checkAlpineDivide() {
@@ -1543,6 +1670,7 @@ int wmain() {
         Planet p{};
         checkTerrainBrushes();
         checkGroundGrid(p);
+        checkBuildCamera(p);
         checkCanoe(p);
         checkDoorways(p);
         checkDunes(p);

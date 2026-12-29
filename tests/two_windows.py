@@ -62,7 +62,8 @@ def window(folder, port, profile, *, welcome=False, refused=False):
             user.GetWindowThreadProcessId(item, c.byref(pid))
             if pid.value == process.pid:
                 assert title(item) == "Skybox"
-                if welcome and not submitted:
+                # A command-line endpoint also waits at Continue.
+                if not submitted:
                     assert user.PostMessageW(item, 0x100, 13, 0)
                     submitted = True
                 if refused:

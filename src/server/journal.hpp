@@ -6,12 +6,17 @@
 #include <iostream>
 namespace skybox {
 inline std::string worldName(const Planet& p) {
-    return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + (!p.ocean ? "" : p.climate ? "-climate" : p.continents ? "-continents" : "-coast");
+    const char* suffix = p.basin ? (p.regional ? "-basin" : p.earlyRelief ? "-relief" : "-relief2") :
+                         !p.ocean ? "" : p.climate ? "-climate" :
+                         p.continents ? "-continents" : "-coast";
+    return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + suffix;
 }
 // Select legacy geography per save, including when switching back to a
 // visited seed. Existing structures and character positions stay anchored.
 inline Planet savedTerrain(Planet p) {
     p.continents = true;
+    const bool newRelief=p.basin && p.climate;
+    p.basin=p.regional=p.earlyRelief=false;
     if (!p.ocean) { p.climate=false; return p; }
     auto exists = [](const Planet& world) {
         auto base = fs::path("data") / worldName(world);
@@ -26,6 +31,16 @@ inline Planet savedTerrain(Planet p) {
     p.continents=false;
     if (exists(p)) return p;
     p.continents=true;
+    // A config change must never move a previously visited world onto a
+    // different surface. Only new seeds take the configured defaults.
+    p.climate=p.basin=p.regional=true;
+    if (exists(p)) return p;
+    p.regional=false;
+    p.earlyRelief=true;
+    if (exists(p)) return p;
+    p.earlyRelief=false;
+    if (exists(p)) return p;
+    p.basin=newRelief;
     p.climate=requested;
     return p;
 }

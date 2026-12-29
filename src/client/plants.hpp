@@ -50,7 +50,8 @@ inline constexpr bool grassPack(int species) {
 double treeHeight(TreeForm form,double nominal);
 TreeForm chooseTree(const Sample&, double patch, double grove, double sizeRoll, uint32_t seed);
 void growTree(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm, double season);
-void treeCards(Mesh&, Vec base, double height, uint32_t seed, TreeForm, double season, int card);
+void treeCards(Mesh&, Vec base, double height, uint32_t seed, TreeForm, double season, int card,
+               Vec skylineSide={});
 void settleSnow(Mesh&, size_t first, double amount);
 void broadleaf(Mesh&, Vec base, double height, uint32_t seed, double distance, TreeForm form,
                double autumn);
@@ -58,11 +59,15 @@ void broadleaf(Mesh&, Vec base, double height, uint32_t seed, double distance, T
 bool specimen(Mesh&, const std::string& species, double height, double distance);
 constexpr int textureSize = 1024;
 const std::vector<uint8_t>& foliageAtlas();
-// The GPU texture stacks pack masks below the native atlas. Each of 16
-// columns has 64-pixel cells with a 16-pixel gutter around a 32-pixel mask.
+// The native atlas and up to 192 pack cutouts share one RG8 texture.
+// Keep the addressing in vegetation.glsl in sync, including the mip gutters.
+inline constexpr int cardSize=96, cardGutter=16, cardCell=cardSize+2*cardGutter;
+inline constexpr int cardColumns=textureSize/cardCell;
+inline constexpr int atlasHeight=textureSize+192/cardColumns*cardCell;
 inline bool hasCard(const FoliageRule& rule) {
     return rule.layer>=0 && rule.layer<192 && rule.silhouette.size()==256;
 }
+bool cardHit(const FoliageRule& rule,double u,double v);
 std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules);
 void tree(Mesh&, Vec base, double height, uint32_t seed, double distance, bool palm);
 void shrub(Mesh&, Vec base, double radius, uint32_t seed, double distance, double moisture, int variant = -1);

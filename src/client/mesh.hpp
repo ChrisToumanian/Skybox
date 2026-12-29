@@ -40,24 +40,42 @@ struct RiverMask {
     Vec region{}; // centre x, z and reciprocal width
     void build(const Planet&, const Chart&, Vec center);
 };
+// Stable sites where moist air can rise over an exposed ridge.
+struct RidgeSite {
+    Vec peak;
+    double lift,moisture,variation;
+};
 struct Landscape {
     Chart chart;
     Vec center;
     Mesh terrain;
     std::vector<PlantRange> plants;
     RiverMask rivers{};
+    std::optional<Mesh> basinDetail;
+    std::shared_ptr<const TerrainLayer> basinEdits;
+    std::vector<RidgeSite> ridges;
 };
 using ClearedPlants = std::unordered_set<uint64_t>;
 constexpr size_t maxClearedPlants = 65536;
 inline constexpr double treeRange = 328.;
+inline constexpr double woodlandReach = 1250., alpineReach = 3520.;
+// Local detail preferences never enter the planet, its seeds or its saves.
+struct VegetationSettings {
+    static constexpr int maximum=500;
+    int groundDensity=250, treeVisibility=250;
+    double treeScale() const { return .01*std::clamp(treeVisibility,0,maximum); }
+};
 struct WildHit {
     uint64_t id = 0;
     Vec point{};
 };
 WildHit wildPlant(const Planet&, const Chart&, Vec eye, Vec origin, Vec ray, double limit,
-                  const ClearedPlants&, uint64_t requested = 0);
+                  const ClearedPlants&, uint64_t requested = 0, VegetationSettings settings = {});
 // World-space foot contact in a nearby natural tree, or id == 0.
 WildHit treePerch(const Planet&, Vec ground, const ClearedPlants&);
-Landscape buildLandscape(Planet planet, Chart chart, Vec center, const ClearedPlants& cleared = {});
+Landscape buildLandscape(Planet planet, Chart chart, Vec center, const ClearedPlants& cleared = {},
+                         VegetationSettings settings = {});
+bool basinMeshActive(const Planet&, const Chart&);
+Mesh basinMesh(const Planet&, const Chart&);
 void addBlock(Mesh&, const Chart&, const Block&, bool ghost = false);
 } // namespace skybox

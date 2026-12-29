@@ -88,6 +88,10 @@ struct Planet {
     std::vector<FoliageRule> foliageRules;
     std::shared_ptr<const TerrainLayer> terrain;
     bool climate = false; // New worlds opt in. Older saves retain their exact height function.
+    bool basin = false; // New relief generation on climate worlds. Resolved per save.
+    bool regional = false; // Preserve the local basins of older -basin saves and the offline study.
+    bool earlyRelief = false; // First global relief preview, before rolling lowlands.
+    bool study = false; // Offline reference composition only. Never loaded from a save.
 };
 // Existing copies (including landscape workers) retain the previous surface.
 bool applyTerrain(Planet&, const TerrainEdit&);
@@ -521,7 +525,14 @@ double cameraRoom(const Planet&, const Blocks&, Vec origin, Vec direction, doubl
 // Pick only the first visible surface, without constructing a placement preview.
 Hit pickSurface(const Planet&, const Blocks&, Vec origin, Vec direction, double reach,
                 const Block* preview = nullptr, bool objectsOnly = false);
+Hit pickSurfaceFrom(const Body&, Vec origin, Vec direction, const Planet&, const Blocks&, double reach,
+                    const Block* preview = nullptr, bool objectsOnly = false);
 bool terrainVisible(const Planet&, const Blocks&, Vec eye, Vec center);
+bool terrainVisibleFrom(const Body&, Vec origin, const Planet&, const Blocks&, Vec center);
+// Intersect the camera or hand ray in world space. Reach, orientation
+// toward the player and self-collision still use the avatar.
+Hit aimFrom(const Body&, Vec origin, Vec direction, const Planet&, const Blocks&, double size, double reach,
+            int material = 0, bool join = false, std::optional<int> bearing = {}, double gridStep = 0.);
 Hit aim(const Body&, double yaw, double pitch, const Planet&, const Blocks&, double size, double reach,
         int material = 0, bool join = false, std::optional<int> bearing = {}, double gridStep = 0.);
 } // namespace skybox

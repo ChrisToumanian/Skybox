@@ -181,7 +181,9 @@ def run(stage, folder):
         # Unsupported tool, out-of-range radius, malformed, far or invented contact.
         for command in (brush(3, ground), brush(0, ground, 1), brush(0, ground, 25),
                         brush(0, ground) + " extra", brush(0, [-v for v in ground]),
-                        brush(2, [v * (radius + 25) / radius for v in ground])):
+                        brush(2, [v * (radius + 25) / radius for v in ground]),
+                        brush(0, ground) + " CAMERA 0 30 0",
+                        brush(0, ground) + " CAMERA 0 -4 0"):
             time.sleep(.1)
             a.send(command + "\nPING")
             receive(a, "PONG")
@@ -194,10 +196,11 @@ def run(stage, folder):
         assert first[1] == "0" and first[5:] == ["8", "0"]
         raised = receive(a, "POSE")
         assert abs(math.hypot(*map(float, raised[2:5])) - radius - .35) < .001
-        down = paint(a, b, edits, brush(1, ground))
+        camera = " CAMERA 0 2.32 3"
+        down = paint(a, b, edits, brush(1, ground) + camera)
         assert abs(math.hypot(*map(float, down[2:5])) - radius - .35) < .001
 
-        flat = paint(a, b, edits, brush(2, ground, 2, 2))
+        flat = paint(a, b, edits, brush(2, ground, 2, 2) + camera)
         assert abs(float(flat[6]) - (radius-45000)) < .001
         east = [x + 2.5 * dx for x, dx in zip(ground, a.east)]
         drag = paint(a, b, edits, brush(2, east, 2, 2))

@@ -34,6 +34,7 @@ struct View {
         return body.eye()-body.axes.y*self.eyeDrop();
     }
     Vec eye() const { return pivot() + cameraOffset; }
+    bool insideCabin() const { return cockpit && self.enclosed; }
     Visitor self{};
     int throttle = 0;
     double steeringInput = 0;
@@ -55,8 +56,10 @@ class Renderer {
     gl::Program sky, scene, depth, overlay, finish, tags, particles, bolt;
     GLuint target = 0, screen[2]{};
     GLuint eyeTarget = 0;
-    gl::Program irradiance;
+    gl::Program irradiance, edges;
     GLuint glow=0,glowTarget=0;
+    GLuint resolved=0,resolveTarget=0;
+    int resolveWidth=0,resolveHeight=0;
     const StereoEye* lensEye = nullptr;
     TrackedPose projected;
     int width = 0, height = 0;
@@ -66,6 +69,10 @@ class Renderer {
     bool shadowBlend = false;
     Vec shadowDirs[2];
     gl::Geometry terrain[2], preview, people, arcs;
+    gl::Geometry basinSurface;
+    std::unique_ptr<gl::Shadow> sandShadow;
+    Frame basinAxes;
+    std::shared_ptr<const TerrainLayer> basinEdits;
     int active = 0;
     std::optional<Landscape> incoming;
     // Free completed CPU staging memory outside the frame that shows the ring.
@@ -75,9 +82,16 @@ class Renderer {
     Mesh avatars;
     gl::Geometry boats, windscreens;
     Vec sun{}, lightX{}, lightY{}, air{}, weather{};
-    double clock = 0, lastLight = -1, cityCover = 0;
+    double clock = 0, lastLight = -1, cityCover = 0, liquidRain = 0;
     GLuint emptyVAO = 0, noiseMap = 0, foliageMap = 0, cloudMap = 0, groundMap = 0, rockMap = 0;
     GLuint mossMap = 0, riverMap = 0;
+    GLuint forecastMap = 0, dustMap = 0;
+    bool dustNearby = false;
+    double forecastTime = -1.;
+    int forecastMode = -1;
+    Forecasts forecastCells;
+    std::vector<DustSource> dustSources;
+    void projectForecast(const View& view);
     Vec riverRegion{};
     GLuint coatMaps=0, fishMaps=0;
     struct Instance {
@@ -135,9 +149,13 @@ class Renderer {
     Planet planet;
     std::future<Landscape> job;
     std::vector<PlantRange> plantRanges;
+    std::vector<RidgeSite> ridges;
     std::vector<uint64_t> whileBuilding;
     Vec landscapeFocus{};
     bool refreshLandscape = false, refreshCards = false;
+    // A saved preference can change while the previous job is uploading.
+    // Pick plants against the exact clumps currently on screen.
+    VegetationSettings vegetation, pendingVegetation, visibleVegetation;
     std::vector<uint8_t> stagedCards;
     std::shared_ptr<ClearedPlants> cleared = std::make_shared<ClearedPlants>();
     ClearedPlants& editGarden();
@@ -147,6 +165,14 @@ class Renderer {
 
 public:
     Ui ui;
+    double localDust() const { return weather.z; }
+    double localRain() const { return liquidRain; }
+    void setVegetation(VegetationSettings settings) {
+        if(settings.groundDensity==vegetation.groundDensity &&
+           settings.treeVisibility==vegetation.treeVisibility) return;
+        vegetation=settings;
+        refreshLandscape=true;
+    }
     Furniture furniture;
     Block editing{};
     std::vector<Vec> model;
@@ -157,6 +183,7 @@ public:
     }
     void updateTerrain(const Planet& p, Vec center) {
         planet.terrain=p.terrain;
+        dustSources.clear();
         // The outermost mesh corners are just under 6 km away. A pending
         // job keeps its own snapshot. Queue one refresh for all newer edits.
         if ((unit(center)-unit(landscapeFocus)).length()*planet.radius<6000.)
@@ -166,7 +193,7 @@ public:
     bool restorePlant(uint64_t id, Vec point);
     bool canClearPlant() const { return cleared->size()<maxClearedPlants; }
     WildHit pickPlant(Vec eye, Vec camera, Vec ray, double range) const {
-        return wildPlant(planet,chart,eye,camera,ray,range,*cleared);
+        return wildPlant(planet,chart,eye,camera,ray,range,*cleared,0,visibleVegetation);
     }
     StreamStats streamStats() const { return stats; }
     bool landscapeReady() const { return !job.valid() && !incoming && !refreshLandscape; }
@@ -187,6 +214,7 @@ public:
         dirty = true;
     }
     void reloadModels(const Planet& p, const Blocks&);
-    void draw(const View&, const Blocks&, int width, int height, const UiState& state);
+    void draw(const View&, const Blocks&, int width, int height, const UiState& state,
+              const fs::path* scenePhoto=nullptr);
 };
 } // namespace skybox

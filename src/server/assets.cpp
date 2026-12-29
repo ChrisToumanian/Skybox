@@ -41,7 +41,7 @@ AssetHost::AssetHost() {
     std::istringstream config(run("host.world()"));
     if (!(config >> planet.seed >> planet.radius >> port >> bind >> maxPlayers >> planet.walk >>
           planet.sprint >> planet.ocean >> planet.dayMinutes >> planet.hour >> planet.weather >>
-          planet.avatars >> allowFlight >> allowTeleport >> planet.climate))
+          planet.avatars >> allowFlight >> allowTeleport >> planet.climate >> planet.basin))
         throw std::runtime_error("Invalid world settings");
     name = run("host.world(True)");
     if (!name.empty() && !validWorldName(name))

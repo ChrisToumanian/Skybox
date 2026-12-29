@@ -4,6 +4,10 @@
 namespace skybox {
 constexpr double solarRad = 3.141592653589793 / 12.;
 inline double wrapHour(double h) { return h - 24.*floor(h/24.); }
+// A common gust envelope for wind audio, foliage and airborne sand.
+inline double dustGust(double t) {
+    return .50 + .28*sin(t*1.21+.7*sin(t*.39)) + .15*sin(t*2.83) + .07*sin(t*5.47);
+}
 // +Y is the north pole. The map's increasing longitude points west.
 inline double localHour(const Planet& p, double seconds, Vec at) {
     return wrapHour(hourAt(p,seconds) - atan2(at.z,at.x)/solarRad);
@@ -65,12 +69,18 @@ inline double frontWeight(const Planet& p, const Forecast& f, Vec at, double sec
     double strength = frontStrength(f,seconds);
     if (!strength) return 0.;
     auto n = unit(at);
-    double d = (n-frontCenter(p,f,seconds)).length()*p.radius/forecastRadius(p);
+    Vec offset=(n-frontCenter(p,f,seconds))*(p.radius/forecastRadius(p));
+    double d=offset.length();
     if (d >= 1.) return 0.;
     if (!f.moving()) return strength*(1.-smooth(.78,1.,d));
-    // Advect uneven lobes around the edge, retaining a dense centre.
+    // A bow of heavy rain advances ahead of a longer, fading wake.
+    // Keep a solid core and preserve the forecast's outer radius.
+    auto axes=northFrame(f.center);
+    double forward=dot(offset,axes.x*(-.922)+axes.z*(-.388));
     double eddy = noise(n*(4.2*p.radius/forecastRadius(p))+Vec{seconds*.009,0,seconds*.004},p.seed+347);
-    return strength*(1.-smooth(.32,.94,d + .13*eddy + .13*(1.-strength)));
+    double edge=d+.13*eddy+.13*(1.-strength);
+    double head=smooth(-.15,.37,forward);
+    return strength*(1.-smooth(.32+.18*head,.94-.23*head,edge))*(1.-smooth(.91,1.,d));
 }
 inline void pruneForecasts(Forecasts& fronts, double seconds) {
     fronts.erase(std::remove_if(fronts.begin(), fronts.end(), [&](const Forecast& f) {
@@ -99,6 +109,39 @@ inline double pressure(const Planet& p,Vec at,double seconds) {
     Vec field=unit(at)*(p.radius/span)+Vec{seconds*.0011,0,seconds*.0016};
     return .84*noise(field,p.seed+1029)+.25*noise(field*2.8,p.seed+432);
 }
+// Dry grass and exposed alpine rock can both have low moisture. Only
+// lift dust where a desert actually dominates the blended ground cover.
+inline double dustSupply(const Sample& s) {
+    if (s.height<=4. || s.river>=.24 || s.moisture>=.36) return 0.;
+    double desert=0.;
+    visitHabitats(s,[&](Habitat h,double share) {
+        if (h==Habitat::Desert || h==Habitat::ColdDesert || h==Habitat::Dunes)
+            desert+=share;
+    });
+    const double dry=1.-smooth(.24,.31,s.moisture);
+    const double sand=smooth(.42,.75,s.dune)*(1.-smooth(.29,.36,s.moisture));
+    const double land=smooth(4.,12.,s.height)*(1.-smooth(.025,.24,s.river));
+    return smooth(.50,.87,desert)*std::max(dry,sand)*land;
+}
+// Sample a forecast cell's ground at most once, only when there is
+// enough wind to lift dust. Both forecast times share the same terrain.
+struct DustSource {
+    double supply=-1., height=35.;
+    double at(const Planet& p,Vec point) {
+        if (supply<0.) {
+            const auto ground=sample(p,unit(point));
+            supply=dustSupply(ground);
+            height=ground.height;
+        }
+        return supply;
+    }
+    double weight(const Planet& p,const Forecast& f,Vec point,double seconds) {
+        const double w=frontWeight(p,f,point,seconds);
+        // Local Dust leaves the underlying rain and clouds in wet regions.
+        // The explicit whole-world weather preset remains a preview override.
+        return f.kind==5 && w>0. ? w*at(p,point) : w;
+    }
+};
 inline double cloudCover(const Planet& p,const Forecasts& fronts,Vec at,double seconds) {
     double field=pressure(p,at,seconds);
     double cirrus=noise(unit(at)*(p.radius/3900)+Vec{0,seconds*.0015,0},p.seed+237);
@@ -107,29 +150,38 @@ inline double cloudCover(const Planet& p,const Forecasts& fronts,Vec at,double s
         return mode==1 ? .17 : mode==5 ? .12 : .96;
     };
     double result=cover(p.weather);
+    DustSource dust;
     for (const auto& f:fronts) {
-        result=mix(result,cover(f.kind),frontWeight(p,f,at,seconds));
+        result=mix(result,cover(f.kind),dust.weight(p,f,at,seconds));
     }
     return result;
 }
-inline Vec weatherAt(const Planet& p, const Forecasts& fronts, Vec at, double seconds) {
+inline Vec weatherAt(const Planet& p,const Forecasts& fronts,Vec at,double seconds,DustSource& dust) {
     auto conditions = [&](int kind) -> Vec {
         if (kind) return {kind==2 ? .65 : kind==3 ? 1. : 0.,kind==4 ? 1. : 0.,kind==5 ? 1. : 0.};
         double field = pressure(p,at,seconds);
-        double storm = smooth(.25,.63,field);
-        bool dry = false;
-        if (storm>0) {
-            auto ground=sample(p,unit(at));
-            dry=ground.moisture<.31 && ground.height>5.;
-        }
-        return {dry ? 0. : storm,smooth(.37,.69,-field),dry ? storm : 0.};
+        // Wind carries a distinct rain edge along the pressure boundary,
+        // with thunder confined to the cores behind it. The radar, local
+        // rain, lightning and the projected cloud shelf use this same field.
+        double storm = smooth(.25,.435,field)*(.59+.41*smooth(.37,.63,field));
+        double dry=storm>0. ? dust.at(p,at) : 0.;
+        // Sand lifts gradually. A sharp rain boundary would make even a
+        // weak passing front obscure the entire desert.
+        return {storm*(1.-dry),smooth(.37,.69,-field),dry*smooth(.25,.63,field)};
     };
     Vec result = conditions(p.weather);
     for (const auto& front : fronts) {
-        double weight = frontWeight(p,front,at,seconds);
+        double weight = dust.weight(p,front,at,seconds);
         if (weight>0.) result = result + (conditions(front.kind)-result)*weight;
     }
     return result;
+}
+inline Vec weatherAt(const Planet& p,const Forecasts& fronts,Vec at,double seconds,
+                     double* dustAltitude=nullptr) {
+    DustSource source;
+    auto weather=weatherAt(p,fronts,at,seconds,source);
+    if (dustAltitude && weather.z>0.) *dustAltitude=source.height;
+    return weather;
 }
 struct Strike {
     Vec ground;
@@ -155,7 +207,13 @@ inline std::vector<Strike> strikes(const Planet& p, const Forecasts& fronts, Vec
                 if (d>1220 || when<now-5 || when>now+7) return;
                 Vec ground = surface(p,n);
                 if (p.ocean && ground.length() < p.radius) ground=n*p.radius;
-                if (weatherAt(p,fronts,ground,when).x>.83)
+                auto local=weatherAt(p,fronts,ground,when);
+                // Only a deep, cloud-backed natural dust front can carry
+                // dry lightning. Thin by a shared cell roll, independent
+                // of the listener, without advancing the bolt's own seed.
+                bool chargedDust=local.z>.75 && (hash32(rand.n+0x9e3779b9u)&7u)==0 &&
+                    weatherChoice(p,fronts,ground,when)==0 && cloudCover(p,fronts,ground,when)>.85;
+                if (local.x>.83 || chargedDust)
                     result.push_back({ground,when,rand.n});
             });
     }

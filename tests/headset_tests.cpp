@@ -302,7 +302,7 @@ void Platform::flush() const {
 int main() {
     skybox::VrInput swap;
     swap.moveX=.4; swap.turnY=.85; swap.throttle=.75; swap.jump=true;
-    swap.grip=true; swap.map=true;
+    swap.grip=true; swap.map=true; swap.throttleActive=true;
     swap.aim={{.2,-.3,-.5},{-.2,.3,-1.5},true};
     double x=0.,y=0.;
     skybox::WorldPanel panel;
@@ -347,7 +347,8 @@ int main() {
     }
     swap.mirrorHands();
     CHECK(swap.turnX==.4 && swap.moveY==.85 && swap.brake==.75 && swap.pack && !swap.jump &&
-          swap.modifier && !swap.grip && swap.recenter && !swap.aim.tracked);
+          swap.modifier && !swap.grip && swap.recenter && !swap.aim.tracked &&
+          !swap.throttleActive && swap.brakeActive);
     swap.mirrorHands();
     CHECK(swap.moveX==.4 && swap.turnY==.85 && swap.throttle==.75 && swap.jump && swap.grip && swap.map);
     swap.aim.direction.z=1.;
@@ -390,7 +391,7 @@ int main() {
             CHECK(f.eyes[0].projection().x > 0.);
             if (i == 1)
                 CHECK(v.pack && v.jump && v.exit && v.recenter && v.up && v.build &&
-                      v.aim.tracked && v.alternate.tracked && v.focused &&
+                      v.aim.tracked && v.alternate.tracked && v.focused && v.throttleActive && v.brakeActive &&
                       fabs(v.moveX - .6) < .00001 && v.throttle > .4);
             if (i==1) {
                 CHECK(f.hands[0].valid && f.hands[1].valid);

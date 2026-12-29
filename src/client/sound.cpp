@@ -17,8 +17,47 @@ namespace skybox {
 #include "voice_audio.inl"
 namespace {
 enum Clip { Sand = 0, Grass = 3, Stone = 6, Wood = 9, Jump = 12, Land, Place, Remove, Wind, Thunder,
-            Wild=18, Receiver=Wild+19, Exhaust, Tread, Skid, Gear, Horn, Count };
-enum Channel { WindLoop, ReceiverLoop, EngineLoop, TyreLoop, SlipLoop, FirstShot, Voices=FirstShot+9 };
+            Wild=18, Receiver=Wild+19, Exhaust, Tread, Skid, Gear, Horn, Rain, Count };
+enum Channel { WindLoop, ReceiverLoop, RainLoop, EngineLoop, TyreLoop, SlipLoop, FirstShot, Voices=FirstShot+9 };
+
+// Non-resonant, overlapping bands of turbulence. Warm each filter with
+// the end of its own noise sequence so neither loop ticks at the seam.
+void weatherClips(std::array<std::vector<BYTE>, Count>& clips) {
+    for (Clip id:{Wind,Rain}) {
+        const int length=(id==Wind ? 17 : 11)*24000;
+        auto& out=clips[id];
+        out.reserve(length*2);
+        double air=0.,mid=0.,low=0.,deep=0.,drops=0.,wash=0.;
+        for (int i=-8192;i<length;++i) {
+            unsigned index=unsigned(i<0 ? i+length : i);
+            unsigned bits=hash32(index+(id==Wind ? 0xac71605bu : 0x893afb21u));
+            double white=double(bits&65535)/32768.-1.;
+            air=mix(air,white,id==Wind ? .41 : .76);
+            mid=mix(mid,air,id==Wind ? .13 : .27);
+            low=mix(low,mid,.043);
+            deep=mix(deep,low,.014);
+            double sample;
+            if (id==Wind) {
+                sample=.055*(low-deep)+.018*(mid-low)+.006*(air-mid);
+            } else {
+                // Short nearby impacts over a diffuse wash. The decay of
+                // individual drops is much quicker than the runoff below.
+                drops*=.994;
+                wash*=.9983;
+                if ((bits>>16)<145u) {
+                    double size=double(bits>>16)/145.;
+                    drops+=.24+.8*size;
+                    wash+=.28*size;
+                }
+                sample=(.012+.022*drops)*(air-mid)+(.019+.028*wash)*(mid-low);
+            }
+            if (i<0) continue;
+            int pcm=int(std::clamp(sample,-1.,1.)*32767.);
+            out.push_back(BYTE(pcm));
+            out.push_back(BYTE(pcm>>8));
+        }
+    }
+}
 
 // Two seconds at 2400 rpm, two firing pulses per crankshaft revolution.
 // Vary pressure slightly across the cylinders and engine cycles. The wind,
@@ -130,12 +169,13 @@ struct Sound::Mixer {
                 return false;
         const char* names[] = {"sand0",  "sand1",  "sand2",  "grass0", "grass1", "grass2",
                                "stone0", "stone1", "stone2", "wood0",  "wood1",  "wood2",
-                               "jump",   "land",   "place",  "remove", "wind", "thunder",
+                               "jump",   "land",   "place",  "remove", nullptr, "thunder",
                                "thump", "bear", "wolf", "cougar", "fox", "squirrel", "deer", "hiss", "scurry",
                                "warble", "whistle", "chirrup", "hawk", "gull", "gulltrill",
                                "parrot", "chatter", "wings", "shoal"};
         static_assert(std::size(names)==Receiver);
         for (int i = 0; i < Receiver; ++i) {
+            if (i==Wind) continue; // Generated with rain to avoid the recording's fixed harmonics.
             // Bundled mono PCM16 files all have a canonical 44 byte RIFF header.
             std::ifstream file(home() / "audio" / (std::string(names[i]) + ".wav"),
                                std::ios::binary | std::ios::ate);
@@ -158,6 +198,7 @@ struct Sound::Mixer {
             noise.push_back(BYTE(sample));
             noise.push_back(BYTE(sample >> 8));
         }
+        weatherClips(clips);
         motorClips(clips);
         return true;
     }
@@ -181,6 +222,7 @@ bool Sound::selectOutput(const std::string& name) {
     if (!next->init(mutedOutput, device.id.empty() ? nullptr : device.id.c_str())) return false;
     mixer = std::move(next);
     play(Wind, 0);
+    play(Rain, 0);
     play(Receiver, 0);
     play(Exhaust, 0);
     play(Tread, 0);
@@ -219,7 +261,7 @@ bool Sound::hear(const std::string& name, const std::string& packet, float gain,
 void Sound::play(int id, float gain, float pitch, float pan, float cutoff) {
     if (!mixer)
         return;
-    int channel=id==Wind ? WindLoop : id==Receiver ? ReceiverLoop :
+    int channel=id==Wind ? WindLoop : id==Rain ? RainLoop : id==Receiver ? ReceiverLoop :
                 id==Exhaust ? EngineLoop : id==Tread ? TyreLoop : id==Skid ? SlipLoop : FirstShot;
     for (int i = channel; i < Voices; ++i) {
         auto* voice = mixer->voices[i];
@@ -257,11 +299,11 @@ void Sound::wildlife(const WildlifeView& scene,double clock) {
     const auto cue=mixer->animals.sample(scene,clock,mixer->listener,mixer->right,mixer->submerged);
     if (cue.clip>=0) play(Wild+cue.clip,cue.gain,cue.pitch,cue.pan,cue.cutoff);
 }
-void Sound::thunder(double distance, double pan, uint32_t seed) {
-    float volume = float(.85 / (1. + distance / 380.));
+void Sound::thunder(double distance, double pan, uint32_t seed, bool closedCabin) {
+    float volume = float((closedCabin ? .43 : .85) / (1. + distance / 380.));
     float pitch = .93f + .001f * float(hash32(seed) % 120);
     // Distant thunder loses its sharp attack before the low rumble.
-    play(Thunder, volume, pitch, float(pan*.72), float(1. / (1. + distance/185.)));
+    play(Thunder, volume, pitch, float(pan*.72), float((closedCabin ? .42 : 1.) / (1. + distance/185.)));
 }
 void Sound::horn(Vec point) {
     if (!mixer || !mixer->audible) return;
@@ -273,12 +315,40 @@ void Sound::horn(Vec point) {
     double cutoff=mixer->submerged ? .097 : 1./(1.+distance/32.);
     play(Horn,float(level*(mixer->submerged ? .038 : .179)),1.f,float(pan),float(cutoff));
 }
-void Sound::ambience(double dt, bool active, bool underwater) {
+void Sound::ambience(double dt, bool active, bool underwater, double dust, double gust, bool sheltered, double rain) {
     if (!mixer)
         return;
-    double target = active ? (underwater ? .03 : .34) : 0.;
-    wind = mix(wind, target, 1. - exp(-dt * 3.));
-    mixer->voices[WindLoop]->SetVolume(float(wind));
+    // Slow lulls and faster eddies evolve independently of the loop lengths.
+    weatherTime += dt;
+    auto drift=[&](double span,uint32_t key) {
+        const double t=weatherTime/span;
+        const auto i=uint32_t(t);
+        auto level=[&](unsigned k) { return hash32(k+key)/2147483648.-1.; };
+        return mix(level(i),level(i+1),smooth(0.,1.,t-i));
+    };
+    const double swell=drift(4.87,8911), eddy=drift(1.27,479), patter=drift(.59,7823);
+    const bool outside = active && !underwater;
+    const double exposure = outside ? std::clamp(dust,0.,1.) * (sheltered ? .16 : 1.) : 0.;
+    const double wet = outside ? std::clamp(rain,0.,1.) * (sheltered ? .22 : 1.) : 0.;
+    gust = std::clamp(gust, 0., 1.);
+    const double breeze=(.30+.125*swell+.067*eddy)*(sheltered ? .36 : 1.)+.13*wet;
+    const double storm=exposure*(.81+1.8*gust*gust)*(.96+.15*swell+.09*eddy);
+    const double target=active ? (underwater ? .03 : breeze+storm) : 0.;
+    // Ease back more slowly between gusts, but quiet promptly on pause or submersion.
+    wind=mix(wind,target,1.-exp(-dt*(!outside ? 4. : target>wind ? 3.6 : 1.65)));
+    const double rate=outside ? 1.+.043*eddy+.029*swell+exposure*(.22*gust-.07) : 1.;
+    windRate=mix(windRate,rate,1.-exp(-dt*3.));
+    auto* loop = mixer->voices[WindLoop];
+    loop->SetVolume(float(wind));
+    loop->SetFrequencyRatio(float(windRate));
+    const double shower=wet*(.78+.14*eddy+.085*patter);
+    rainLevel=mix(rainLevel,shower,1.-exp(-dt*(outside ? 1.9 : 4.)));
+    mixer->voices[RainLoop]->SetVolume(float(rainLevel));
+    // Roll off the sharp patter inside, with a short fade on camera cuts.
+    weatherCutoff=mix(weatherCutoff,sheltered ? .31 : 1.,1.-exp(-dt*12.));
+    XAUDIO2_FILTER_PARAMETERS filter{LowPassFilter,float(weatherCutoff),1.f};
+    loop->SetFilterParameters(&filter);
+    mixer->voices[RainLoop]->SetFilterParameters(&filter);
     if (!active)
         stepPhase = 0;
 }

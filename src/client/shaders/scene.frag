@@ -3,6 +3,7 @@
 uniform sampler2D leaves;
 in vec3 pos,norm,mat,uv;
 in vec3 erosion;
+in vec3 sandBounce;
 in float river;
 in vec4 groundTint;
 uniform vec3 sandU,sandV;
@@ -25,6 +26,10 @@ uniform sampler2DArray screenFrames;
 uniform int screenFrame;
 uniform vec3 screenLight;
 uniform vec3 eye,sun,lightX,lightY,center;
+uniform int highBasin,reliefWorld,detailPass,broadShadows;
+uniform float cloudSeed;
+uniform vec3 basinOrigin,eastB,upB,southB;
+uniform vec3 worldOrigin,worldX,worldY,worldZ;
 uniform float propAlpha;
 uniform sampler2D grain,groundMap,rockMap,mossMap;
 uniform sampler2D tireMap;
@@ -40,6 +45,15 @@ uniform sampler2DArray fishMaps;
 float noise(vec2 p){
     vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
     return textureLod(grain,(i+f+.5)/256.,0.).r;
+}
+// Interpolate offset lattice slices in planet space. A single planar
+// projection collapses to stripes wherever a slope is parallel to its axis.
+// The z=0 slice retains the old local coordinates in the reference study.
+float strata(vec3 p) {
+    float z=floor(p.z), f=p.z-z;
+    const vec2 stride=vec2(37.,113.);
+    vec2 q=p.xy+mod(z,256.)*stride;
+    return mix(noise(q),noise(q+stride),f*f*(3.-2.*f));
 }
 float layer(vec2 p){
     const mat2 r=mat2(1.68,1.23,-1.23,1.68);
@@ -61,6 +75,18 @@ float coverAt(vec3 here){
                  +.54*pcf(canopyMap,at-vec3(0.,0.,2.18/2200.),2.41/160.);
     return (1.-openSky)*(1.-smoothstep(53.,76.,extent));
 }
+// Sample the four neighbouring texel centres on the receiver's tangent
+// plane. Comparing a whole filter against a single depth produces a
+// comb of false shadows on inclined sand, even in full daylight.
+float terrainShadow(sampler2DShadow atlas,vec3 at,vec2 slope){
+    vec2 grid=at.xy*3072.-.5;
+    vec2 f=fract(grid),lo=-f/3072.,hi=(1.-f)/3072.;
+    vec2 dx=vec2(hi.x,lo.y),dy=vec2(lo.x,hi.y);
+    return mix(mix(texture(atlas,at+vec3(lo,dot(lo,slope))),
+                   texture(atlas,at+vec3(dx,dot(dx,slope))),f.x),
+               mix(texture(atlas,at+vec3(dy,dot(dy,slope))),
+                   texture(atlas,at+vec3(hi,dot(hi,slope))),f.x),f.y);
+}
 float shadowAt(sampler2DShadow closeDepth,sampler2DShadow distantDepth,vec3 n,vec3 dir,vec3 x,vec3 y){
     vec3 v=pos-center;
     vec3 p=vec3(dot(v,x),dot(v,y),-dot(v,dir));
@@ -68,7 +94,22 @@ float shadowAt(sampler2DShadow closeDepth,sampler2DShadow distantDepth,vec3 n,ve
     float edge=max(abs(p.x),abs(p.y));
     vec3 bias=vec3(dot(n,x),dot(n,y),-dot(n,dir));
     float farLight=1.,closeLight=1.;
-    if(edge>37.&&edge<588.){
+    if(highBasin!=0 && edge>37.){
+        vec3 local=pos-basinOrigin-96.*upB-1110.*southB+(.38*slope+.13)*n;
+        vec3 q=vec3(dot(local,x),dot(local,y),-dot(local,dir)-.082)/vec3(1320.,240.+450.*abs(dir.y),1100.);
+        float border=max(max(abs(q.x),abs(q.y)),abs(q.z));
+        if(border<1.) farLight=mix(smoothstep(.06,.77,pcf(distantDepth,.5+.5*q,.92/3072.)),1.,smoothstep(.95,1.,border));
+    }else if(broadShadows!=0 && edge>37.){
+        vec3 span=vec3(1770.,355.+1415.*abs(dir.y),2330.);
+        vec3 q=(p+(.54*slope+.14)*bias-vec3(0.,0.,.18))/span;
+        float border=max(max(abs(q.x),abs(q.y)),abs(q.z));
+        if(border<1.) {
+            vec2 tilt=bias.xy*span.xy/(span.z*max(.14,-bias.z));
+            float lit=mat.x>=0. && mat.x<.5 ? terrainShadow(distantDepth,.5+.5*q,tilt)
+                                              : pcf(distantDepth,.5+.5*q,.72/3072.);
+            farLight=mix(smoothstep(.13,.78,lit),1.,smoothstep(.93,1.,border));
+        }
+    }else if(edge>37.&&edge<588.){
         vec3 q=p+(.74*slope+.12)*bias-vec3(0.,0.,.22);
         farLight=pcf(distantDepth,.5+.5*q/vec3(590.,590.,1100.),1./3072.);
         farLight=mix(farLight,1.,smoothstep(510.,588.,edge));
@@ -123,12 +164,17 @@ vec3 blownSand(inout vec3 n,float dist) {
     float runs=smoothstep(.16,.68,.77*swell+.23*drift);
     float a=6.2831853*(p.x*5.+.87*drift+.97*swell+.126*whorl+.25*wandering+.033*broken);
     float b=6.2831853*(p.x*6.+.25*p.y-.48*drift+.51*swell+.108*whorl+.23*wandering+.028*broken);
+    if(reliefWorld!=0) {
+        a+=5.4*wandering+.71*whorl;
+        b+=3.1*drift-4.25*p.y;
+    }
     float span=max(fwidth(a),fwidth(b));
     float vis=(1.-smoothstep(.9,3.7,span))*(1.-smoothstep(16.,65.,dist));
     float fine=1.-smoothstep(.52,1.89,span);
     float ripple=mix(sin(b),sin(a),runs);
     ripple-=fine*.19*mix(sin(2.*b),sin(2.*a),runs);
     float relief=vis*(.06+.94*smoothstep(.26,.78,.42*drift+.58*swell))*smoothstep(.856,.99,n.y);
+    if(reliefWorld!=0) relief*=smoothstep(.24,.66,.70*wandering+.30*whorl);
     float rut=0.;
     if(tireRegion.z>0.) {
         vec2 trackUV=.5+(pos.xz-tireRegion.xy)*tireRegion.z;
@@ -239,6 +285,42 @@ void forestFloor(inout vec3 base,inout vec3 n,float dist,float wet,float growth,
     base=mix(base,ochre,amount*bed*smoothstep(.045,.36,leaf)*(1.-smoothstep(6.,15.,dist)));
 }
 
+// Snow supply and exposure are shared by the walking and distant passes.
+// The distribution follows the terrain, not the sun's current position.
+float driftCover=-1., snowSupply=0., bankShelter=0., distantShore=0.;
+void winterGround(){
+    float alpine=smoothstep(113.,245.,uv.x)*(1.-smoothstep(.39,.61,uv.y));
+    snowSupply=max(groundTint.a,alpine);
+    if(uv.x>-.65 && uv.x<4.)
+        distantShore=smoothstep(42.,185.,length(pos-eye))*smoothstep(-.65,-.12,uv.x)
+                    *(1.-smoothstep(1.,4.,uv.x));
+    if(snowSupply<=0. && (distantShore<=0. || uv.y>=.146)) return;
+    mat3 axes=mat3(worldX,worldY,worldZ);
+    vec3 world=worldOrigin+axes*pos;
+    vec3 radial=normalize(world), bed=axes*normalize(norm);
+    // The mesh snow mask tapers to zero on submerged vertices. Interpolating
+    // that mask across a coarse triangle exposes a wide, dark bank. Restore
+    // the polar fraction from visitHabitats on the dry side of the actual
+    // waterline, retaining the local wind and slope tests below.
+    float polar=smoothstep(.90,.97,abs(radial.y))*(1.-smoothstep(.075,.146,uv.y));
+    snowSupply=max(snowSupply,polar*distantShore);
+    if(snowSupply<=0.) return;
+    // Match the prevailing wind on the globe. Let it weaken towards
+    // the poles instead of normalizing an ambiguous east direction.
+    vec3 east=vec3(-radial.z,0.,radial.x), north=cross(east,radial);
+    float lee=dot(bed,east+.19*(1.-radial.y*radial.y)*north);
+    float pole=radial.y*dot(bed,north);
+    float apron=strata(world*.021+cloudSeed*83.)-.5;
+    float rim=strata(world*.112+apron*1.72)-.5;
+    bankShelter=.57*lee+.43*pole+.24*erosion.x+.22*erosion.z+.77*apron+.32*rim;
+    // Wind strips the lips of broad shelves. Snow gathers in sheltered
+    // hollows first and spreads onto the shoulders as the pack thickens.
+    float bank=snowSupply+2.25*snowSupply*(1.-snowSupply)*bankShelter;
+    float shelf=dot(radial,bed)+.31*bankShelter+.06*erosion.y+.11*rim;
+    driftCover=smoothstep(.063,.79,bank)*smoothstep(.61,.87,shelf+.16*snowSupply);
+}
+
+#include "littoral.glsl"
 vec3 sandstone(inout vec3 n,float dist){
     vec2 st=pos.xz+pos.y*vec2(.29,.51);
     float rough=layer(st*.24),wav=layer(st*.049);
@@ -367,7 +449,9 @@ vec3 sandstone(inout vec3 n,float dist){
                     *smoothstep(.75-.132*high,.85-.134*high,retention);
         snow=max(snow,smoothstep(277.,353.,height)*smoothstep(.483,.712,retention));
         snowCover=snow*cold;
-        if(regional){
+        if(driftCover>=0.){
+            snowCover=driftCover*smoothstep(.36,.83,retention+.24*snowSupply);
+        }else if(regional){
             // Runnels hold small remnants of snow in the heath, then join
             // into continuous banks. Keep the ridges wind-scoured.
             float pack=groundTint.a;
@@ -384,6 +468,10 @@ vec3 sandstone(inout vec3 n,float dist){
         n=normalize(n+cold*bladeEdge*(ribDir-n*dot(ribDir,n))*fang*.68);
         vec3 powder=mix(vec3(.686,.747,.819),vec3(.893,.907,.927),smoothstep(.27,.86,1.-steep));
         powder*=.97+.046*rough+.08*crag*cliff;
+        if(driftCover>=0.) {
+            // Blue, wind-polished ice breaks through the thinner powder.
+            powder*=mix(vec3(.76,.89,.98),vec3(1.),smoothstep(-.62,.05,bankShelter));
+        }
         n=normalize(mix(n,bedNormal,.955*snowCover));
         if(snowCover>.001 && dist<80.)
             powder*=snowDrifts(n,wind,rough,wav,dist);
@@ -399,6 +487,14 @@ vec3 sandstone(inout vec3 n,float dist){
             float heath=(1.-smoothstep(.15,.28,uv.y))*(1.-upland);
             float humid=smoothstep(.45,.735,uv.z);
             vec3 cover=groundTint.rgb*(.75+.21*wav+.26*litter+.13*(rough-.5));
+            if(driftCover>=0.) {
+                // Russet peat in damp tundra hollows, buff windblown silt
+                // on exposed edges of the colder continental deserts.
+                float frost=(1.-smoothstep(.24,.49,uv.y))*smoothstep(.0,.01,groundTint.a);
+                vec3 soil=mix(vec3(.767,.661,.504),vec3(.321,.193,.114),smoothstep(.24,.53,uv.z));
+                float deposit=mix(-bankShelter,bankShelter,smoothstep(.24,.53,uv.z));
+                cover=mix(cover,soil,.39*frost*smoothstep(-.07,.39,deposit));
+            }
             vec3 grass=mix(vec3(.797,.658,.292),vec3(.278,.452,.134),humid);
             grass=mix(grass,vec3(.55,.522,.29),heath);
             cover=mix(cover,grass,(.49*living+.18*heath)*smoothstep(.53,.762,clumps));
@@ -416,9 +512,11 @@ vec3 sandstone(inout vec3 n,float dist){
             albedo=mix(cover,bed,rockFace);
             albedo=mix(albedo,powder,snowCover);
             coast=(1.-smoothstep(-.41,1.68,uv.x+.38*(rough-.5)))*(1.-snowCover);
-            grassland=living*(1.-coast)*(1.-snowCover);
             beach=mix(beach,vec3(.419,.461,.486)*(.74+.53*litter),cold);
             beach=mix(beach,vec3(.269,.243,.169)*(.63+.69*rough),marsh);
+            if(reliefWorld!=0 && highBasin==0)
+                shoreDeposits(albedo,beach,wet,coast,steep,marsh,rough,litter);
+            grassland=living*(1.-coast)*(1.-snowCover);
         }else{
             albedo=mix(albedo,mix(slate,powder,snow),cold);
             coast=1.-smoothstep(.72,4.6,uv.x+rough*.69);
@@ -426,7 +524,11 @@ vec3 sandstone(inout vec3 n,float dist){
         }
         // A narrow line of wet silt below the gravel. The same seeded
         // channel controls water colour and the deposits above the water.
-        riverbed=smoothstep(.015,.42,river)*coast;
+        // Keep the coarse beach pigment. Resolve the thin dark wash and
+        // its mirror-like finish only where the wet strip is discernible.
+        wet*=1.-.81*distantShore;
+        shoreFilm*=1.-.92*distantShore;
+        riverbed=smoothstep(.015,.42,river)*coast*(1.-.52*distantShore);
         float gravel=smoothstep(.28,.69,.58*rough+.27*litter+.15*wav+.16*steep);
         vec3 silt=mix(vec3(.291,.204,.126),vec3(.415,.393,.344),gravel);
         silt*=.67+.39*litter+.33*wav-.19*wet;
@@ -534,13 +636,19 @@ vec3 sandstone(inout vec3 n,float dist){
 #include "architecture.glsl"
 #include "city.glsl"
 #include "surface.glsl"
-vec3 concrete(float dist){
-    vec2 st=uv.xy*mat.z*.5;
-    float mottling=layer(st*13.)-.5;
-    float speckle=noise(st*185.);
-    float pore=smoothstep(.78,.97,noise(st*71.)+.09*mottling);
+vec3 concrete(float dist,inout vec3 n){
+    // One field across walls, caps and steps. Integral frequencies match
+    // the 256 metre origin wrap in addBlock even across a batch boundary.
+    float pixel=length(fwidth(uv));
+    float fine=1.-smoothstep(.003,.017,pixel);
+    float cement=.64*strata(uv*4.)+.36*strata(uv*14.)-.5;
+    float mottling=.67*strata(uv*13.)+.33*strata(uv*31.)-.5;
+    float speckle=(strata(uv*185.)-.5)*(1.-smoothstep(.0019,.007,pixel));
+    float pore=smoothstep(.727,.917,strata(uv*71.)+.09*mottling)*fine;
     vec3 base=mix(vec3(.805,.79,.735),vec3(.50,.503,.51),mat.y);
-    return base+(.119*mottling+.12*(speckle-.5)-pore*.29)*(1.-smoothstep(3.,12.,dist));
+    n=reliefNormal(n,.00074*fine*cement-.00091*pore);
+    return base*(1.+.128*cement*(1.-smoothstep(.06,.27,pixel)))
+         +(.14*mottling+.135*speckle-pore*.36)*(1.-smoothstep(3.,12.,dist));
 }
 // Weathered sawn timber. UVs are in metres along and across each board,
 // so the growth rings and checks follow the bench when it turns.
@@ -574,14 +682,64 @@ vec3 weatheredTimber(vec2 p,float part,inout vec3 n) {
     return wood*(part>.5?.84:1.);
 }
 #include "stage.glsl"
-void shadeScene(){
+// Broad islands of sunlight follow the planet through chart changes. The
+// high layer drifts slowly, with a finer broken fringe over the same slope.
+float cloudLight(){
+    vec3 p=worldOrigin+worldX*pos.x+worldY*pos.y+worldZ*pos.z;
+    vec3 deck=.0037*p+cloudSeed*167.+vec3(.004,.001,-.002)*phase;
+    float billow=strata(deck);
+    float fringe=strata(2.69*deck+.4*billow);
+    float opening=smoothstep(.30,.66,.77*billow+.23*fringe);
+    return mix(.61+.10*climate.y,1.,opening);
+}
+// The moon in sky.frag follows -sun. Keep enough diffuse return to see
+// the ground underfoot, but lose the directional light behind a front.
+// Airborne sand also warms the faint skylight reflected off the ground.
+vec3 landscapeNight(vec3 c,float nl){
+    float cloud=max(max(weather.x,.7*weather.y),weather.z);
+    float moon=smoothstep(.015,.54,-sun.y)*max(0.,-nl)*(1.-.94*cloud);
+    float value=dot(c,vec3(.27,.62,.11));
+    vec3 sky=mix(vec3(.83,1.,1.24),vec3(1.14,.97,.84),weather.z);
+    vec3 muted=mix(c,sky*value,.31+.33*weather.z);
+    // Compress bright stone and foliage before adding the lamps and
+    // flashlights. Retain separation among the darkest silhouettes.
+    float gain=.84-.12*cloud+.17*moon;
+    return muted*mix(1.,gain,smoothstep(.018,.095,value));
+}
+// A distant crown and the ridge beneath it scatter the same night sky.
+vec3 nightAir(){
+    return mix(vec3(.097,.139,.225),vec3(.073,.107,.156),weather.x);
+}
+// The same root pigment accompanies the branches, cards and skyline.
+// Estimate the return from their surroundings before atmospheric haze.
+// Limit the change on each side of the local value so deep branches and
+// sunlit tips still read separately, especially against bright snow.
+vec3 canopyBounce(vec3 crown,float d,float light,float snow){
+    if(d<=34. || climate.x<=0. || coating.a!=0.) return crown;
+    uvec2 bytes=uvec2(coating.gr*255.+.5);
+    uint soil=bytes.x|(bytes.y<<8u);
+    if(soil==0u) return crown;
+    vec3 pigment=vec3(uvec3(soil&31u,(soil>>5u)&63u,soil>>11u))/vec3(31.,63.,31.);
+    pigment=mix(pigment,vec3(.79,.84,.89),clamp(snow,0.,1.));
+    float key=light*smoothstep(-.04,.17,sun.y)*(.18+.82*max(0.,sun.y));
+    vec3 fill=mix(vec3(.46,.42,.52),vec3(.44,.50,.59),climate.y);
+    vec3 beam=mix(vec3(.89,.61,.39),vec3(.69,.63,.51),climate.y);
+    vec3 reflected=.88*(pigment*(fill+beam*key)+vec3(.046,.052,.072));
+    const vec3 luma=vec3(.27,.62,.11);
+    float ratio=dot(reflected,luma)/max(.025,dot(crown,luma));
+    vec3 returnLight=mix(crown*clamp(ratio,.53,1.85),reflected,.41);
+    float amount=.32*smoothstep(34.,142.,d)+.16*smoothstep(185.,650.,d);
+    return mix(crown,returnLight,amount*climate.x*(1.-.70*weather.x));
+}
+void shadeScene(vec3 rawFace){
     // Fractional terrain material encodes the dune weight.
     float duneCover=clamp(4.*mat.x,0.,1.);
     vec3 v=pos-eye;
     float d=length(v);
     vec3 ray=v/max(.0001,d);
     vec3 n=normalize(norm);
-    vec3 face=normalize(cross(dFdx(pos),dFdy(pos)));
+    float area=dot(rawFace,rawFace);
+    vec3 face=area>1.e-20 && area<1.e30 ? rawFace*inversesqrt(area) : n;
     if(dot(face,n)<0.)face=-face;
 
     // Material IDs are interpolated floats. Exact equality intermittently
@@ -647,6 +805,10 @@ void shadeScene(){
     bool diffuser=mat.x>=9.&&mat.x<10.&&mat.y>3.5&&mat.y<4.5;
     bool vegetation=mat.x>=10.;
     bool wood=(mat.x>=20.&&mat.x<22.)||(mat.x>=27.&&mat.x<30.);
+    // Follow physical distance, including across the meshed tree / card
+    // handoff. A change of lens must not relight the same stand.
+    float stand=vegetation ? smoothstep(31.,137.,d) : 0.;
+    float crownSnow=vegetation && coating.a==0. ? erosion.x : 0.;
     if(vegetation){
         // Cut back only the leaves blocking the view of the local player.
         if(thirdPerson!=0 && !wood){
@@ -736,7 +898,10 @@ void shadeScene(){
                 albedo*=.50+.867*pigment;
                 albedo+=mix(vec3(.002,.014,.033),vec3(.082,.049,.005),
                             smoothstep(.29,.795,pigment))*(.41+.59*uv.y);
-                if(kind<12.)albedo=evergreenColor(albedo,uv.xy,pigment,n.y,coating.a==0.?erosion.x:0.);
+                // Whole-tree cards reserve low pigment for exposed wood.
+                // Filter across twig edges in the same mip as the leaves.
+                if(uv.x>1.5)albedo=mix(vec3(.235,.164,.107),albedo,smoothstep(.05,.19,pigment));
+                if(kind<12. || crownSnow>0.)albedo=evergreenColor(albedo,uv.xy,pigment,n.y,crownSnow);
                 if(kind==12.)albedo+=.095*(1.-smoothstep(.003,.021,abs(uv.x-.5)));
                 if(kind==13.||kind==17.)albedo+=vec3(.055,.034,.009)*smoothstep(.45,1.,uv.y);
             }else if(kind==18.||kind==19.){
@@ -1127,13 +1292,7 @@ void shadeScene(){
             }
             if(dot(n,ray)>0.)n=-n;
         }else if(mat.y<1.5){
-            albedo=concrete(d);
-            vec2 p=uv.xy*mat.z*.5;
-            float detail=1.-smoothstep(.003,.017,length(fwidth(p)));
-            float cement=layer(p*vec2(3.7,14.3));
-            float pits=smoothstep(.738,.938,noise(p*71.)+.07*(cement-.5))*detail;
-            albedo*=1.+.112*(cement-.5)-.088*pits;
-            n=reliefNormal(n,.00074*detail*(cement-.5)-.00091*pits);
+            albedo=concrete(d,n);
         }else if(mat.y<3.5){
             vec2 p=uv.xy*mat.z*.5;
             if(uv.z<.5)p=p.yx;
@@ -1400,6 +1559,16 @@ void shadeScene(){
         if(mat.x<.5 || road || (city && mat.z>1.5)) rain*=rainSkyAccess(pos);
         light*=1.-rain*(.53+.34*climate.y);
     }
+    // Keep the light crossing a grove continuous with its open meadow.
+    if(broadShadows!=0 && !city && (mat.x<.5 || vegetation)){
+        if(mat.x<18.) light*=cloudLight();
+        else if(stand>0.) light*=mix(1.,cloudLight(),stand);
+    }else if(reliefWorld!=0 && !city && mat.x<.5 && d>24.){
+        float openBand=layer(.0036*pos.xz+cloudSeed*167.+vec2(.004,.001)*phase);
+        float keyLight=smoothstep(.26,.64,openBand);
+        float oblique=1.-climate.y;
+        light*=mix(1.,.67+.33*keyLight,smoothstep(24.,196.,d)*(.38+.62*oblique));
+    }
     float wrap=smoothstep(-.08,.48,nl);
     float shade=clamp(.55+.45*n.y,0.,1.);
     vec3 ambient=mix(vec3(.218,.164,.223),vec3(.409,.409,.514),shade);
@@ -1417,7 +1586,14 @@ void shadeScene(){
     vec3 bounced=mix(vec3(.119,.064,.042),vec3(.081,.097,.064),climate.y);
     rgb=rgb*(1.-vec3(.44,.4,.39)*cover)+albedo*bounced*(1.-shade)*(1.-.64*cover);
     if(mat.x<.5)rgb*=1.-.25*erosion.z*(1.-.71*light)*(1.-duneCover)*(1.-snowCover);
-    rgb=mix(albedo*vec3(.16,.234,.35)*(.54+.46*shade)+.012,rgb,climate.x);
+    vec3 nightFill=albedo*vec3(.16,.234,.35)*(.54+.46*shade)+.012;
+    if(mat.x<.5 && duneCover>0.) {
+        // The bright daytime sand pigment otherwise makes a luminous
+        // patch around the camera where the relief pass fades out.
+        float hollow=detailPass!=0 ? erosion.x : sandBounce.x;
+        nightFill*=mix(vec3(1.),vec3(.78,.75,.77)*(1.-.23*hollow),duneCover);
+    }
+    rgb=mix(nightFill,rgb,climate.x);
     if(mat.x<.5 && radius>0. && uv.y<.39 && uv.x>27.){
         float skylight=smoothstep(27.,115.,uv.x)*(1.-smoothstep(.302,.414,uv.y));
         float rim=smoothstep(.38,.94,n.y)*smoothstep(.56,.85,albedo.b);
@@ -1490,8 +1666,17 @@ void shadeScene(){
         // cool terminator on the lee side when the sun grazes the crest.
         float facingSun=max(nl,0.)*light;
         vec3 fill=vec3(.263,.313,.429)*(.66+.34*max(n.y,0.));
-        vec3 direct=vec3(.81,.794,.721)*(.232*smoothstep(-.012,.17,nl)+.768*max(nl,0.))*light;
+        float terminator=reliefWorld!=0 ? smoothstep(.014,.078,nl) : smoothstep(-.012,.17,nl);
+        vec3 direct=vec3(.81,.794,.721)*(.232*terminator+.768*max(nl,0.))*light;
         vec3 sandLight=albedo*(fill+direct)+vec3(.046,.047,.067);
+        if(reliefWorld!=0) {
+            float hollow=detailPass!=0 ? erosion.x : sandBounce.x;
+            vec2 dip=detailPass!=0 ? 2.*erosion.yz-1. : sandBounce.yz*.62/max(.05,hollow);
+            float reflected=clamp(.17+.82*dot(sun,normalize(vec3(dip.x,.38,dip.y))),0.,1.);
+            sandLight+=hollow*(vec3(.21,.095,.036)*reflected-.40*albedo*fill);
+            float dusk=(1.-climate.y)*climate.x;
+            sandLight*=mix(vec3(1.),vec3(1.12,.76,.56),dusk*smoothstep(.01,.25,facingSun));
+        }
         sandLight+=.054*facingSun*pow(max(0.,dot(n,normalize(sun-ray))),7.);
         rgb=mix(rgb,sandLight,duneCover*climate.x*(.61+.39*climate.y)*(1.-weather.x*.7));
     }
@@ -1696,7 +1881,9 @@ void shadeScene(){
         float facingSun=pow(max(.0,dot(ray,sun)),4.);
         float back=max(0.,-dot(n,sun));
         vec3 fill=(albedo*vec3(.139,.162,.169)+vec3(.019,.023,.035))*(1.-light*.79);
-        float through=light*(.32*back+.37*facingSun)*(.42+.58*exposure);
+        // Transmission belongs to individual lit leaves. A distant
+        // cutout represents a whole crown with many overlapping layers.
+        float through=light*(.32*back+.37*facingSun)*(.42+.58*exposure)*(1.-.84*stand);
         rgb+=climate.x*(fill*(.55+.45*exposure)+albedo*vec3(1.21,1.04,.59)*through);
         float glossy=pow(max(0.,dot(reflect(ray,n),sun)),33.);
         float fresnel=pow(1.-clamp(abs(dot(ray,n)),0.,1.),3.);
@@ -1717,6 +1904,21 @@ void shadeScene(){
         if(mat.x>=19.&&mat.x<20.)rgb+=vec3(.012,.104,.061)*climate.x*uv.y;
     }
     if(wood)rgb+=climate.x*(.113*albedo+vec3(.027,.015,.019))*(1.-light*.56);
+    if(stand>0.){
+        // Average the exposed tips with shaded inner leaves as a stand
+        // recedes. Compress only high returns, retaining the hue of fall
+        // crowns, the darks in evergreen stands and light on snow.
+        float value=dot(rgb,vec3(.27,.62,.11));
+        float bright=mix(value,max(rgb.r,max(rgb.g,rgb.b)),.35);
+        float key=light*smoothstep(-.09,.43,nl);
+        float shoulder=mix(.061,.211+.086*climate.y+key*(.069+.092*climate.y),climate.x);
+        shoulder+=mix(.129,.27,climate.x)*crownSnow;
+        float excess=max(0.,bright-shoulder);
+        float gain=(shoulder+excess/(1.+mix(16.,4.1,climate.x)*excess))/(shoulder+excess);
+        vec3 standColor=mix(rgb,vec3(value),.25+.12*smoothstep(112.,600.,d))*gain;
+        rgb=mix(rgb,standColor,stand);
+        rgb=canopyBounce(rgb,d,light,crownSnow);
+    }
     if(mat.x>=6.&&mat.x<7.){
         vec3 reflection=reflect(ray,n);
         float highlight=pow(max(0.,dot(reflection,sun)),39.);
@@ -1756,6 +1958,9 @@ void shadeScene(){
         if(road || mat.x<.5) film=rainFilm(rgb,n,ray,d,rain,light,road);
         else if(mat.x<1.5 || vegetation) rgb*=1.-rain*vec3(.144,.109,.086);
     }
+    if(shoreFilm>0.) film=max(film,shoreGlaze(rgb,n,ray,light,canopy,rain));
+    if((mat.x<.5 || vegetation) && climate.x<1.)
+        rgb=mix(landscapeNight(rgb,nl),rgb,climate.x);
     if(d<26.){
         for(int i=0;i<lampCount;++i){
             vec3 delta=lampPos[i]-pos;
@@ -1833,7 +2038,7 @@ void shadeScene(){
     float facing=clamp(dot(ray,sun),0.,1.);
     vec3 air=mix(vec3(.687,.515,.625),vec3(1.,.657,.394),pow(facing,4.));
     air=mix(air,vec3(.77,.856,.94),climate.y);
-    air=mix(vec3(.097,.139,.225),air,climate.x);
+    air=mix(nightAir(),air,climate.x);
     // A valley often sits in much more haze than the adjoining ridges.
     // Integrate a low mist layer at three points on the view ray. Anchor
     // its wisps to the landscape, not to screen coordinates.
@@ -1870,24 +2075,45 @@ void shadeScene(){
     if(rain>.001){
         float amber=(1.-climate.y)*pow(facing,5.);
         vec3 frontAir=mix(vec3(.398,.475,.545),vec3(.763,.558,.417),amber);
-        air=mix(air,mix(vec3(.073,.107,.156),frontAir,climate.x),rain);
+        air=mix(air,mix(nightAir(),frontAir,climate.x),rain);
     }
     // Mist collects below the ridgelines. A short extinction distance
     // here separates nearby silhouettes, forest and far slopes.
     float metres=max(0.,d-11.);
     float relative=eyeHeight+.5*v.y+.125*dot(v.xz,v.xz)/max(1.,radius);
+    // Follow the thinner, cooler air used by reliefGround on high slopes.
+    // Let foreground branches retain their own lighting and transmission.
+    float upland=0.;
+    if(reliefWorld!=0 && stand>0.){
+        float level=eyeHeight+v.y+.5*dot(v.xz,v.xz)/max(1.,radius);
+        upland=stand*smoothstep(49.,149.,level);
+    }
     float basin=1.-smoothstep(45.,202.,relative);
     float mist=basin*(.00061+.00103*alpineAir+.0019*weather.x);
     mist+=humidAir*.0022*(1.-smoothstep(156.,288.,relative))*(1.-cityCover);
     float scattered=(1.-exp(-metres*mist))*exp(-metres*.00139);
     vec3 haze=mix(air,vec3(.726,.81,.828),.59*climate.y);
     haze=mix(haze,vec3(.648,.768,.717)+.19*facing*facing,.57*humidAir);
-    rgb=mix(rgb,haze,scattered*climate.x*(city?.27:1.));
+    rgb=mix(rgb,haze,scattered*climate.x*(city?.27:1.-.61*upland));
     // Thin warm air separates rows of buildings in the middle distance.
     float aerial=climate.x*smoothstep(8.,116.,d)*(1.-smoothstep(145.,395.,d))*(1.-rain);
-    if(!city) rgb=mix(rgb,vec3(.949,.757,.706),.139*aerial*(mat.x<.5 ? 1.-duneCover : 1.));
+    if(!city) rgb=mix(rgb,vec3(.949,.757,.706),.139*aerial*(mat.x<.5 ? 1.-duneCover : 1.-.61*upland));
+    if(reliefWorld!=0 && mat.x<.5 && !city){
+        float highlands=smoothstep(54.,172.,uv.x);
+        float sideLight=(1.-climate.y)*climate.x*(1.-rain);
+        float faceLight=smoothstep(.14,.78,nl)*light;
+        vec3 rim=vec3(1.,.596,.231)*(highlands+.69*duneCover)*.24;
+        rgb+=sideLight*rim*faceLight;
+        rgb*=1.-vec3(.087,.063,.026)*sideLight*(1.-faceLight);
+        fog*=1.-.32*highlands-.28*duneCover;
+        air=mix(air,vec3(.74,.64,.61),sideLight*highlands*.35);
+    } else if(upland>0.){
+        fog*=1.-.32*upland;
+        air=mix(air,mix(vec3(.695,.705,.748),vec3(.59,.688,.817),climate.y),
+                upland*.81*climate.x*(1.-rain));
+    }
     rgb=mix(rgb,air,fog);
-    float solar=climate.x*(1.-rain*(.64+.34*climate.y));
+    float solar=climate.x*(1.-rain*(.64+.34*climate.y))*(1.-.68*upland);
     rgb+=solar*vec3(.24,.142,.067)*(1.-.74*sandAir)*pow(facing,10.)*(.05+.95*smoothstep(9.,400.,d));
     rgb+=solar*vec3(.21,.136,.073)*pow(facing,115.)*smoothstep(7.,190.,d);
     rgb=mix(rgb,air,smoothstep(2200.,3600.,d));
@@ -1900,7 +2126,7 @@ void shadeScene(){
         float display=.79+.21*(1.-exp(-4.7619*(peak-.79)));
         rgb*=display/peak;
     }
-    rgb+=.003*(texture(grain,gl_FragCoord.xy/256.).r-.5);
+    if(mat.x>=.5) rgb+=.003*(texture(grain,gl_FragCoord.xy/256.).r-.5);
 
     // Mark the opaque hull in the spare scene alpha channel. The ocean
     // composite must not flood the canoe's floor through its gunwales.
@@ -1910,10 +2136,60 @@ void shadeScene(){
     bool complexion=traveler && uv.z>3.5 && uv.z<4.5;
     // Tag terrain separately so depth creases between neighbouring
     // triangles don't read as nearby objects in the contact pass.
-    color=vec4(rgb,hull ? 0. : complexion ? .52 : traveler ? .72 : mat.x<.5 ? .90 : 1.);
+    bool castStone=mat.x>2.5 && mat.x<3.5 && mat.y<1.5;
+    color=vec4(rgb,hull ? 0. : complexion ? .52 : traveler ? .72 : mat.x<.5 ? .90 : castStone ? .98 : 1.);
 }
+#include "basin.glsl"
 void main(){
-    shadeScene();
+    // Adjacent fragments can take different terrain paths at a region
+    // boundary. Compute the geometric normal while every lane is active.
+    vec3 rawFace=cross(dFdx(pos),dFdy(pos));
+    // Clip far crowns with the same needle mask used by the shadow pass.
+    vec2 needles=vec2(0.);
+    if(mat.x< -1.) {
+        needles=texture(leaves,foliageUV(10.,uv.xy),-.45).rg;
+        if(needles.x<.295) discard;
+    }
+    if(reliefWorld!=0 && mat.x< -3.5) {
+        float d=length(pos-eye);
+        // Distant branches share the terrain's light and mist. Light
+        // the exposed shoulders, leaving the lower boughs in shade.
+        float pigment=clamp(needles.y/needles.x,0.,1.);
+        float crown=smoothstep(.13,.97,uv.y);
+        float edge=dot(cross(norm,normalize(pos-eye)),sun)*(uv.x-.5);
+        float branch=clamp(.25*crown+edge+.62*pigment+.37*mat.y-.27,0.,1.);
+        float light=visibility(norm)*smoothstep(-.01,.09,sun.y)*(1.-.88*weather.x);
+        if(broadShadows!=0) light*=cloudLight();
+        vec3 fir=mix(vec3(.135,.146,.157),vec3(.227,.242,.224),.56*mat.y+.44*pigment);
+        fir*=.91+.16*crown;
+        fir+=mix(vec3(.35,.18,.087),vec3(.217,.249,.145),climate.y)*branch*light;
+        // Powder collects on upper boughs. A shaded tree borrows the
+        // blue-grey skylight of the snow face, never full sunlight.
+        float powder=mat.z*(.29+.47*crown+.24*smoothstep(.25,.74,pigment));
+        vec3 snow=vec3(.365,.42,.49)+light*mix(vec3(.55,.31,.13),vec3(.49,.44,.37),climate.y);
+        fir=mix(fir,snow,powder*(.44+.42*crown));
+        fir=canopyBounce(fir,d,light,mat.z);
+        vec3 haze=mix(vec3(.688,.669,.723),vec3(.59,.69,.81),climate.y);
+        float altitude=eyeHeight+pos.y-eye.y+.5*dot(pos.xz-eye.xz,pos.xz-eye.xz)/max(1.,radius);
+        float valley=(1.-smoothstep(90.,204.,altitude))*smoothstep(260.,1210.,d);
+        float air=.00028+.000124*valley+.0012*weather.x+.00024*smoothstep(2180.,3530.,d);
+        vec3 nightFir=landscapeNight(fir*vec3(.13,.20,.37),dot(norm,sun));
+        fir=mix(nightFir,fir,climate.x);
+        haze=mix(nightAir(),haze,climate.x);
+        color=vec4(mix(fir,haze,1.-exp(-d*air)),.90);
+        return;
+    }
+    float weight=0.;
+    vec4 distant=vec4(0.);
+    if(reliefWorld!=0 && broadShadows!=0 && highBasin==0 && mat.x>=0. && mat.x<.5 && groundTint.r>0.)
+        winterGround();
+    if(reliefWorld!=0 && mat.x<.5 && reliefGround(weight)) {
+        if(mat.x< -1.)return;
+        if(weight>=1.)return;
+        distant=color;
+    }
+    shadeScene(rawFace);
+    if(weight>0.) color=mix(color,distant,weight);
     if(propAlpha!=0.){
         float edge=pow(1.-abs(dot(normalize(norm),normalize(pos-eye))),3.);
         vec3 tint=propAlpha<0. ? vec3(1.,.24,.12) : vec3(.68,.98,.96);

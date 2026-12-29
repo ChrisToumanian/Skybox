@@ -62,7 +62,7 @@ enum Button {
     Disconnect,
     Quit,
     ToggleTags,
-    AntiAlias,
+    AntiAliasOff, AntiAliasStandard, AntiAliasHigh,
     ToggleVR,
     ApplySettings,
     CancelSettings,
@@ -106,6 +106,7 @@ enum Button {
     ActionSlot = 240,
     TerrainButton = 250,
     GridToggle = 253, MapClose,
+    GeneralTab=7900, GraphicsTab, GroundDensityBar, TreeVisibilityBar,
     AudioTab=8000, MicSelect, SpeakerSelect, MicToggle, AudioUp, AudioDown, AudioRow,
     VrKey = 10000
 };
@@ -329,7 +330,19 @@ struct UiState {
         return drag > 0 && (abs(mx - dragX) > slop || abs(my - dragY) > slop);
     }
     std::array<int, 2> hands{-1, -1};
-    int aa = 1, draftAA = 1;
+    static constexpr int defaultAA=2;
+    int aa = defaultAA, draftAA = defaultAA;
+    // The renderer uses percentages of the original density and range.
+    // The two sliders display a normalized fraction of the available range.
+    static constexpr int vegetationMax=500, vegetationDefault=vegetationMax/2;
+    int groundDensity=vegetationDefault, treeVisibility=vegetationDefault;
+    int draftGroundDensity=vegetationDefault, draftTreeVisibility=vegetationDefault;
+    bool graphicsPage=false;
+    int graphicsSlider=None;
+    void setVegetation(int id,int value) {
+        if (id==GroundDensityBar) draftGroundDensity=std::clamp(value,0,vegetationMax);
+        if (id==TreeVisibilityBar) draftTreeVisibility=std::clamp(value,0,vegetationMax);
+    }
     int mode = 0, mx = 0, my = 0;
     bool hasModel = true, panning = false;
     double mapX = .5, mapY = .5, mapZoom = 1., playerX = .5, playerY = .5;
@@ -393,6 +406,7 @@ void chooseMapSpot(UiState&, int w, int h);
 // -2 is empty map space, -1 is spawn, other results index travelPins.
 int travelPinAt(const UiState&, int w, int h, int x, int y);
 void changeTime(UiState&, int w, int h, int x);
+void changeVegetation(UiState&, int w, int h, int x);
 bool overDock(const UiState&, int w, int h, int x, int y);
 void scrollList(UiState&, int w, int h, int y);
 void panMap(UiState&, int w, int h, int dx, int dy);

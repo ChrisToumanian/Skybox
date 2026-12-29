@@ -1,4 +1,5 @@
 #include "assets.hpp"
+#include "basin.hpp"
 #include "client/mesh.hpp"
 #include "environment.hpp"
 #include "console.hpp"
@@ -157,7 +158,7 @@ struct Peer {
     Appearance look;
     bool flashCapable = false, flash = false;
     bool swimCapable = false;
-    bool dunesSent = false;
+    bool terrainMarksSent = false;
     int posture = 0, dance = 0;
     uint32_t seatId = 0;
     uint32_t vehicleId = 0;
@@ -237,6 +238,8 @@ struct WorldState {
                 continue;
             atlas[locations[i]] = destination(planet, Region(i));
         }
+        if (basin::available(planet) && !journal.landmarks.count("Basin"))
+            atlas["Basin"] = basin::lookout(planet);
         terrain.load(planet,blocks,save.terrainCheckpoint);
         starterPier(cfg);
         regions.rebuild(blocks);
@@ -794,11 +797,11 @@ class Server {
     }
     bool canFly(const Peer& p) const { return p.admin || cfg.allowFlight; }
     bool canTeleport(const Peer& p) const { return p.admin || cfg.allowTeleport; }
-    void announceDunes(Peer& p) {
-        if (!p.dunesSent && canTeleport(p) && world.atlas.count("Dunes")) {
-            p.net.sendLine("MARK", "Dunes");
-            p.dunesSent = true;
-        }
+    void announceTerrainMarks(Peer& p) {
+        if (p.terrainMarksSent || !canTeleport(p)) return;
+        for (const char* name : {"Dunes", "Basin"})
+            if (world.atlas.count(name)) p.net.sendLine("MARK", name);
+        p.terrainMarksSent = true;
     }
     void permissions(Peer& p) {
         p.net.sendLine("FLIGHT", p.admin, p.flying, canFly(p), canTeleport(p));
@@ -824,7 +827,7 @@ class Server {
                 peer.checkFloor = true;
             }
             permissions(peer);
-            announceDunes(peer);
+            announceTerrainMarks(peer);
         }
     }
     void presence(const Peer& p, bool joined) {
@@ -839,11 +842,15 @@ class Server {
         p.stand();
         p.ready = true;
         p.admin = admins.count(p.name) != 0;
-        p.net.sendLine("WELCOME", protocol, world.planet.seed, world.planet.radius, world.planet.walk, world.planet.sprint,
+        // A new height function needs an explicit handshake. Older clients
+        // reject this greeting before predicting movement on the wrong ground.
+        p.net.sendLine(world.planet.regional ? "WELCOME_BASIN" :
+                       world.planet.earlyRelief ? "WELCOME_RELIEF" : world.planet.basin ? "WELCOME_RELIEF2" : "WELCOME", protocol,
+                       world.planet.seed, world.planet.radius, world.planet.walk, world.planet.sprint,
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE", "CAMERA");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -909,7 +916,30 @@ class Server {
                 peer.stream.change(peer.net,peer.body.foot,b,true);
         }
     }
-    void sculpt(Peer& p, TerrainTool tool, Vec point, double radius, uint32_t stroke) {
+    // CAMERA is optional and comes after all legacy build arguments. The
+    // sender gives only a local offset, never an authoritative world pose.
+    static bool readCamera(std::istream& s, std::optional<Vec>& camera) {
+        if ((s>>std::ws).eof()) return true;
+        std::string tag;
+        Vec offset;
+        if (!(s>>tag>>offset) || tag!="CAMERA" || !(s>>std::ws).eof()) return false;
+        camera=offset;
+        return true;
+    }
+    std::optional<Vec> buildEye(const Peer& p, const std::optional<Vec>& camera) {
+        const Vec eye=p.body.eye();
+        if (!camera) return eye;
+        // Reproduce the desktop follow boom and reject origins behind a wall
+        // or underground. Allow five centimetres for movement prediction at
+        // the end of the boom, still inside cameraRoom's clearance margin.
+        const double length=camera->length();
+        if (p.vehicleId || p.seatId || !(length<=24.01)) return {};
+        const Vec offset=p.body.axes.world(*camera);
+        if (length>.05 && cameraRoom(world.planet,world.blocks,eye,offset/length,length)<length-.05)
+            return {};
+        return eye+offset;
+    }
+    void sculpt(Peer& p, TerrainTool tool, Vec point, double radius, uint32_t stroke, std::optional<Vec> camera) {
         if (!p.terrain.ready || p.vehicleId || p.last-p.action < std::chrono::milliseconds(85) ||
             !(tool >= TerrainTool::Raise && tool <= TerrainTool::Flatten &&
               radius >= minBrushRadius && radius <= maxBrushRadius &&
@@ -926,8 +956,9 @@ class Server {
         const Vec up = unit(point);
         const double ground = sample(world.planet,up).height;
         const Vec center = up * (world.planet.radius + ground);
-        if (!((center-point).length2() <= 1.) ||
-            !terrainVisible(world.planet,world.blocks,p.body.eye(),center)) return;
+        auto eye=buildEye(p,camera);
+        if (!eye || !((center-point).length2() <= 1.) ||
+            !terrainVisibleFrom(p.body,*eye,world.planet,world.blocks,center)) return;
         const bool flat = tool == TerrainTool::Flatten;
         double level = flat ? (p.flattenStroke == stroke ? p.flattenLevel : ground) : 0.;
         const TerrainEdit edit{tool,center,radius,level};
@@ -954,11 +985,11 @@ class Server {
         }
         carryTerrainObjects(moves);
     }
-    void clearPlant(Peer& p, uint64_t id, Vec point) {
-        Vec eye = p.body.eye(), delta = point-eye;
-        double distance = delta.length();
+    void clearPlant(Peer& p, uint64_t id, Vec point, std::optional<Vec> camera) {
+        Vec eye=p.body.eye();
+        double reach=camera ? editReach : 7.01;
         auto& cleared = world.save.cleared;
-        if (!cfg.allowClear || !id || !(distance>.001 && distance<=7.01) ||
+        if (!cfg.allowClear || !id || !((point-eye).length2()<=reach*reach) ||
             Clock::now()-p.action < std::chrono::milliseconds(50) || cleared.count(id)) return;
         p.action = Clock::now();
         if (cleared.size() >= maxClearedPlants) {
@@ -967,10 +998,12 @@ class Server {
         }
         // Never accept an arbitrary cell or a click through a wall. Recreate
         // the requested root from this world's seed at the authoritative pose.
-        Vec ray=p.body.axes.local(delta/distance);
-        Hit wall=aim(p.body,atan2(ray.x,-ray.z),asin(std::clamp(ray.y,-1.,1.)),
-                     world.planet,world.blocks,cfg.size,distance);
-        if (wall.valid && (wall.point-eye).length()+.035<distance) return;
+        auto origin=buildEye(p,camera);
+        if (!origin) return;
+        const Vec delta=point-*origin;
+        const double distance=delta.length();
+        if (!(distance>.001) || (distance>.035 &&
+            pickSurface(world.planet,world.blocks,*origin,delta/distance,distance-.035).valid)) return;
         if (!wildPlant(world.planet,{p.body.axes,p.body.foot},eye,point,{},0.,cleared,id).id) return;
         cleared.insert(id);
         if (!writePlacements(world.blocks,world.nextObject)) {
@@ -1125,15 +1158,25 @@ class Server {
             if (peer.ready) peer.stream.change(peer.net,peer.body.foot,*it);
     }
     void act(Peer& p, int key, double yaw, double pitch, int material, unsigned paint, bool join,
-             uint32_t expectedTarget = 0, std::optional<int> bearing = {}, bool snap = false) {
+             uint32_t expectedTarget = 0, std::optional<int> bearing = {}, bool snap = false,
+             std::optional<Vec> camera = {}) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return;
         p.action = Clock::now();
-        Hit h = key==1 ? pickSurface(world.planet,world.blocks,p.body.eye(),p.body.axes.forward(yaw,pitch),
-                                      editReach,nullptr,true)
-                       : aim(p.body, yaw, pitch, world.planet, world.blocks, cfg.cell(material),
-                             key == 0 ? placementReach : std::max(7., cfg.reach), key==0 ? material : 0,
-                             join, bearing, snap ? cfg.size : 0.);
+        auto eye=buildEye(p,camera);
+        if (!eye) return;
+        Hit h;
+        if (key==0 && camera) {
+            h=aimFrom(p.body,*eye,p.body.axes.forward(yaw,pitch),world.planet,world.blocks,
+                      cfg.cell(material),placementReach,material,join,bearing,snap ? cfg.size : 0.);
+        } else if (key==1) {
+            h=pickSurfaceFrom(p.body,*eye,p.body.axes.forward(yaw,pitch),world.planet,world.blocks,
+                              editReach,nullptr,true);
+        } else {
+            h=aim(p.body,yaw,pitch,world.planet,world.blocks,cfg.cell(material),
+                  key==0 ? placementReach : std::max(7.,cfg.reach),key==0 ? material : 0,
+                  join,bearing,snap ? cfg.size : 0.);
+        }
         // An edit in flight may expose another object along the same ray.
         if (!h.valid || (expectedTarget && h.target != expectedTarget) || occupiedVehicle(h.target))
             return;
@@ -1239,12 +1282,15 @@ class Server {
             }
     }
     bool edit(Peer& p, uint32_t id, Vec origin, Vec east, Vec up, Vec delta, double angle, double tilt,
-              double yaw, double pitch, unsigned paint, int glow, Vec before, Vec after, double oldSize, double newSize) {
+              double yaw, double pitch, unsigned paint, int glow, Vec before, Vec after, double oldSize, double newSize,
+              std::optional<Vec> camera) {
         if (Clock::now() - p.action < std::chrono::milliseconds(50))
             return false;
         p.action = Clock::now();
-        Hit h = pickSurface(world.planet,world.blocks,p.body.eye(),p.body.axes.forward(yaw,pitch),
-                            editReach,nullptr,true);
+        auto eye=buildEye(p,camera);
+        if (!eye) return false;
+        Hit h=pickSurfaceFrom(p.body,*eye,p.body.axes.forward(yaw,pitch),world.planet,world.blocks,
+                              editReach,nullptr,true);
         if (!id || h.target != id || occupiedVehicle(id))
             return false;
         auto it = std::find_if(world.blocks.begin(), world.blocks.end(), [&](auto& o) { return o.id == id; });
@@ -1320,8 +1366,8 @@ class Server {
     }
     void snapshot(Peer& p) {
         if (!world.fronts.empty()) sendEnvironment(p);
-        p.dunesSent = false;
-        announceDunes(p);
+        p.terrainMarksSent = false;
+        announceTerrainMarks(p);
         for (const auto& entry : world.journal.landmarks)
             p.net.sendLine("MARK", entry.first);
         p.stream.refresh(world.regions,p.net,p.body.foot,true);
@@ -1358,6 +1404,7 @@ class Server {
             auto settings = world.planet;
             settings.seed = next;
             settings.climate = cfg.planet.climate;
+            settings.basin = cfg.planet.basin;
             WorldState candidate(settings);
             candidate.load(cfg);
             std::map<uint32_t, Body> arrivals;
@@ -1401,7 +1448,9 @@ class Server {
                 peer.stride = peer.yaw = peer.pitch = peer.idle = 0;
                 peer.credit = 15;
                 peer.lastTravel = {};
-                peer.net.sendLine("PLANET", transition, next, peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name), world.planet.climate);
+                peer.net.sendLine(world.planet.regional ? "PLANET_BASIN" :
+                                  world.planet.earlyRelief ? "PLANET_RELIEF" : world.planet.basin ? "PLANET_RELIEF2" : "PLANET", transition, next,
+                                  peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name), world.planet.climate);
                 snapshot(peer);
             }
             console.log(actor.label + " switched to seed " + std::to_string(next));
@@ -1744,9 +1793,10 @@ class Server {
             Vec point;
             double radius;
             int64_t stroke;
-            if ((s >> tool >> point >> radius >> stroke) && (s >> std::ws).eof() &&
+            std::optional<Vec> camera;
+            if ((s >> tool >> point >> radius >> stroke) && readCamera(s,camera) &&
                 stroke >= 0 && stroke <= UINT32_MAX)
-                sculpt(p, TerrainTool(tool), point, radius, uint32_t(stroke));
+                sculpt(p, TerrainTool(tool), point, radius, uint32_t(stroke),camera);
             return true;
         }
         if (kind == "WATCHSPAWN") {
@@ -2022,16 +2072,17 @@ class Server {
             s >> std::ws;
             Vec before{},after{};
             double oldSize=0.,newSize=0.;
-            if (!s.eof()) {
+            if (!s.eof() && s.peek()!='C') {
                 if (!(s >> glow) || glow < -2 || glow > 1) return false;
                 if (glow==-2) {
                     if (!(s>>oldSize>>newSize>>glow) || glow < -1 || glow>1 ||
                         !(oldSize>=.25 && oldSize<=4. && newSize>=.25 && newSize<=4.)) return false;
                 } else if (glow==-1 && (!(s >> before >> after) || !validStretch(before) || !validStretch(after)))
                     return false;
-                if (!(s>>std::ws).eof()) return false;
             }
-            if (!edit(p, id, origin, east, up, delta, angle, tilt, yaw, pitch, paint, glow,before,after,oldSize,newSize))
+            std::optional<Vec> camera;
+            if (!readCamera(s,camera)) return false;
+            if (!edit(p,id,origin,east,up,delta,angle,tilt,yaw,pitch,paint,glow,before,after,oldSize,newSize,camera))
                 p.net.sendLine("NOTE", "Could not update that object.");
             return true;
         }
@@ -2043,8 +2094,9 @@ class Server {
         if (kind == "UPROOT") {
             uint64_t id;
             Vec point;
-            if (!(s>>id>>point) || !(s>>std::ws).eof()) return false;
-            clearPlant(p,id,point);
+            std::optional<Vec> camera;
+            if (!(s>>id>>point) || !readCamera(s,camera)) return false;
+            clearPlant(p,id,point,camera);
             return true;
         }
         if (kind == "DOOR") {
@@ -2076,15 +2128,19 @@ class Server {
             unsigned paint = 0;
             bool join = false, snap = false;
             std::optional<int> bearing;
+            std::optional<Vec> camera;
             uint32_t expectedTarget = 0;
             s >> std::ws;
             if (!s.eof()) {
                 if (key == 1) {
-                    std::string option;
-                    int64_t id;
-                    if (!(s >> option >> id) || option != "TARGET" || id <= 0 || id > UINT32_MAX)
-                        return false;
-                    expectedTarget = uint32_t(id);
+                    if (s.peek()=='T') {
+                        std::string option;
+                        int64_t id;
+                        if (!(s >> option >> id) || option != "TARGET" || id <= 0 || id > UINT32_MAX)
+                            return false;
+                        expectedTarget = uint32_t(id);
+                    }
+                    if (!readCamera(s,camera)) return false;
                 } else if (key != 0) return false;
                 else {
                     std::string option;
@@ -2094,7 +2150,7 @@ class Server {
                         if (!s.eof()) s >> option;
                     };
                     nextOption();
-                    if (material == 2 && option != "TURN" && option != "SNAP") {
+                    if (material == 2 && option != "TURN" && option != "SNAP" && option != "CAMERA") {
                         // Wood uses a numeric finish in place of JOIN / PAINT.
                         unsigned wood;
                         std::istringstream finish(option);
@@ -2118,15 +2174,23 @@ class Server {
                         bearing = steps;
                         nextOption();
                     }
-                    if (!option.empty()) {
-                        if (option != "SNAP" || join) return false;
+                    if (option == "SNAP") {
+                        if (join) return false;
                         snap = true;
+                        nextOption();
                     }
+                    if (option == "CAMERA") {
+                        Vec offset;
+                        if (!(s >> offset)) return false;
+                        camera=offset;
+                        nextOption();
+                    }
+                    if (!option.empty()) return false;
                 }
                 s >> std::ws;
                 if (!s.eof()) return false;
             }
-            act(p, key, yaw, pitch, material, paint, join, expectedTarget, bearing, snap);
+            act(p, key, yaw, pitch, material, paint, join, expectedTarget, bearing, snap, camera);
             return true;
         }
         return false;
@@ -2147,7 +2211,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.17.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.18.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;

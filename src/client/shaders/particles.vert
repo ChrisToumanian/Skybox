@@ -9,6 +9,8 @@ out vec4 pigment;
 uniform int water;
 uniform vec3 tyreOrigin,tyreSide,tyreAxle,tyreSpeed;
 uniform vec3 mouth,exhale,breathPhase;
+uniform vec3 sandWind,sandEye,sandX,sandY,sandZ;
+uniform float sandLift;
 #include "swell.glsl"
 
 uint scramble(uint x) {
@@ -22,6 +24,57 @@ void main(){
     uint id=uint(gl_VertexID/6)*7u+183u;
     vec3 seed=vec3(random(id),random(id+1u),random(id+2u));
     float speed=random(id+3u),size=random(id+4u);
+    if(water==4) {
+        gl_Position=vec4(2.,2.,2.,1.);
+        // Fine windblown grit and occasional, softer streaks of lifted
+        // powder. Fade at the end of each hop and at the volume boundary.
+        float life=.91+.86*random(id+6u);
+        float age=fract(phase/life+random(id+5u));
+        float t=age*life;
+        bool veil=(id%29u)==0u;
+        vec3 along=normalize(sandWind), crossWind=cross(radial,along);
+        float speedMps=5.4+5.7*speed;
+        float spin=phase*2.34+seed.z*39.;
+        vec3 drift=along*(speedMps*t)+crossWind*(.41*sin(spin)+.22*t);
+        drift+=radial*((.35+speed)*4.*age*(1.-age)+.19*sin(spin*1.87));
+        mat3 basis=mat3(sandX,sandY,sandZ);
+        vec3 v=transpose(basis)*(mod(seed*22.-sandEye+basis*drift+11.,22.)-11.);
+        float z=dot(v,front),d=length(v);
+        if(z<.32 || d>=10.7)return;
+        float height=sandLift+dot(radial,v);
+        if(radius>0. && altitude+dot(radial,v)<0.)return;
+        float ground=1.-smoothstep(.45,7.,height);
+        float alpha=smoothstep(.04,.52,weather.z)*(.40+.60*weather.z);
+        alpha*=smoothstep(.04,.24,age)*(1.-smoothstep(.72,.98,age));
+        alpha*=smoothstep(.45,1.45,d)*(1.-smoothstep(7.2,10.7,d));
+        alpha*=mix(.42,1.,ground)*(1.-smoothstep(35.,145.,height));
+        // The precipitation shadow map rejects grains under player roofs.
+        vec3 p=eye+v-center;
+        vec2 grid=(p.xz+p.y*vec2(.117,.047))/40.;
+        if(max(abs(grid.x),abs(grid.y))<1.)
+            alpha*=textureLod(shelter,.5+.5*vec3(grid,-(p.y+.03)/1100.),0.);
+        if(alpha<.006)return;
+        vec3 motion=along*speedMps+crossWind*(.96*cos(spin)+.22)
+                    +radial*((.35+speed)*(4.-8.*age)/life+.83*cos(spin*1.87));
+        vec2 screen=vec2(dot(motion,rightDir),dot(motion,upDir));
+        float projectedSpeed=length(screen);
+        vec2 axis=projectedSpeed>.001 ? screen/projectedSpeed : vec2(1.,0.);
+        float width=veil ? .11+.25*size : .002+.005*size*size;
+        float halfWidth=max(width,pixelScale*z*.88);
+        float streak=veil ? .11 : .0015+.0025*size;
+        shape=corners[gl_VertexID%6];
+        vec2 delta=axis*shape.x*(halfWidth+streak*projectedSpeed)
+                 +vec2(-axis.y,axis.x)*shape.y*halfWidth;
+        v+=rightDir*delta.x+upDir*delta.y;
+        float strength=length(sandWind);
+        vec3 grain=mix(vec3(.32,.17,.09),vec3(1.,.78,.51),seed.x);
+        grain*=mix(vec3(.18,.20,.24),vec3(1.),climate.x)+climate.z;
+        alpha*=strength*width/halfWidth*(veil ? .22*ground : .48+.46*size);
+        pigment=vec4(grain,alpha);
+        gl_Position=vec4(dot(v,rightDir)/(aspect*scale),dot(v,upDir)/scale,cameraClipZ(z),z);
+        gl_Position.xy-=principal.xy*z;
+        return;
+    }
     if(water==3){
         // A short series of overlapping wisps slows, rises and disperses.
         // breathPhase contains seconds into exhalation, cold and exertion.

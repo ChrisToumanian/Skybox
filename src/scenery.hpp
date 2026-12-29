@@ -1,5 +1,6 @@
 #pragma once
 #include "world.hpp"
+#include "basin.hpp"
 
 namespace skybox::scenery {
 struct Random {
@@ -17,10 +18,23 @@ inline double boulderWidth(double r) {
     return .17 + 1.16 * r * r;
 }
 
+// Optional thinning for distant render rings only. Reject the inner disk
+// and subpixel cells before evaluating their patch noise. A fixed rank per
+// cell keeps a larger viewing distance a superset of a shorter one.
+struct ScatterBand {
+    double inner=0., full=0.;
+    bool accepts(double d,uint32_t seed) const {
+        if (d<inner) return false;
+        if (!full || d<=full) return true;
+        return hash32(seed^0x57bd1481u)/4294967296.*d*d < full*full;
+    }
+};
+
 // Generate the same planet-fixed cells for the renderer and the server.
 // Near a player a 2 m lookup visits at most nine cells on each relevant face.
 template <class Visit>
-void scatterCells(const Planet& p, Vec direction, double grid, double range, int type, Visit visit) {
+void scatterCells(const Planet& p, Vec direction, double grid, double range, int type, Visit visit,
+                  ScatterBand band={}) {
     // Project from the dominant face of a cube. Hashing global cells keeps
     // individual plants and stones fixed when the moving chart is replaced.
     Vec c = direction * p.radius;
@@ -47,7 +61,12 @@ void scatterCells(const Planet& p, Vec direction, double grid, double range, int
                 v[face] = copysign(sqrt(r2), axis[face]);
                 Vec pt = {v[0], v[1], v[2]};
                 double d = (pt - c).length();
-                if (d > range)
+                if (d > range || !band.accepts(d,rng.n))
+                    continue;
+                // Keep boulders and tall trees off the wind-scoured floor.
+                // Low shrubs and grasses use the same cells here as in
+                // every other desert, including when picking or clearing.
+                if (p.basin && type!=2 && type!=4 && basin::openFloor(p,pt))
                     continue;
                 double patch = noise(pt / 17, p.seed + 108);
                 double r = rng.get();

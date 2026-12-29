@@ -1,4 +1,5 @@
 #include "plants.hpp"
+#include <array>
 #include <charconv>
 
 namespace skybox::plants {
@@ -246,44 +247,79 @@ const std::vector<uint8_t>& foliageAtlas() {
     static const auto atlas = makeAtlas();
     return atlas;
 }
+namespace {
+// The pack describes the overall branching habit. Reconstruct the edge,
+// sprays and gaps once at upload time, never in a screen-space noise pass.
+struct Card {
+    std::array<uint32_t,32> rows{};
+    TreeForm form;
+    explicit Card(const FoliageRule& r) : form(treeFromPack(r.species)) {
+        for (int y=0;y<32;++y) {
+            const char* row=r.silhouette.data()+(31-y)*8;
+            if (std::from_chars(row,row+8,rows[y],16).ptr!=row+8) rows[y]=0;
+        }
+    }
+    bool bit(int x,int y) const {
+        return unsigned(x)<32 && unsigned(y)<32 && (rows[y]&(0x80000000u>>x));
+    }
+    // Values are coverage and pigment. Pigment is premultiplied when stored.
+    P sample(int i,int j) const {
+        constexpr int scale=cardSize/32;
+        const int col=i/scale,row=j/scale;
+        if (form==TreeForm::Empty)
+            return {double(bit(col,row)),(98.+3.*row+(hash32(row*32+col)&31))/255.};
+        double x=(i+.5)/scale-.5, y=(j+.5)/scale-.5;
+        int u=int(floor(x)),v=int(floor(y));
+        double density=mix(mix(bit(u,v),bit(u+1,v),x-u),
+                           mix(bit(u,v+1),bit(u+1,v+1),x-u),y-v);
+        if (!density) return {};
+        // Climate species include the whole trunk and forks. Protect these
+        // thin connections from perforation below the actual leaf line.
+        constexpr double fork[]={8.,10.,14.,20.,19.,14.,17.};
+        static_assert(std::size(fork)==int(TreeForm::Empty)-int(TreeForm::BlackSpruce));
+        double bare=form>=TreeForm::BlackSpruce ? fork[int(form)-int(TreeForm::BlackSpruce)] : 0.;
+        double crown=bare ? smooth(bare-1.,bare+2.,y) : 1.;
+        double spread=fabs(x-15.5);
+        bool needle=form==TreeForm::Conifer || form==TreeForm::WeepingCedar ||
+                    form==TreeForm::ScotsPine || form==TreeForm::Larch || form==TreeForm::BlackSpruce;
+        bool umbrella=form==TreeForm::Acacia || form==TreeForm::UmbrellaThorn;
+        uint32_t seed=hash32(unsigned(form)+719u);
+        // Broad clumps spread across the umbrella. Evergreen boughs slope
+        // out from a continuous leader, with narrower gaps between shelves.
+        double level=needle ? y+.46*spread : y;
+        double pad=noise({x*.43,level*(needle ? 1.08 : umbrella ? .79 : .47),0},seed);
+        double spray=noise({x*1.33+pad,y*1.65,0},seed+19);
+        double leaf=hash32(seed+unsigned(j*cardSize+i))/2147483648.-1.;
+        double fringe=.66*pad+.42*spray+.19*leaf;
+        if (needle) fringe*=.18+.82*smooth(.6,3.5,spread);
+        double cover=smooth(.32,.63,density+crown*fringe-(1.-crown)*.085);
+        double open=3.-bit(col-1,row+1)-bit(col,row+1)-bit(col+1,row+1);
+        double tint=81.+y*1.35+spread*1.82+13.*open+49.*pad+32.*spray+15.*leaf;
+        return {cover,mix(.046,std::clamp(tint/255.,.2,.98),crown)};
+    }
+};
+} // namespace
+bool cardHit(const FoliageRule& r,double u,double v) {
+    if (!hasCard(r)) return false;
+    auto texel=[](double t) { return std::clamp(int(t*cardSize),0,cardSize-1); };
+    double threshold=r.card==Frond-Spruce ? .43 : r.card==Oats-Spruce ? .195 : .349;
+    return int(Card(r).sample(texel(u),texel(v)).x*255.+.5)>=threshold*255.;
+}
 std::vector<uint8_t> packAtlas(const std::vector<FoliageRule>& rules) {
     int rows=0;
     for (const auto& r:rules)
-        if (hasCard(r)) rows=std::max(rows,1+r.layer/16);
-    std::vector<uint8_t> pixels(rows*64*textureSize*2);
+        if (hasCard(r)) rows=std::max(rows,1+r.layer/cardColumns);
+    std::vector<uint8_t> pixels(rows*cardCell*textureSize*2);
     for (const auto& r:rules) {
         if (!hasCard(r)) continue;
-        int left=64*(r.layer%16)+16, bottom=64*(r.layer/16)+16;
-        // Packs read top to bottom, MSB left. Plant UVs start at the root.
-        for (int y=31; y>=0; --y) {
-            const char* row=r.silhouette.data()+(31-y)*8;
-            uint32_t mask=0;
-            if (std::from_chars(row,row+8,mask,16).ptr!=row+8) continue;
-            for (int x=0; x<32; ++x) {
-                if (!(mask&(0x80000000u>>x))) continue;
-                int k=2*((bottom+y)*textureSize+left+x);
-                pixels[k]=255;
-                // Lift the tips, leaving clear pixels black in both channels
-                // for the same coverage-weighted filtering as native leaves.
-                if (grassPack(r.species)) {
-                    pixels[k+1]=uint8_t(98+3*y+(hash32(y*32+x)&31));
-                } else {
-                    // Colour the silhouette itself. Read the three taps in
-                    // the row already painted, so a skylit ledge catches
-                    // light even halfway down the shaded side of the tree.
-                    int above=k+2*textureSize;
-                    int shade=(pixels[above-2]+pixels[above]+pixels[above+2])/255;
-                    double spread=fabs(x-15.5);
-                    auto form=treeFromPack(r.species);
-                    bool tiers=form==TreeForm::Conifer || form==TreeForm::WeepingCedar ||
-                               form==TreeForm::Larch || form==TreeForm::BlackSpruce;
-                    double pad=tiers ? sin(1.83*y+.58*spread+.71*sin(.94*x))
-                                     : sin(.85*y+1.46*sin(.72*x+.47*y))*cos(1.42*x-.35*y);
-                    double green=112.+y*1.35+spread*1.82-14.*shade
-                                 +37.*pad+(hash32(y*32+x)&31);
-                    pixels[k+1]=uint8_t(std::clamp(green,16.,250.));
-                }
-            }
+        const Card card(r);
+        int left=cardCell*(r.layer%cardColumns)+cardGutter;
+        int bottom=cardCell*(r.layer/cardColumns)+cardGutter;
+        for (int y=0;y<cardSize;++y) for (int x=0;x<cardSize;++x) {
+            auto sample=card.sample(x,y);
+            int k=2*((bottom+y)*textureSize+left+x);
+            pixels[k]=uint8_t(255.*sample.x+.5);
+            pixels[k+1]=uint8_t(pixels[k]*sample.y+.5);
         }
     }
     return pixels;

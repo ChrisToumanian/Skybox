@@ -264,15 +264,20 @@ struct Layout {
     static constexpr float bagFooter = gridTop + gridHeight + 9, bagHeight = bagFooter + 39;
     static_assert(68 + 43 * (ClothingTab - InventoryTab) + 40 <= bagFooter);
     static constexpr float guideWidth = 368;
-    RectF keyboardKey(int id) const {
+    RectF keyboardKey(int id,bool address) const {
         const float x=W*.5f-280, y=H*.5f-88;
         const int i=id-VrKey;
+        // Give the two address separators the space usually occupied by "./:".
+        if (address && i>=37 && i<40) {
+            if (vrKeys[i]=='/') return {};
+            return {x+392+(vrKeys[i]==':' ? 84.f : 0.f),y+141,79,42};
+        }
         if (i<40) return {x+56*(i%10),y+47*(i/10),51,42};
         return {x+112*(id-VrCaps),y+188,107,42};
     }
     RectF settingsPanel(const UiState& a) const {
         const float width = 456 + (a.keyPage && !a.controllerPage ? guideWidth : 0);
-        const float height = a.keyPage ? 432.f : 446.f;
+        const float height = a.keyPage ? 432.f : 494.f;
         return {(W - width) * .5f, (H - height) * .5f, width, height};
     }
     static RectF helpPanel(const UiState& a) {
@@ -453,10 +458,23 @@ struct Layout {
         if (a.settingsOpen()) {
             const auto panel = settingsPanel(a);
             float x = panel.X + 32, y = panel.Y + 30;
-            if (id == KeyPanel)
-                return {x + 251, y + 1, 141, 35};
-            if (!a.keyPage && id == VrTab) return {x + 179, y + 1, 64, 35};
-            if (!a.keyPage && id == AudioTab) return {x+103,y+1,68,35};
+            if (!a.keyPage) {
+                if (a.graphicsPage && id==Defaults) return {x+294,y+1,98,35};
+                y+=48;
+                if (id==GeneralTab) return {x,y,80,35};
+                if (id==GraphicsTab) return {x+86,y,87,35};
+                if (id==AudioTab) return {x+179,y,68,35};
+                if (id==VrTab) return {x+253,y,47,35};
+                if (id==KeyPanel) return {x+306,y,86,35};
+            } else if (id==KeyPanel) return {x+251,y+1,141,35};
+            if (a.graphicsPage && id!=ApplySettings && id!=CancelSettings) {
+                if (id==AntiAliasOff) return {x+134,y+53,72,38};
+                if (id==AntiAliasStandard) return {x+212,y+53,94,38};
+                if (id==AntiAliasHigh) return {x+312,y+53,80,38};
+                if (id==GroundDensityBar || id==TreeVisibilityBar)
+                    return {x,y+145+100*(id-GroundDensityBar),392,34};
+                return {};
+            }
             if (a.audioPage && id!=ApplySettings && id!=CancelSettings) {
                 if (id==MicSelect || id==SpeakerSelect) return {x,y+92+78*(id-MicSelect),392,39};
                 if (a.dropdown>=0) {
@@ -489,10 +507,8 @@ struct Layout {
                 return {x, y + 87, 392, 45};
             case ToggleTags:
                 return {x, y + 182, 392, 40};
-            case AntiAlias:
-                return {x, y + 231, 392, 40};
             case ToggleVR:
-                return {x, y + 276, 392, 49};
+                return {x, y + 244, 392, 49};
             case ApplySettings:
                 return {x + 198, panel.GetBottom() - 76, 194, 46};
             case CancelSettings:
@@ -718,6 +734,7 @@ struct Paint : Layout {
     }
     void keyboard(const UiState& a) {
         const float x=W*.5f-300,y=H*.5f-164;
+        const bool address=a.page==Page::Welcome && a.editing;
         box({x,y,600,328},16,0xff151a23,0xff657383);
         box({x+20,y+18,555,44},8,0xff090e14);
         std::string field=a.page==Page::Edit ? a.edit.input :
@@ -727,14 +744,18 @@ struct Paint : Layout {
         if (value.size()>39) value=L"..."+value.substr(value.size()-36);
         Font font(L"Consolas",19.f,FontStyleRegular,UnitPixel);
         SolidBrush ink{Color(a.selectAll ? accent : ivory)};
-        value+=L"|";
+        if (address && a.selectAll && !value.empty())
+            box({x+31,y+23,11.f*float(value.size())+8,34},4,0x885e687a);
+        else value+=L"|";
         g.DrawString(value.c_str(),int(value.size()),&font,PointF(x+34,y+28),&ink);
-        const char* special[]={"Shift","Space","Delete","Clear",a.chatting ? "Send" : "Done"};
+        const char* special[]={address ? "Select all" : "Shift",address ? "End" : "Space",
+                               "Delete","Clear",a.chatting ? "Send" : "Done"};
         for (int id=VrKey;id<=VrDone;++id) {
-            RectF r=keyboardKey(id);
-            bool on=(id==VrCaps && a.vrCaps) || id==VrDone;
+            RectF r=keyboardKey(id,address);
+            if (!r.Width) continue;
+            bool on=(id==VrCaps && (address ? a.selectAll : a.vrCaps)) || id==VrDone;
             keycap(r,a.hover==id,on);
-            const auto key=id<VrCaps ? std::string(1,(a.vrCaps ? vrShiftKeys : vrKeys)[id-VrKey]) :
+            const auto key=id<VrCaps ? std::string(1,(!address && a.vrCaps ? vrShiftKeys : vrKeys)[id-VrKey]) :
                                        std::string(special[id-VrCaps]);
             label(key,r.X+r.Width/2,r.Y+20,id<VrCaps ? 21.f : 16.f,
                   on ? accent : ivory,L"Segoe UI Semibold",true);
@@ -887,26 +908,62 @@ struct Paint : Layout {
         label(a.keyPage ? "Controls" : "Settings", x, y + 17, 24, ivory, L"Segoe UI Semibold");
         bool reconnect = a.inWorld && a.draft != a.player;
         auto r = rect(KeyPanel, a);
-        keycap(r, a.hover == KeyPanel);
-        label(a.keyPage ? "General" : "Controls", r.X + r.Width / 2, r.Y + 17, 14, ivory,
-              L"Segoe UI Semibold", true);
         if (a.keyPage) {
+            keycap(r,a.hover==KeyPanel);
+            label("General",r.X+r.Width/2,r.Y+17,14,ivory,L"Segoe UI Semibold",true);
             for (int id : {KeyboardTab, ControllerTab, VrTab}) {
                 r = rect(id, a);
                 keycap(r, a.hover == id, id==(a.vrPage ? VrTab : a.controllerPage ? ControllerTab : KeyboardTab));
                 label(id==VrTab ? "VR" : id==ControllerTab ? "Controller" : "Keyboard", r.X + r.Width / 2, r.Y + 16, 14, ivory,
                       L"Segoe UI Semibold", true);
             }
-        }
-        if (!a.keyPage) {
-            for (int id : {AudioTab,VrTab}) {
+        } else {
+            const int selected=a.graphicsPage ? GraphicsTab : a.audioPage ? AudioTab : GeneralTab;
+            for (int id : {GeneralTab,GraphicsTab,AudioTab,VrTab,KeyPanel}) {
                 auto tab=rect(id,a);
-                keycap(tab,a.hover==id,id==AudioTab && a.audioPage);
-                label(id==AudioTab ? (a.audioPage ? "General" : "Audio") : "VR",tab.X+tab.Width*.5f,tab.Y+17,14,
-                      ivory,L"Segoe UI Semibold",true);
+                keycap(tab,a.hover==id,id==selected);
+                auto name=id==GeneralTab ? "General" : id==GraphicsTab ? "Graphics" :
+                          id==AudioTab ? "Audio" : id==VrTab ? "VR" : "Controls";
+                label(name,tab.X+tab.Width*.5f,tab.Y+17,14,ivory,L"Segoe UI Semibold",true);
             }
+            y+=48;
         }
-        if (a.audioPage) {
+        if (a.graphicsPage) {
+            r=rect(Defaults,a);
+            keycap(r,a.hover==Defaults);
+            label("Defaults",r.X+r.Width/2,r.Y+17,14,ivory,L"Segoe UI Semibold",true);
+            label("Anti-aliasing",x,y+72,16,ivory,L"Segoe UI Semibold");
+            for (int id : {AntiAliasOff,AntiAliasStandard,AntiAliasHigh}) {
+                auto choice=rect(id,a);
+                const bool selected=id-AntiAliasOff==a.draftAA;
+                keycap(choice,a.hover==id,selected);
+                label(id==AntiAliasOff ? "Off" : id==AntiAliasStandard ? "Standard" : "High",
+                      choice.X+choice.Width*.5f,choice.Y+19,14,selected ? accent : ivory,L"Segoe UI Semibold",true);
+            }
+            auto slider=[&](int id,const char* title,const char* detail,int value) {
+                const auto bar=rect(id,a);
+                const bool active=a.hover==id || a.graphicsSlider==id;
+                const float mid=bar.Y+bar.Height/2, left=bar.X+10, right=bar.GetRight()-10;
+                auto at=[&](int n) { return left+(right-left)*n/UiState::vegetationMax; };
+                label(title,x,mid-44,16,ivory,L"Segoe UI Semibold");
+                label(detail,x,mid-24,13,muted);
+                label(std::to_string(value*100/UiState::vegetationMax)+"%",right-17,mid-44,16,accent,L"Segoe UI Semibold",true);
+                line(left,mid,right,mid,0xff666a72,5);
+                line(left,mid,at(value),mid,accent,5);
+                const float middle=at(UiState::vegetationDefault);
+                line(middle,mid-6,middle,mid+6,ivory,1);
+                circle(at(value),mid,10,dark);
+                circle(at(value),mid,active ? 8.f : 7.f,active ? accent : ivory);
+                label("0%",x,mid+23,12,muted);
+                label("50%",middle,mid+23,12,muted,L"Segoe UI",true);
+                label("100%",right-5,mid+23,12,muted,L"Segoe UI",true);
+            };
+            slider(GroundDensityBar,"Ground vegetation","Density of grasses and other low plants.",
+                   a.draftGroundDensity);
+            slider(TreeVisibilityBar,"Distant tree visibility","How far away you can see trees.",
+                   a.draftTreeVisibility);
+            label("Higher values can reduce frame rate.",x,y+311,13,muted);
+        } else if (a.audioPage) {
             auto device=[&](RectF b,const std::string& name) {
                 const int count=MultiByteToWideChar(CP_UTF8,0,name.data(),int(name.size()),nullptr,0);
                 std::wstring text(size_t(count),L' ');
@@ -1031,14 +1088,6 @@ struct Paint : Layout {
             };
             label("Show player names", x, y + 202, 15, ivory, L"Segoe UI Semibold");
             toggle(ToggleTags, a.draftTags);
-            r = rect(AntiAlias, a);
-            label("Anti-aliasing", x, r.Y + 18, 15, ivory, L"Segoe UI Semibold");
-            keycap({r.GetRight() - 127, r.Y, 127, 36}, a.hover == AntiAlias);
-            label(a.draftAA == 0   ? "Off"
-                  : a.draftAA == 1 ? "Standard"
-                                   : "High",
-                  r.GetRight() - 65, r.Y + 18, 14, ivory, L"Segoe UI Semibold", true);
-            label(">", r.GetRight() - 19, r.Y + 16, 21, accent);
             r = rect(ToggleVR, a);
             label("VR headset", x, r.Y + 14, 15, ivory, L"Segoe UI Semibold");
             label(a.vrIssue.empty() ? "Use OpenXR on this PC" : a.vrIssue,
@@ -1075,7 +1124,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.17.0", W - L - 89, H - 43, 13, ivory,
+        label("0.18.0", W - L - 89, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1099,7 +1148,7 @@ struct Paint : Layout {
         r = rect(Connect, a);
         matte(r, a.hover == Connect ? 0xffa9ffef : 0xff71e9dd, 0xff54c9c3, 0xff213c40);
         bool joining = a.page == Page::Connecting;
-        label(joining ? "Joining..." : "Connect", r.X + 16, Y + 27, 15, dark, L"Segoe UI Semibold");
+        label(joining ? "Joining..." : "Continue", r.X + 16, Y + 27, 15, dark, L"Segoe UI Semibold");
         if (!joining) {
             line(r.X + 101, Y + 28, r.X + 118, Y + 28, dark, 1.9f);
             line(r.X + 111, Y + 21, r.X + 118, Y + 28, dark, 1.9f);
@@ -1110,8 +1159,8 @@ struct Paint : Layout {
         label("Settings", r.X + r.Width * .5f, Y + 86, 15, ivory, L"Segoe UI Semibold", true);
         if (!a.message.empty())
             label(a.message, L + 1, Y + 131, 15, accent);
-        label(a.vrActive ? "Point and pull the trigger to select. Press the pointer stick to recenter." :
-              "Enter   Connect      /      F11   Fullscreen      /      Esc   Quit", L, H - 43, 13, muted);
+        label(a.vrActive ? "Select the address to type. Pull the trigger on Continue to join." :
+              "Enter   Continue      /      F11   Fullscreen      /      Esc   Quit", L, H - 43, 13, muted);
     }
     void pause(const UiState& a) {
         SolidBrush dim(Color(62, 18, 16, 24));
@@ -2314,7 +2363,7 @@ struct Paint : Layout {
             hint(std::to_string(a.vehicleActions()),"Exit vehicle");
             bound('M',"Map");
             hint("Left / right drag","Look around");
-            hint("Wheel", "Zoom / first person");
+            hint("Wheel", "Distance / first person");
         } else {
             buildingGuide(a.bindings, panel, false);
             bound('W', "Forward");
@@ -2335,13 +2384,14 @@ struct Paint : Layout {
             hint("Left click", "Use a door, seat or object");
             hint("Left / right drag", "Orbit / turn");
             hint("Middle mouse", "Tap to run, hold and steer");
-            hint("Wheel", "Zoom / first person");
+            hint("Wheel", "Distance / first person");
             separate();
             hint("Esc", "Close panel / open menu");
             hint("F11", "Toggle fullscreen");
         }
-        hint("Enter", "World chat");
-        hint("F1 / F2", "Help / Photo");
+        const bool desktopPlay=a.page==Page::Play && !a.vrActive;
+        hint("Enter", desktopPlay ? "World chat     /zoom 1-16" : "World chat");
+        hint("F1 / F2", desktopPlay ? "Help / Photo (Shift hides UI)" : "Help / Photo");
     }
 };
 void upload(Bitmap& bitmap, int w, int h, const Rect* region=nullptr) {
@@ -2452,10 +2502,17 @@ void changeTime(UiState& a, int w, int h, int x) {
     a.world.minute = std::clamp(int(round((x / m.s - r.X) * 1439 / r.Width)),0,1439);
     a.world.changed = true;
 }
+void changeVegetation(UiState& a,int w,int h,int x) {
+    Layout m(w,h,false,Layout::enlarged(a));
+    const auto bar=m.rect(a.graphicsSlider,a);
+    const float fraction=std::clamp((x/m.s-bar.X-10)/(bar.Width-20),0.f,1.f);
+    a.setVegetation(a.graphicsSlider,int(round(fraction*100))*UiState::vegetationMax/100);
+}
 void Ui::prepareMap(const Planet& p) {
     if ((pendingMap.valid() || !atlas.pixels.empty()) && mapPlanet.seed == p.seed &&
         mapPlanet.radius == p.radius && mapPlanet.ocean == p.ocean && mapPlanet.continents == p.continents &&
-        mapPlanet.climate == p.climate && mapPlanet.terrain == p.terrain)
+        mapPlanet.climate == p.climate && mapPlanet.basin == p.basin &&
+        mapPlanet.regional == p.regional && mapPlanet.terrain == p.terrain)
         return;
     vrMapKey.clear();
     atlas = {};
@@ -2484,7 +2541,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
     if (a.vrTyping) {
         Layout m(w,h,false,Layout::enlarged(a));
         for (int id=VrKey;id<=VrDone;++id)
-            if (m.keyboardKey(id).Contains(x/m.s,y/m.s)) return id;
+            if (m.keyboardKey(id,a.page==Page::Welcome && a.editing).Contains(x/m.s,y/m.s)) return id;
         return DockBody;
     }
     if (a.help && a.scene()) {
@@ -2509,6 +2566,11 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         return MenuBody;
     }
     if (a.settingsOpen() && (!a.space.active || a.space.target==Pane::Settings)) {
+        if (hit(GeneralTab)) return GeneralTab;
+        if (hit(GraphicsTab)) return GraphicsTab;
+        if (a.graphicsPage)
+            for (int id : {AntiAliasOff,AntiAliasStandard,AntiAliasHigh,GroundDensityBar,TreeVisibilityBar,Defaults})
+                if (hit(id)) return id;
         if (hit(AudioTab)) return AudioTab;
         if (a.audioPage) {
             if (a.dropdown>=0) {
@@ -2531,7 +2593,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
                 if (hit(KeyButton + i))
                     return KeyButton + i;
         }
-        for (int id : {Name,ToggleTags,AntiAlias,ToggleVR,ApplySettings,CancelSettings})
+        for (int id : {Name,ToggleTags,ToggleVR,ApplySettings,CancelSettings})
             if (hit(id)) return id;
         return a.space.active ? DockBody : None;
     }
@@ -2766,6 +2828,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
             if (a.finishes[i]) key << i << '=' << a.finishes[i] << ',';
     }
     key << a.aa << a.draftAA << a.mode << a.hasModel << a.keyPage << a.controllerPage << '|' << a.picking;
+    key << '|' << a.graphicsPage << '|' << a.graphicsSlider << '|' << a.draftGroundDensity << '|' << a.draftTreeVisibility;
     for (auto v : a.hands)
         key << '|' << v;
     for (auto v : a.draftKeys)

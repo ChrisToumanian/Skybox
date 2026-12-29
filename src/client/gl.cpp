@@ -57,7 +57,7 @@ static GLuint compile(const char* path, GLenum type) {
     ss << file.rdbuf();
     auto source = ss.str();
     for (const char* name : {"stage.glsl", "vegetation.glsl", "swell.glsl", "architecture.glsl", "city.glsl", "surface.glsl",
-                             "camera_depth.glsl"}) {
+                             "camera_depth.glsl", "littoral.glsl", "basin.glsl"}) {
         auto tag = std::string("#include \"") + name + "\"";
         auto pos = source.find(tag);
         if (pos == std::string::npos)
@@ -172,10 +172,14 @@ void Geometry::draw() const {
     BindVertexArray(vao);
     glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, nullptr);
 }
-Geometry::~Geometry() {
+Geometry::~Geometry() { release(); }
+void Geometry::release() {
     if (vao) {
         DeleteVertexArrays(1, &vao);
         DeleteBuffers(2, buffers);
+        vao=0;
+        count=0;
+        capacity[0]=capacity[1]=0;
     }
 }
 void Shadow::init(int resolution) {

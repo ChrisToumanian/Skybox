@@ -172,7 +172,7 @@ vec3 citySurface(int id,vec3 normal,vec3 ray,inout vec3 glow,inout float glass){
         vec2 cluster=vec2(p.x+.54*q.y,q.y-.25*p.x)*2.6+.29*drift;
         vec2 sampleUV=fract(cluster);
         vec2 leaflets=textureGrad(leaves,foliageUV(26.,sampleUV),
-                                  dFdx(cluster)*.25,dFdy(cluster)*.25).rg;
+                                  dFdx(cluster)*vec2(.25,.125),dFdy(cluster)*vec2(.25,.125)).rg;
         float edge=1.-smoothstep(.36,.5,max(abs(sampleUV.x-.5),abs(sampleUV.y-.5)));
         float tips=(leaflets.g-.22*leaflets.r)*detail*edge;
         return tint*exposure*(mix(vec3(.74,.83,.92),vec3(1.25,1.18,1.03),mark)+tips*.49);

@@ -20,8 +20,8 @@ def local_hour(env, foot, elapsed):
     return (float(env[1]) + elapsed * .4 / float(env[2]) - longitude * 12 / math.pi) % 24
 
 
-def transition(client, seed):
-    msg = client.read("PLANET")
+def transition(client, seed, *, event="PLANET"):
+    msg = client.read(event)
     assert msg[2] == str(seed)
     result = []
     while True:

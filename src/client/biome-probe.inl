@@ -1,7 +1,9 @@
 // Exercise a freshly staged world using BiomeTests' saved route.
 if (fs::exists(folder/"biomes.probe")) {
     if (!styleCapable || !planet.climate) throw std::runtime_error("Missing climate or appearance support");
-    waitFor([&]{return ui.travelPins.size()>=11 && ui.sharedSpawn;});
+    const bool allBiomes=fs::exists(folder/"relief.plan");
+    if (allBiomes && (!planet.basin || planet.regional)) throw std::runtime_error("Expected global relief");
+    waitFor([&]{return ui.travelPins.size()>=(allBiomes?habitatCount:11) && ui.sharedSpawn;});
     report<<"Loaded "<<planet.foliageRules.size()<<" growth rules"<<std::endl;
     ui.aa=2;
     auto daylight=[&] {
@@ -39,15 +41,17 @@ if (fs::exists(folder/"biomes.probe")) {
     waitFor([&]{frame();return !renderer->ui.atlas.pixels.empty() && !renderer->ui.pendingDetail.valid();},25.);
     capture("map");
     keyDown('M');
-    for (int i=int(Habitat::Snow);i<habitatCount;++i) {
-        if (i==int(Habitat::Jungle)) continue;
+    for (int i=allBiomes ? 0 : int(Habitat::Snow);i<habitatCount;++i) {
+        if (!allBiomes && i==int(Habitat::Jungle)) continue;
         std::string name=i==int(Habitat::Snow)?"High Peaks":habitatNames[i];
         ui.message.clear();
         keyDown(VK_RETURN);
         for (char c:std::string("/tp ")+name) character(c);
         keyDown(VK_RETURN);
         waitFor([&]{return ui.message==name && regionReady && localModelsReady();},20.);
+        if(allBiomes) view.pitch=-.135;
         warm();
+        if(allBiomes) waitFor([&]{network();frame();return renderer->landscapeReady();},20.);
         auto here=sample(planet,unit(view.body.foot));
         report<<name<<" height "<<here.height<<" m, habitat "<<habitatNames[int(habitatOf(here))]<<std::endl;
         if (int(habitatOf(here))!=i) throw std::runtime_error("Wrong biome at "+name);
@@ -85,6 +89,6 @@ if (fs::exists(folder/"biomes.probe")) {
             }
         }
     }
-    report<<"PASS: map, styles, all ten biomes and a high summit"<<std::endl;
+    report<<(allBiomes ? "PASS: all relief habitats" : "PASS: map, styles, all ten biomes and a high summit")<<std::endl;
     return;
 }

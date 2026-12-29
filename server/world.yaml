@@ -14,6 +14,9 @@ ocean: true
 # Latitude, regional rainfall and larger mountain ranges for new ocean worlds.
 # Existing saves keep their original terrain. Use a new seed to explore the new biomes.
 climate: true
+# Use the new mountain, foothill and dune generation on fresh climate worlds.
+# Existing saves keep their original terrain. Omit this key for the older generator.
+basin: true
 # 0 freezes the clock at start_hour. Weather 0 auto, 1 clear, 2 rain,
 # 3 thunder, 4 fog, 5 dust.
 day_minutes: 45

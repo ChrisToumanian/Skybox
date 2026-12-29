@@ -79,6 +79,7 @@ struct Geometry {
     bool stream(const Mesh&, size_t& offset, size_t budget);
     void hide(const PlantRange&);
     void draw() const;
+    void release();
     ~Geometry();
 private:
     size_t capacity[2]{};

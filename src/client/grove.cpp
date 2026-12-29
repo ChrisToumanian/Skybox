@@ -69,7 +69,8 @@ void limb(Mesh& m, Vec tint, Vec a, Vec b, Vec c, Vec end, double radius, double
 
 // The crown is made from overlapping irregular masses. Their outer sprays
 // use the same rounded lighting normals so each bough reads as one form.
-void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, double aspect) {
+void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, double aspect,
+           bool compact=false) {
     Dice shape{seed};
     double spin = shape.roll() * tau;
     Vec major = radial(spin), minor = cross(up, major);
@@ -78,8 +79,8 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
     double core = .522 + .237 * smooth(28., 90., dist);
     // Share the poles. Three six-vertex belts take the same memory as
     // the old pentagonal far crown and avoid all its collapsed triangles.
-    int rings = dist < 15 ? 6 : dist < 64 ? 5 : 4;
-    int sides = dist < 15 ? 11 : dist < 32 ? 9 : dist < 64 ? 8 : 6;
+    int rings = compact ? 2 : dist < 15 ? 6 : dist < 64 ? 5 : 4;
+    int sides = compact ? 5 : dist < 15 ? 11 : dist < 32 ? 9 : dist < 64 ? 8 : 6;
     double skew = shape.range(-.22, .22);
     double detail=1.-.67*smooth(24.,76.,dist);
     auto start = uint32_t(m.vertices.size());
@@ -112,9 +113,11 @@ void crown(Mesh& m, Vec center, double r, Vec tint, uint32_t seed, double dist, 
             if(j==rings-1) m.indices.insert(m.indices.end(),{a0,a1,start+1});
         }
     }
-    if (dist > 98)
+    // On open trees retain the irregular sprays outside each small lobe,
+    // even when a single belt is enough to support the mass of leaves.
+    if (dist > 98 && !compact)
         return;
-    int count = dist < 31 ? 46 : dist < 51 ? 27 : dist < 73 ? 15 : 7;
+    int count = compact ? (dist<166. ? 3 : 1) : dist < 31 ? 46 : dist < 51 ? 27 : dist < 73 ? 15 : 7;
     for (int j = 0; j < count; j++) {
         double a = j * spiral + spin;
         // A second irrational step distributes the sprays from pole to
@@ -377,7 +380,7 @@ void spreading(Mesh& m, Vec base, double h, uint32_t seed, double dist, TreeForm
         double r = (thorn ? .349 : scrub ? .214 : maple ? .21 : .168) * h * rng.range(.83, 1.1);
         Vec green = (tint + Vec{.079, .098, .022} * t) * rng.range(.89, 1.07);
         uint32_t key = hash32(seed + i * 991u);
-        crown(m, tip, r, green, key, dist, aspect);
+        crown(m, tip, r, green, key, dist, aspect,thorn && dist>98.);
         if (dist < 65.) {
             Vec joint = curve(a, b, c, tip, .52);
             Vec end = tip + (side * .86 - up * (thorn ? .09 : .49) - out * .43) * r;
@@ -696,7 +699,8 @@ void settleSnow(Mesh& mesh, size_t first, double amount) {
     unsigned packed=unsigned(std::clamp(amount,0.,1.)*255.+.5);
     for (auto i=first;i<mesh.vertices.size();++i) {
         auto& v=mesh.vertices[i];
-        if (v.material.x>=Spruce && v.material.x<Frond && !v.paint)
+        // Pack crowns use different cutout slots from their close branches.
+        if (v.material.x>=Spruce && v.material.x<Blade && !v.paint)
             v.paint=packed;
     }
 }
@@ -739,19 +743,42 @@ double treeHeight(TreeForm form,double nominal) {
     return form==TreeForm::Empty ? 0. : crowns[int(form)].scale*nominal;
 }
 
-void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double season, int card) {
+void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double season, int card,
+               Vec skylineSide) {
     if (form==TreeForm::Empty) return;
     const auto& shape=crowns[int(form)];
     h*=shape.scale;
     Dice rng{seed};
     double spin=tau*rng.roll(), width=h*shape.radius*rng.range(.9,1.11);
+    // A projected crown should read as the average mass of its branches.
+    // Drawing the full span of the longest twig on every card makes a solid
+    // disc that catches much more light than the separated lobes.
+    bool umbrella=form==TreeForm::Acacia || form==TreeForm::UmbrellaThorn;
+    bool broad=form==TreeForm::Mangrove || form==TreeForm::Olive || form==TreeForm::Kapok;
+    Vec tint=shape.tint;
+    if (umbrella || broad) {
+        width*=umbrella ? .79 : .89;
+        h*=umbrella ? .91 : .96;
+        tint=tint*(umbrella ? .66 : .78)+Vec{.0,.0,.014};
+    }
+    const bool skyline=skylineSide.length2()>.5;
     // Climate packs ship complete silhouettes rendered from each species,
     // including the stilt roots, so their cards extend to the ground.
     if (form>=TreeForm::BlackSpruce && card>=0) {
         auto first=m.vertices.size();
-        for (int i=0;i<3;++i)
-            leaf(m,Species(Spruce+card),shape.tint*rng.range(.95,1.1),
-                 base-up*(h*.065),base+up*h,radial(spin+i*tau/6.)*width,{},.038);
+        // Keep the base pinned. A shared lean and gently staggered crowns
+        // avoid three exact copies of the same umbrella at the same height.
+        Dice habit{hash32(seed+8431u)};
+        bool spreading=umbrella || broad;
+        Vec lean=radial(spin)*(h*habit.range(-.085,.085));
+        for (int i=0;i<(skyline ? 1 : 3);++i) {
+            auto across=skyline ? skylineSide : radial(spin+i*tau/6.);
+            double span=spreading ? habit.range(.89,1.08) : 1.;
+            double drop=spreading && i ? habit.range(.024,.105) : 0.;
+            if (spreading && habit.roll()<.5) across=across*(-1.);
+            leaf(m,Species(Spruce+card),tint*rng.range(.95,1.1),
+                 base-up*(h*.065),base+up*(h*(1.-drop))+(spreading ? lean : Vec{}),across*(width*span),{},.038);
+        }
         for (size_t i=first;i<m.vertices.size();++i) {
             auto& v=m.vertices[i];
             Vec delta=Vec(v.pos)-base;
@@ -777,7 +804,6 @@ void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double
         bare=mix(.10,.32,roll())*(h<5.9 ? .59 : 1.);
     }
     Vec crown=base+lean+up*h;
-    Vec tint=shape.tint;
     Vec gold{.925,.594,.098}, ember{.848,.205,.079};
     if (form==TreeForm::Aspen || form==TreeForm::Oak) {
         double hue=(form==TreeForm::Aspen ? .39+.38*season : .65+.61*season)+rng.range(-.17,.17);
@@ -788,11 +814,30 @@ void treeCards(Mesh& m, Vec base, double h, uint32_t seed, TreeForm form, double
     bool pale=form==TreeForm::Aspen || form==TreeForm::Birch;
     auto tip=base+(crown-base)*(palm ? .96 : needle ? bare+.23 : .66);
     double radius=h*(pale ? .014 : needle ? .018 : .026);
+    auto tile=card<0 ? shape.tile : Species(Spruce+card);
+    if (skyline) {
+        // A single canopy projection beyond the crossed-card ring. Keep
+        // the same leader, seasonal tint and silhouette at the handoff.
+        if (!needle) {
+            Vec foot=base-up*(h*.1), side=skylineSide*radius;
+            auto start=uint32_t(m.vertices.size());
+            for (auto v:{foot-side,foot+side,tip-side*.43,tip+side*.43})
+                m.vertices.push_back({v,up,{Bark+.31,.23,.17},{}});
+            connect(m,start,start+1,start+2,start+3);
+        }
+        auto first=m.vertices.size();
+        Vec root=base+(crown-base)*(needle ? -.04 : bare);
+        leaf(m,tile,tint,root,crown,skylineSide*(width*(needle ? 1. : 1.18)),{},.035);
+        for (auto i=first;i<m.vertices.size();++i) {
+            auto& v=m.vertices[i];
+            v.normal=unit(Vec(v.pos)-(root+crown)*.5+up*(.23*h));
+        }
+        return;
+    }
     limb(m,pale ? Vec{.88,.81,.7} : Vec{.405,.292,.193},
          base-up*(.17*h),base,(base+tip)*.5,tip,radius,radius*(palm ? .72 : .24),3,1,Bark);
     // Crossed cutouts stay fixed as the camera turns. Broad crowns have
     // overlapping lobes, conifers a single leader, palms a fan of fronds.
-    auto tile=card<0 ? shape.tile : Species(Spruce+card);
     auto first=m.vertices.size();
     int count=palm ? 7 : needle ? 3 : 5;
     Vec shoulder=base+(crown-base)*bare;

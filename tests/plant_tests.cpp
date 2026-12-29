@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
+#include <unordered_set>
 using namespace skybox;
 
 static void require(bool condition, const char* problem) {
@@ -312,6 +313,25 @@ static void groveCheck() {
         ++leaders;
     }
     require(leaders==3, "missing crossed conifer cutout");
+    // The long, low branches should read separately well past the first
+    // tree LOD, then resolve into one modest, shaded silhouette.
+    Mesh midAcacia,farAcacia;
+    plants::growTree(midAcacia,{},10.,231,216.,TreeForm::Acacia,0.);
+    plants::treeCards(farAcacia,{},10.,231,TreeForm::Acacia,0.,4,{1.,0.,0.});
+    int wood=0,pads=0,sprays=0;
+    for (const auto& v:midAcacia.vertices) {
+        wood+=int(v.material.x)==plants::Bark;
+        pads+=int(v.material.x)==plants::Crown;
+        sprays+=int(v.material.x)==plants::Spray;
+    }
+    require(wood>40 && pads>=35 && sprays>=24 && midAcacia.vertices.size()<220,
+            "missing acacia forks, layered canopy or excessive mid-distance detail");
+    const double acaciaHeight=plants::treeHeight(TreeForm::Acacia,10.);
+    require(farAcacia.vertices.size()==4 &&
+            (Vec(farAcacia.vertices[0].pos)-farAcacia.vertices[1].pos).length()<1.78*acaciaHeight,
+            "oversized acacia silhouette");
+    for (const auto& v:farAcacia.vertices)
+        require(v.pos.y<.93*acaciaHeight && v.material.y<.46,"oversized or overlit acacia card");
     for (auto* lod : {&mature,&distant,&skyline}) {
         auto count=lod->vertices.size();
         plants::settleSnow(*lod,0,.5);
@@ -359,6 +379,16 @@ static void stretchedBlockCheck() {
                 int sign = normal[axis] > 0. ? 1 : -1;
                 ++faces[axis * 2 + (sign > 0)];
                 require(fabs(coord[axis] - sign * half) < 1.e-5, "stretched face misplaced");
+                if (!ghost && slot==0) {
+                    // Aggregate stays registered to the planet even when
+                    // pieces have different sizes, pivots or rotations.
+                    Vec phase=chart.toWorld(v.pos)-Vec(v.uv);
+                    for(double c:{phase.x,phase.y,phase.z})
+                        require(fabs(std::remainder(c,256.))<2.e-5,"concrete aggregate has a seam");
+                    for(int k=0;k<3;++k)
+                        require(fabs(fabs(coord[k])-.5*b.size*scale[k])<1.e-5,"concrete lip recessed");
+                    continue;
+                }
                 int u = (axis + 1) % 3, w = (axis + 2) % 3;
                 double texU = 2. * coord[u] / b.size + scale[u] - 1.;
                 double texV = 2. * coord[w] * (axis == 2 ? 1 : sign) / b.size + scale[w] - 1.;
@@ -372,7 +402,7 @@ static void stretchedBlockCheck() {
 }
 
 static void packAtlasCheck() {
-    FoliageRule a{5,511,6.,1.,0,1}, b=a;
+    FoliageRule a{34,511,6.,1.,0,3}, b=a;
     require(plants::packAtlas({a}).empty(),"native cards should not require a pack atlas");
     a.silhouette=b.silhouette=std::string(256,'0');
     a.silhouette.front()='8'; // top left
@@ -380,15 +410,40 @@ static void packAtlasCheck() {
     require(a.assignLayer(0) && b.assignLayer(191),"valid silhouette rejected");
     const auto atlas=plants::packAtlas({b,a});
     auto pixel=[&](int x,int y) { return 2*(y*plants::textureSize+x); };
-    int top=pixel(16,47), bottom=pixel(15*64+47,11*64+16);
-    require(atlas.size()>size_t(bottom+1),"last layer missing from pack atlas");
-    for (size_t i=0; i<atlas.size(); i+=2) {
-        bool filled=i==size_t(top) || i==size_t(bottom);
+    constexpr int side=plants::cardSize, gutter=plants::cardGutter, scale=side/32;
+    constexpr int height=plants::atlasHeight-plants::textureSize, width=plants::textureSize;
+    require(atlas.size()==size_t(2*width*height),"last layer missing from pack atlas");
+    for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
+        auto corner=[=](int u,int v) {
+            return u>=gutter && u<gutter+scale && v>=gutter+side-scale && v<gutter+side;
+        };
+        bool filled=corner(x,y) || corner(width-1-x,height-1-y);
+        auto i=pixel(x,y);
         require(atlas[i]==(filled ? 255 : 0) && (atlas[i+1]>0)==filled,
                 "wrong mask orientation, pack overlap or pigment in transparent pixel");
     }
     b.silhouette[17]='x';
     require(!b.assignLayer(1),"invalid hex in pack silhouette accepted");
+    // A broad solid mask should resolve into sprays above continuous wood.
+    FoliageRule tree{47,511,1.,1.,0,4};
+    tree.silhouette=std::string(256,'f');
+    require(tree.assignLayer(0),"invalid umbrella acacia card");
+    const auto crown=plants::packAtlas({tree});
+    require(crown==plants::packAtlas({tree}),"unstable crown detail");
+    int gaps=0, partial=0, samples=0;
+    for (int y=scale;y<side-scale;++y) for (int x=scale;x<side-scale;++x) {
+        int i=pixel(gutter+x,gutter+y);
+        require(crown[i+1]<=crown[i],"unpremultiplied crown pigment");
+        require(plants::cardHit(tree,(x+.5)/side,(y+.5)/side)==(crown[i]>=89),
+                "tree picking disagrees with the rendered cutout");
+        if (y<17*scale) require(crown[i]==255 && crown[i+1]<20,"broken or green trunk");
+        if (y>=23*scale) {
+            ++samples;
+            gaps+=crown[i]<89;
+            partial+=crown[i]>0 && crown[i]<255;
+        }
+    }
+    require(gaps>samples/50 && gaps<samples/3 && partial>samples/30,"missing crown sprays or porous tree");
 }
 
 static void perchCheck(const Planet& p, const Landscape& scene) {
@@ -429,7 +484,167 @@ static void perchCheck(const Planet& p, const Landscape& scene) {
     require(!treePerch(p,edge,cleared).id,"cleared parent still offers a perch");
 }
 
+// Pick a generated crown rather than hard-coding a hillside coordinate.
+// Only two landscape builds are required, one at the lookout and another
+// at a tree. Adjacent stems in the second view also exercise the card LOD.
+static void mountainPineCheck() {
+    Planet p;
+    p.regional=p.climate=p.basin=true;
+    const auto lookout=basin::lookout(p);
+    uint64_t id=0;
+    Vec root{};
+    std::unordered_set<uint64_t> distant;
+    {
+        auto scene=buildLandscape(p,{lookout.axes,lookout.foot},{});
+        const auto& mesh=scene.terrain;
+        for(const auto& plant:scene.plants) {
+            if(int(plant.id>>46)/6!=6) continue;
+            require(distant.insert(plant.id).second,"duplicate distant pine");
+            if(id) continue;
+            const auto& a=mesh.vertices[mesh.indices[plant.first]];
+            const auto& b=mesh.vertices[mesh.indices[plant.first+1]];
+            require(a.material.x==-2. && b.material.x==-2.,"missing distant pine crown");
+            require((a.paint&0xffff00u) && a.paint==b.paint && !(a.paint&0xff0000ffu),
+                    "regional pine root colour escaped its two reserved bytes");
+            Vec base=(Vec(a.pos)+Vec(b.pos))*.5;
+            root=surface(p,unit(scene.chart.toWorld(base)));
+            id=plant.id;
+        }
+    }
+    require(id!=0,"no generated pines above basin");
+    auto perch=treePerch(p,root,{});
+    require(perch.id==id && treePerch(p,root,{id}).id!=id,"pine perch or clearing lost the stem ID");
+    auto scene=buildLandscape(p,{northFrame(unit(root)),root},{});
+    bool found=false,card=false;
+    for(const auto& plant:scene.plants) {
+        if(!distant.count(plant.id)) continue;
+        const auto& mesh=scene.terrain;
+        if(plant.id!=id) {
+            const auto& v=mesh.vertices[mesh.indices[plant.first]];
+            if(int(v.material.x)==plants::Bark && plant.count<100) card=true;
+            continue;
+        }
+        require(!found,"duplicate near pine");
+        bool needles=false,trunk=false;
+        for(unsigned i=0;i<plant.count;i++) {
+            const auto& v=mesh.vertices[mesh.indices[plant.first+i]];
+            require(v.material.x>=0.,"pine silhouette remained with the near mesh");
+            needles|=int(v.material.x)==plants::Fir;
+            trunk|=int(v.material.x)==plants::Bark && Vec(v.pos).length()<1.;
+        }
+        require(needles && trunk && plant.count>100,"distant pine did not become a rooted 3D tree");
+        found=true;
+    }
+    require(found && card,"basin trees disappeared between detail levels");
+}
+
+// A dry Windward slope 170 m right and 1380 m ahead of the original
+// lookout. Use its planet coordinates so camera selection is independent.
+static void highlandGroveCheck() {
+    Planet p;
+    p.seed=3081991;
+    p.climate=p.basin=true;
+    const Vec n=unit({-.549936731076,.348983020164,-.758801979077});
+    const auto s=sample(p,n);
+    require(s.height>120. && s.heat>.61 && s.moisture<.12 && !basin::region(p,n),
+            "expected a naturally dry highland slope");
+    const Vec at=surface(p,n);
+    // Check visibility from the valley, not just which trees can be
+    // selected when standing among the trunks.
+    {
+        const Body origin=basin::lookout(p);
+        auto scene=buildLandscape(p,{origin.axes,origin.foot},{},{},{100,100});
+        std::unordered_set<uint64_t> ids;
+        int visible=0;
+        for(const auto& tree:scene.plants) {
+            if((tree.id>>46)/6!=5) continue;
+            require(ids.insert(tree.id).second && tree.count>=6 &&
+                    size_t(tree.first)+tree.count<=scene.terrain.indices.size(),"invalid alpine range");
+            const auto& v=scene.terrain.vertices.at(scene.terrain.indices.at(tree.first));
+            require((v.paint&0xffff00u) && !(v.paint&0xff000000u),
+                    "alpine tree lost root colour or changed paint opacity");
+            if(v.pos.z< -800 && v.pos.z> -2140 && fabs(v.pos.x)<-.27*v.pos.z && v.material.x==-4.)
+                ++visible;
+        }
+        require(visible>100,"missing distant firs in the highland viewing corridor");
+        scene={};
+        // Changing a viewing distance should only add or remove the outer
+        // portion of a stand. The same surviving stems retain their IDs.
+        for(int visibility : {0,50,250,500}) {
+            auto view=buildLandscape(p,{origin.axes,origin.foot},{},{},{100,visibility});
+            size_t kept=0,total=0;
+            for(const auto& tree:view.plants) if((tree.id>>46)/6==5) {
+                kept+=ids.count(tree.id);
+                ++total;
+                if (!visibility) {
+                    const auto& root=view.terrain.vertices.at(view.terrain.indices.at(tree.first));
+                    require(hypot(root.pos.x,root.pos.z)<treeRange+16.,"zero tree visibility retained a far pine");
+                }
+            }
+            if(visibility<100)
+                require((!visibility || total>0) && total<ids.size() && total==kept,"shorter view changed surviving firs");
+            else
+                require(total>ids.size() && kept==ids.size(),"farther view failed to extend the fir belt");
+        }
+    }
+    // Perch queries only inspect stems within 12 m. Remove them one at
+    // a time to expose other members of the same parent cell.
+    ClearedPlants removed;
+    std::vector<WildHit> pines;
+    for(int i=0;i<16;++i) {
+        auto hit=treePerch(p,at,removed);
+        if(!hit.id) break;
+        require(removed.insert(hit.id).second,"cleared highland stem is still present");
+        if((hit.id>>46)/6==5) pines.push_back(hit);
+    }
+    require(pines.size()>=4,"no highland grove above the dunes");
+    Planet old=p;
+    old.basin=false;
+    require((treePerch(old,surface(old,n),{}).id>>46)/6!=5,"new pines leaked into older terrain");
+    for(const auto& a:pines) for(const auto& b:pines) {
+        if(a.id==b.id || !(a.id&15) || !(b.id&15) || (a.id>>4)!=(b.id>>4)) continue;
+        for(const auto& stem:{a,b}) {
+            removed.erase(stem.id);
+            auto repeat=treePerch(p,at,removed);
+            require(repeat.id==stem.id && (repeat.point-stem.point).length()<.001,
+                    "clearing one pine moved or removed a sibling");
+            removed.insert(stem.id);
+        }
+        return;
+    }
+    require(false,"no separately addressable pine siblings");
+}
+
+static void desertColoniesCheck() {
+    Planet p;
+    p.climate=p.basin=true;
+    // Find a stable, dry fan without consulting a named landmark.
+    for(int i=0;i<4096;++i) {
+        double y=.17+.34*(i+.5)/4096., r=sqrt(1.-y*y);
+        Vec n{r*cos(i*2.39996),y,r*sin(i*2.39996)};
+        auto s=sample(p,n);
+        if(habitatOf(s)!=Habitat::Desert || s.height<12. || s.height>70. ||
+           s.dune>.08 || s.rock>.16) continue;
+        auto scene=buildLandscape(p,{northFrame(n),surface(p,n)},{});
+        int tufts=0,scrub=0;
+        std::unordered_set<uint64_t> ids;
+        for(auto& plant:scene.plants) {
+            int type=int(plant.id>>46)/6;
+            if (type!=2 && type!=4) continue;
+            require(ids.insert(plant.id).second && plant.count>0,"invalid desert colony");
+            if(type==4) ++tufts;
+            else ++scrub;
+        }
+        require(tufts>0 && scrub>0,"dry ground lost grass or scrub");
+        return;
+    }
+    require(false,"no stable desert floor");
+}
+
 static void growthCheck() {
+    require(VegetationSettings{}.groundDensity==250 && VegetationSettings{}.treeScale()==2.5 &&
+            VegetationSettings{0,-1}.treeScale()==0. && VegetationSettings{0,600}.treeScale()==5.,
+            "vegetation midpoint or tree limits changed");
     Planet p;
     Body b=destination(p,Region::Meadow);
     Chart chart{b.axes,b.foot};
@@ -441,7 +656,7 @@ static void growthCheck() {
         p.foliageRules[i].silhouette=std::string(256,i ? 'a' : 'F');
         require(p.foliageRules[i].assignLayer(i),"could not assign pack card");
     }
-    auto scene=buildLandscape(p,chart,{});
+    auto scene=buildLandscape(p,chart,{},{},{100,100});
     perchCheck(p,scene);
     int trees=0, grasses=0;
     for (const auto& range:scene.plants) {
@@ -451,6 +666,12 @@ static void growthCheck() {
         auto& mesh=scene.terrain;
         require(size_t(range.first)+range.count<=mesh.indices.size(),"scatter range outside mesh");
         auto& vertex=mesh.vertices[mesh.indices[range.first]];
+        if (type==3) {
+            const auto pigment=vertex.paint&0xffff00u;
+            const auto& last=mesh.vertices[mesh.indices[range.first+range.count-1]];
+            require(pigment && (last.paint&0xffff00u)==pigment && !(vertex.paint&0xff000000u),
+                    "tree root colour missing or inconsistent across the crown");
+        }
         double distance=hypot(vertex.pos.x,vertex.pos.z);
         if (distance<20. || (type==3 ? distance>184. : distance>77.)) {
             float offset=distance<20. ? 0.f : type==3 ? 2.f : 4.f;
@@ -477,6 +698,73 @@ static void growthCheck() {
         }
     }
     require(trees>0 && grasses>0,"missing outer vegetation rings");
+    // Isolate a distant pack tree and click the centre of one of its
+    // opaque crown triangles. Validate the same ID from a server chart.
+    ClearedPlants others;
+    for (const auto& plant:scene.plants) others.insert(plant.id);
+    bool reached=false;
+    for (const auto& plant:scene.plants) {
+        if ((plant.id>>46)/6!=3 || (plant.id&15)) continue;
+        const auto& mesh=scene.terrain;
+        for (size_t i=plant.first;i<plant.first+plant.count;i+=3) {
+            const auto& a=mesh.vertices[mesh.indices[i]];
+            if (a.uv.x<1.5 || int(a.material.x)!=plants::Fir) continue;
+            Vec contact=chart.toWorld((Vec(a.pos)+mesh.vertices[mesh.indices[i+1]].pos+
+                                        mesh.vertices[mesh.indices[i+2]].pos)/3.);
+            double distance=(contact-b.eye()).length();
+            if (distance<90. || distance>148.) continue;
+            others.erase(plant.id);
+            Vec camera=b.eye()+b.axes.y*2.+b.axes.z*3.;
+            auto hit=wildPlant(p,chart,b.eye(),camera,unit(contact-camera),editReach+4.,others);
+            require(hit.id==plant.id && (hit.point-b.eye()).length()>70. &&
+                    wildPlant(p,chart,b.eye(),hit.point,{},0.,{},hit.id).id==hit.id,
+                    "long distance clearing failed");
+            Vec tooFar=hit.point+unit(b.eye()-hit.point)*(editReach+.1);
+            require(!wildPlant(p,chart,tooFar,hit.point,{},0.,{},hit.id).id,
+                    "accepted plant beyond edit reach");
+            reached=true;
+            break;
+        }
+        if (reached) break;
+    }
+    require(reached,"no distant tree to pick");
+    // An extra spray of blades is part of the existing root. It must
+    // disappear with that root and must not change a tree or shrub.
+    std::unordered_set<uint64_t> roots;
+    std::vector<std::pair<uint64_t,uint32_t>> woody;
+    size_t blades=0;
+    for(const auto& plant:scene.plants) {
+        if((plant.id>>46)/6==4) {
+            roots.insert(plant.id);
+            blades+=plant.count;
+        } else woody.emplace_back(plant.id,plant.count);
+    }
+    scene={};
+    size_t previous=0;
+    for(int density:{0,50,200,250,500}) {
+        ClearedPlants cleared{*roots.begin()};
+        auto view=buildLandscape(p,chart,{},cleared,{density,100});
+        size_t shoots=0,clumps=0,index=0;
+        for(const auto& plant:view.plants) {
+            if((plant.id>>46)/6==4) {
+                require(roots.count(plant.id) && !cleared.count(plant.id),"groundcover escaped a root");
+                const auto& vertex=view.terrain.vertices[view.terrain.indices[plant.first]];
+                if (!density) require(int(vertex.material.x)==plants::Kelp,"zero density kept grass");
+                if (hypot(vertex.pos.x,vertex.pos.z)>77.)
+                    require(plant.count==6,"extra shoots exceeded the far ring budget");
+                shoots+=plant.count;
+                ++clumps;
+            } else {
+                require(index<woody.size() && woody[index++]==std::make_pair(plant.id,plant.count),
+                        "changing grass density altered a woody plant");
+            }
+        }
+        require(index==woody.size(),"lost woody plants at a ground density setting");
+        if(density==50) require(clumps>0 && clumps+1<roots.size() && shoots<blades,"grass did not thin");
+        if(density>100) require(clumps+1==roots.size() && shoots>blades,"missing extra shoots on live roots");
+        if(density) require(shoots>previous,"raising grass density failed to add shoots");
+        previous=shoots;
+    }
 }
 
 static void clearingCheck(bool report, bool configured=false) {
@@ -498,11 +786,12 @@ static void clearingCheck(bool report, bool configured=false) {
         Vec ray=b.axes.forward(i*.4,-.67);
         auto ground=aim(b,i*.4,-.67,p,{},1.,7.);
         double range=ground.valid ? (ground.point-b.eye()).length() : 7.;
-        auto picked=wildPlant(p,chart,b.eye(),b.eye(),ray,range,removed);
+        VegetationSettings settings{report ? 100 : 500,100};
+        auto picked=wildPlant(p,chart,b.eye(),b.eye(),ray,range,removed,0,settings);
         if (!picked.id) continue;
         require(wildPlant(p,chart,b.eye(),picked.point,{},0.,removed,picked.id).id==picked.id,
                 "server could not reproduce clicked plant");
-        require(!wildPlant(p,chart,b.eye(),b.eye(),ray,(picked.point-b.eye()).length()-.01,removed).id,
+        require(!wildPlant(p,chart,b.eye(),b.eye(),ray,(picked.point-b.eye()).length()-.01,removed,0,settings).id,
                 "picked through an obstacle");
         removed.insert(picked.id);
         require(!wildPlant(p,chart,b.eye(),picked.point,{},0.,removed,picked.id).id,"removed root returned");
@@ -537,6 +826,9 @@ int main(int argc, char** argv) {
         clearingCheck(false);
         packAtlasCheck();
         growthCheck();
+        desertColoniesCheck();
+        mountainPineCheck();
+        highlandGroveCheck();
         stretchedBlockCheck();
         groveCheck();
         auto map = plants::foliageAtlas();
