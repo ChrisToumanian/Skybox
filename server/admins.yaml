@@ -1,3 +1,4 @@
-# Case-sensitive usernames. The server reloads this file while running.
-# For example, replace the empty list with ["PlayerOne", "PlayerTwo"].
-admins: []
+# Everyone, including guests, is an admin except the names listed here.
+# /admin unset Chris adds an exception. /admin set Chris restores access.
+# To restrict access to named admins, replace the line below with admins: [Chris]
+non_admins: []

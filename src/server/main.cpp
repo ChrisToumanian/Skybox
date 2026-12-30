@@ -670,7 +670,25 @@ class Server {
         p.stream.refresh(world.regions,p.net,site.foot,true);
         p.net.sendLine("ARRIVE", site.foot, site.axes.x, name);
     }
-    std::unordered_set<std::string> admins;
+    // The root holds either the original exact allowlist or the exceptions
+    // to open access. Keep the original spelling for /admin list.
+    bool adminByDefault = false;
+    std::map<std::string, std::string> adminEntries;
+    std::string adminKey(std::string name) const {
+        if (adminByDefault)
+            for (char& c : name)
+                if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        return name;
+    }
+    bool hasAdmin(const std::string& name) const {
+        bool listed = adminEntries.count(adminKey(name)) != 0;
+        return adminByDefault ? !listed : listed;
+    }
+    bool hasAdmin(const Peer& peer) const {
+        // An anonymous guest may be excluded by label, but can never
+        // inherit a named account's privileges on an allowlist server.
+        return hasAdmin(adminByDefault ? peer.label : peer.name);
+    }
     std::array<std::string, materialCount> catalog, payloads, thumbnails;
     std::string grabbable;
     void sendIcon(Peer& p, int slot) {
@@ -850,16 +868,20 @@ class Server {
         bool oldFly = cfg.allowFlight, oldTeleport = cfg.allowTeleport;
         cfg.permissions();
         std::istringstream file(cfg.adminNames());
-        admins.clear();
+        adminEntries.clear();
+        // '*' cannot be a player name. An unreadable policy returns an
+        // empty string and therefore grants nobody administrative access.
+        adminByDefault = file.peek() == '*';
+        if (adminByDefault) file.get();
         std::string name;
         while (file >> name)
             if (validName(name))
-                admins.insert(name);
+                adminEntries.emplace(adminKey(name), name);
         eachWorld([&](Server& s) {
             for (auto& peer : s.players) {
                 if (!peer.ready)
                     continue;
-                bool allowed = admins.count(peer.name) != 0;
+                bool allowed = hasAdmin(peer);
                 if (allowed == peer.admin && oldFly == cfg.allowFlight && oldTeleport == cfg.allowTeleport)
                     continue;
                 peer.admin = allowed;
@@ -889,7 +911,7 @@ class Server {
         p.body = world.arrival(p.name, entropy());
         p.stand();
         p.ready = true;
-        p.admin = admins.count(p.name) != 0;
+        p.admin = root.hasAdmin(p);
         sendSystem(p);
         // A new height function needs an explicit handshake. Older clients
         // reject this greeting before predicting movement on the wrong ground.
@@ -1615,36 +1637,38 @@ class Server {
             return reply(cfg.allowTeleport ? "Teleportation: everyone." : "Teleportation: admins only.");
         }
         if (_stricmp(action.c_str(),"list")==0 && !(input >> extra)) {
-            std::vector<std::string> names(admins.begin(), admins.end());
-            std::sort(names.begin(), names.end());
-            if (names.empty()) return reply("Admins: none");
+            if (adminEntries.empty())
+                return reply(adminByDefault ? "Admins: everyone" : "Admins: none");
+            const char* prefix = adminByDefault ? "Admins: everyone except " : "Admins: ";
             std::string line;
-            for (const auto& entry : names) {
+            for (const auto& [key, entry] : adminEntries) {
                 // Older clients display at most 80 characters of each NOTE.
                 if (line.size() + 2 + entry.size() > 78) {
                     reply(line);
                     line.clear();
                 }
-                line += (line.empty() ? "Admins: " : ", ") + entry;
+                line += (line.empty() ? prefix : ", ") + entry;
             }
             return reply(line);
         }
         bool grant = _stricmp(action.c_str(),"set")==0;
-        if ((!grant && _stricmp(action.c_str(),"remove")!=0) ||
+        if ((!grant && _stricmp(action.c_str(),"unset")!=0 && _stricmp(action.c_str(),"remove")!=0) ||
             !(input >> name) || !validName(name) || input >> extra)
-            return reply("Usage: /admin list, /admin set Name, /admin remove Name, /admin teleport [on|off]");
-        if (grant) {
+            return reply("Usage: /admin list, /admin set Name, /admin unset Name, /admin teleport [on|off]");
+        if (adminByDefault) {
+            if (const Peer* peer=activeName(name)) name=peer->label;
+        } else if (grant) {
             if (const Peer* peer=activeName(name)) {
                 if (peer->name.empty()) return reply("Guests must choose a username first.");
                 if (peer->name!=name) return reply("Names are case-sensitive. Use "+peer->name+".");
             }
         }
-        if (admins.count(name) == size_t(grant))
+        if (hasAdmin(name) == grant)
             return reply(name + (grant ? " is already an admin." : " is not an admin."));
         if (!cfg.updateAdmin(name,grant))
             return reply("Could not update admins.yaml. Check the file and try again.");
         refreshAdmins();
-        if (admins.count(name) != size_t(grant))
+        if (hasAdmin(name) != grant)
             return reply("Check admins.yaml. The change could not be verified.");
         std::string result = std::string(grant ? "Added admin " : "Removed admin ") + name + ".";
         if (caller) console.log(caller->label + " / " + result);
@@ -1809,7 +1833,7 @@ class Server {
                 }
                 p.label = p.name;
             } else {
-                // A generated display label never becomes an admin or save key.
+                // Generated labels can be excluded from admin access, but are never save keys.
                 int number = 0;
                 do {
                     p.label = "Guest_" + std::to_string(++number);
@@ -2543,7 +2567,9 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.22.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.22.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        if (adminByDefault)
+            console.log("Admin by default, including guests. Use /admin list to see exceptions.");
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;

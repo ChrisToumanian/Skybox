@@ -126,13 +126,14 @@ def check(folder):
         wait(lambda: "players" in lines())
         with contextlib.closing(Client(port, "Scout")) as player:
             assert player.welcome[2] == "732"
-            issue("/admin set Scout")
-            assert player.read("FLIGHT")[1] == "1"
+            assert player.world[-5] == "1"
             issue("/admin list")
-            wait(lambda: "Admins: Scout" in lines())
-            issue("admin remove Scout")
+            wait(lambda: "Admins: everyone" in lines())
+            issue("admin unset Scout")
             assert player.read("FLIGHT")[1] == "0"
             wait(lambda: "Removed admin Scout." in lines())
+            issue("/admin set Scout")
+            assert player.read("FLIGHT")[1] == "1"
             issue("clock pause")
             paused = player.read("ENV")
             assert float(paused[2]) == 0

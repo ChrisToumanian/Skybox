@@ -1,4 +1,5 @@
 """Exercise private administrator commands on a disposable loopback server."""
+from contextlib import closing
 from pathlib import Path
 import shutil
 import socket
@@ -9,7 +10,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driving import sync
-from integration import host
+from integration import Client, host
 
 
 def changes(peer):
@@ -31,9 +32,50 @@ def check(folder, port):
         return [" ".join(row[1:]) for row in rows]
 
     admins = folder / "admins.yaml"
+    denied = ["Administrator access required."]
+    everyone = ["Admins: everyone"]
+    assert not admins.exists()
+    with host(folder, port) as (scout, guest):
+        assert scout.world[-5:-2] == guest.world[-5:-2] == ["1", "1", "1"]
+        assert command(guest, "list") == everyone
+        label = guest.world[-1]
+        assert command(scout, "unset " + label) == [f"Removed admin {label}."]
+        assert changes(guest) == [["FLIGHT", "0", "0", "0", "0"]]
+        assert command(guest, "set " + label) == denied
+        assert command(scout, "set " + label) == [f"Added admin {label}."]
+        assert changes(guest) == [["FLIGHT", "1", "0", "1", "1"]]
+        with closing(Client(port, "Juniper")) as juniper:
+            assert juniper.world[-5:-2] == ["1", "1", "1"]
+            juniper.send("FLY")
+            assert changes(juniper) == [["FLIGHT", "1", "1", "1", "1"]]
+            assert command(scout, "unset Juniper") == ["Removed admin Juniper."]
+            assert changes(juniper) == [["FLIGHT", "0", "0", "0", "0"]]
+            assert command(juniper, "set Juniper") == denied
+            assert not changes(guest)
+        # Wait for the name to become available before reconnecting with new casing.
+        deadline = time.monotonic() + 4
+        while "Juniper left" not in scout.presence:
+            assert time.monotonic() < deadline, scout.presence
+            sync(scout)
+            time.sleep(.02)
+        with closing(Client(port, "JUNIPER")) as returning:
+            assert returning.world[-5:-2] == ["0", "0", "0"]
+            assert command(returning, "list") == denied
+        assert command(scout, "unset Birch") == ["Removed admin Birch."]
+        assert command(scout, "list") == ["Admins: everyone except Birch, Juniper"]
+    with host(folder, port, "Juniper") as (scout, juniper):
+        assert scout.world[-5:-2] == ["1", "1", "1"] and juniper.world[-5:-2] == ["0", "0", "0"]
+        assert command(juniper, "unset Scout") == denied
+        assert command(scout, "set Juniper") == ["Added admin Juniper."]
+        assert changes(juniper) == [["FLIGHT", "1", "0", "1", "1"]]
+        assert command(juniper, "list") == ["Admins: everyone except Birch"]
+        assert command(juniper, "set Birch") == ["Added admin Birch."]
+        assert command(scout, "list") == everyone
+        print("PASS: default admins, guest labels, live unset, reconnect, offline exclusions and restart")
+
+    # An explicit legacy allowlist still restricts access to exact usernames.
     admins.write_text("admins: [Scout, Chris]\n")
     initial = admins.read_bytes()
-    denied = ["Administrator access required."]
     with host(folder, port, "Juniper") as (scout, juniper):
         assert scout.admin_capable and juniper.admin_capable
         assert scout.world[-5:-2] == ["1", "1", "1"] and juniper.world[-5:-2] == ["0", "0", "0"]
@@ -41,7 +83,7 @@ def check(folder, port):
             assert command(juniper, request) == denied
         assert not changes(scout)
         assert command(scout, "list") == ["Admins: Chris, Scout"]
-        for request in ("set", "set Bad!", "set " + "x"*17, "remove Chris extra", "list extra"):
+        for request in ("set", "set Bad!", "set " + "x"*17, "unset", "unset Bad!", "remove Chris extra", "list extra"):
             reply, = command(scout, request)
             assert "/admin" in reply, (request, reply)
         assert admins.read_bytes() == initial

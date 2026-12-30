@@ -3960,7 +3960,7 @@ class Game {
                 }
                 chatLine(L"", L"/setspawn   Set the starting point for new players   (admin)",true);
                 if (ui.admin && adminCapable) {
-                    chatLine(L"", L"/admin list     /admin set Name     /admin remove Name",true);
+                    chatLine(L"", L"/admin list     /admin set Name     /admin unset Name",true);
                     if (ui.teleportPolicy)
                         chatLine(L"", L"/admin teleport [on|off]   Allow everyone or only admins",true);
                 }

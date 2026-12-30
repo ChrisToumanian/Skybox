@@ -11,7 +11,18 @@ import host
 
 def check(directory):
     path = directory / "admins.yaml"
-    assert host.admins() == "" and path.is_file()
+    assert host.admins() == "*" and path.is_file()
+    assert host.update_admin("Scout", False) == "ok"
+    assert host.admins() == "* Scout"
+    original = path.read_bytes()
+    assert host.update_admin("SCOUT", False) == "ok" and path.read_bytes() == original
+    assert host.update_admin("scout", True) == "ok" and host.admins() == "*"
+    path.write_bytes(b"non_admins: # restrictions\r\n  - 'Bee' # B\r\n")
+    assert host.update_admin("Mac", False) == "ok"
+    assert host.admins() == "* Bee Mac"
+    assert host.update_admin("bee", True) == host.update_admin("MAC", True) == "ok"
+    assert host.admins() == "*"
+    assert path.read_bytes() == b"non_admins: [] # restrictions\r\n  # B\r\n"
     for empty in (b"", b"# header", b"admins: []\n", b"admins: # staff\n"):
         path.write_bytes(empty)
         assert host.update_admin("New_1", True) == "ok"
@@ -47,7 +58,8 @@ def check(directory):
         assert host.update_admin("Mac", False) == "changed"
     assert path.read_bytes() == original and list(directory.iterdir()) == [path]
 
-    for broken in (b"admins: [Mac", b"admins: [Mac,,Bob]", b"admins: [Mac, 'bad name']",
+    for broken in (b"non_admins: [Mac", b"non_admins: []\nadmins: []", b"non_admins: [*]",
+                   b"admins: [Mac", b"admins: [Mac,,Bob]", b"admins: [Mac, 'bad name']",
                    b"admins: [Mac]\nadmins: []", b"admins:\n  - Mac\n  other: []", b"\xff"):
         path.write_bytes(broken)
         assert host.admins() == ""

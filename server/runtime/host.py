@@ -53,11 +53,12 @@ def _admin_list(lines):
     """Parse the single list, retaining line numbers and quoting for edits."""
     rows = [(i, row) for i, line in enumerate(lines) if (row := line.partition("#")[0].strip())]
     if not rows:
-        return None, "", []
+        return False, None, "", []
     header, key = rows[0]
-    if not key.startswith("admins:"):
-        raise ValueError("Expected admins:")
-    inline = key[7:].strip()
+    policy, sep, value = key.partition(":")
+    if not sep or policy not in ("admins", "non_admins"):
+        raise ValueError("Expected admins: or non_admins:")
+    inline = value.strip()
     if inline:
         if len(rows) != 1 or not inline.startswith("[") or not inline.endswith("]"):
             raise ValueError("Expected a single list")
@@ -75,26 +76,35 @@ def _admin_list(lines):
         if not _player_name.fullmatch(name):
             raise ValueError("Invalid admin name")
         entries.append((i, token, name))
-    return header, inline, entries
+    return policy == "non_admins", header, inline, entries
 
 
 def admins():
-    """Read a single YAML string list. Empty or malformed files grant no access."""
+    """Prefix exceptions with '*' for the server. Invalid files deny access."""
     path = root.parent / "admins.yaml"
     try:
         if not path.exists():
             with path.open("x", encoding="utf-8") as file:
-                file.write("admins: []\n")
-        _, _, entries = _admin_list(path.read_text(encoding="utf-8-sig").splitlines())
-        return " ".join(name for _, _, name in entries)
+                file.write("non_admins: []\n")
+        default, _, _, entries = _admin_list(path.read_text(encoding="utf-8-sig").splitlines())
+        names = [name for _, _, name in entries]
+        if default:
+            names.insert(0, "*")
+        return " ".join(names)
     except (OSError, ValueError):
         return ""
 
 
 def _edit_admins(text, username, grant):
     lines = text.splitlines(keepends=True)
-    header, inline, entries = _admin_list(lines)
-    if grant == any(name == username for _, _, name in entries):
+    default, header, inline, entries = _admin_list(lines)
+    # Legacy lists grant exact usernames. Exceptions ignore capitalization
+    # just like the server's duplicate-name check at login.
+    def matches(name):
+        return name.lower() == username.lower() if default else name == username
+
+    include = not grant if default else grant
+    if include == any(matches(name) for _, _, name in entries):
         return text
     newline = "\r\n" if "\r\n" in text else "\n"
     if header is None:
@@ -102,11 +112,11 @@ def _edit_admins(text, username, grant):
             text += newline
         return text + f'admins: ["{username}"]' + newline
     if inline:
-        items = [token for _, token, name in entries if name != username]
-        if grant:
+        items = [token for _, token, name in entries if not matches(name)]
+        if include:
             items.append(f'"{username}"')
         lines[header] = lines[header].replace(inline, "[" + ", ".join(items) + "]", 1)
-    elif grant:
+    elif include:
         last = entries[-1][0] if entries else header
         indent = lines[last][:len(lines[last]) - len(lines[last].lstrip())]
         if not entries:
@@ -116,11 +126,12 @@ def _edit_admins(text, username, grant):
         lines.insert(last + 1, f'{indent}- "{username}"' + newline)
     else:
         for i, _, name in entries:
-            if name == username:
+            if matches(name):
                 # Retain a trailing comment as its own line.
                 lines[i] = re.sub(r"^([ \t]*)-[^#]*", r"\1", lines[i]) if "#" in lines[i] else ""
-        if all(name == username for _, _, name in entries):
-            lines[header] = lines[header].replace("admins:", "admins: []", 1)
+        if all(matches(name) for _, _, name in entries):
+            key = "non_admins:" if default else "admins:"
+            lines[header] = lines[header].replace(key, key + " []", 1)
     return "".join(lines)
 
 

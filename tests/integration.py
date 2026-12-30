@@ -294,6 +294,8 @@ def check(source, path):
     yaml = path / "world.yaml"
     yaml.write_text(f"seed: 4567\nradius_m: 16000\nport: {port}\nbind: 127.0.0.1\n"
                     "max_players: 4\nwalk_mps: 4\nsprint_mps: 8\nocean: true\nallow_teleport: true\n")
+    # Exercise live promotions on a restricted server.
+    (path / "admins.yaml").write_text("admins: []\n")
     pack = path / "assets" / "Blocks.skypack"
     with zipfile.ZipFile(pack) as blocks:
         assert "starter" not in json.loads(blocks.read("asset.json"))

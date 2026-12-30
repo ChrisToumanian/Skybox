@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Host a solar system and build with friends on planets and moons.</strong><br>
-  Skybox 0.22.0 · Windows 10/11 x64 · C++17 · OpenGL 3.3
+  Skybox 0.22.1 · Windows 10/11 x64 · C++17 · OpenGL 3.3
 </p>
 
 <p align="center">
   <a href="https://www.zipfx.net/skybox.html">Skybox on ZipFX</a> ·
-  <a href="https://www.zipfx.net/downloads/skybox-0.22.0-windows-x64.zip">Download stable 0.22.0 for Windows</a> ·
+  <a href="https://www.zipfx.net/downloads/skybox-0.22.1-windows-x64.zip">Download stable 0.22.1 for Windows</a> ·
   <a href="https://www.zipfx.net/skybox-downloads.html">Free assets</a><br>
   <a href="#play-on-this-pc">Play</a> ·
   <a href="#nearby-players">Multiplayer</a> ·
@@ -23,7 +23,9 @@
 
 Press **M** to follow sunset around the globe or turn on the cloud layer to find local storms. Rain falls in the valleys while snow drifts over the alpine passes. Your structures and last position stay with the world.
 
-## What's new in 0.22.0
+## What's new in 0.22.1
+
+- **Explore together from the start.** On new servers everyone can use admin tools, including the slew camera and World settings. Use `/admin unset Chris` to turn off admin access for that name and `/admin set Chris` to restore it. Existing `admins:` lists still work.
 
 - **Build a lookout facing home.** Each seed adds a companion and two to five planets, including a ringed gas giant. With teleport access, type `/orbit 1` to visit the companion. The same side always faces home, so you can build a cabin with home framed in the window. Type `/orbit 0` to return.
 - **Scout from space.** Desktop admins can press **Y** to leave their character in place and fly the camera through the clouds. Hold **Space** to climb and **Shift** to boost. Press **Y** again to return. To land instead, aim at dry ground within 500 ft (152 m) and click when the teleport icon appears.
@@ -40,7 +42,7 @@ Press **M** to follow sunset around the globe or turn on the cloud layer to find
 
 ### Built in Skybox
 
-**Manhattan** is an optional [example save](https://github.com/ChrisToumanian/Skybox/tree/v0.22.0/examples/manhattan). To explore the city, copy its `data` folder into `worlds/Manhattan` in a separate install and choose Manhattan at the server prompt. Keep the default seed and radius. Type `/go Garage` to visit the street or `/go Lookout` to return to the roof.
+**Manhattan** is an optional [example save](https://github.com/ChrisToumanian/Skybox/tree/v0.22.1/examples/manhattan). To explore the city, copy its `data` folder into `worlds/Manhattan` in a separate install and choose Manhattan at the server prompt. Keep the default seed and radius. Type `/go Garage` to visit the street or `/go Lookout` to return to the roof.
 
 ![Skyline, trees and traffic along the avenue](https://www.zipfx.net/images/skybox/guide/park-avenue.jpg)
 
@@ -66,7 +68,7 @@ The [Motor Pool](https://www.zipfx.net/skybox-downloads.html#motor-pool-pack) in
 
 ![Stone balconies and red roofs reflected in the canal](https://www.zipfx.net/images/skybox/guide/venice.jpg)
 
-**Venice** is an optional [example save](https://github.com/ChrisToumanian/Skybox/tree/v0.22.0/examples/venice). Copy its `data` folder into `worlds/Venice` in a separate install, choose Venice at the server prompt and keep the default seed and radius.
+**Venice** is an optional [example save](https://github.com/ChrisToumanian/Skybox/tree/v0.22.1/examples/venice). Copy its `data` folder into `worlds/Venice` in a separate install, choose Venice at the server prompt and keep the default seed and radius.
 
 The example world contains 3,186 editable objects. In Play, left-click the middle seat to paddle or either end seat to ride along. **W/S** paddle forward or reverse and **A/D** turn. Click the exit icon or press **1** to get out. Give yourself some room to coast. The water taxis are scenery. Walk along the quay to reach the café.
 
@@ -96,7 +98,7 @@ These examples use the materials in the Windows download. They were assembled in
 
 ## Play on this PC
 
-Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.22.0-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.22.0`. Both programs run directly from that folder.
+Extract the [portable ZIP](https://www.zipfx.net/downloads/skybox-0.22.1-windows-x64.zip) into a writable folder. If you cloned the repository, [build it first](#build-and-test) and open `dist/Skybox-0.22.1`. Both programs run directly from that folder.
 
 1. **Start a planet.** Open `SkyboxServer.exe`. At first launch, type a world name, press **Enter** and wait for the listening message. Skip this step if a server is already running.
 2. **Join it.** Open `Skybox.exe`. Click your name in the top right or press **F3** to set a username. For the local server, enter `127.0.0.1:25565` and choose **Continue** or press **Enter**. Skybox remembers the last server you successfully joined, including any custom port. Startup always waits for you to continue, even when an address or `--local world.yaml` fills the field for you.
@@ -184,9 +186,9 @@ Press **/** to start a command. Commands and replies are private. Admin commands
 | `/orbit` | List the solid worlds you can visit with teleport access. |
 | `/orbit 1`, `/orbit 0` | Travel to the companion or return home. Use the number from `/orbit` for any other destination. |
 | `/fly` | Toggle character flight if the server permits it. |
-| `/admin list` | List administrators privately (admin only) |
+| `/admin list` | Show who has admin rights and any exceptions privately (admin only) |
 | `/admin set Chris` | Grant administrator access to Chris (admin only) |
-| `/admin remove Chris` | Revoke administrator access from Chris (admin only) |
+| `/admin unset Chris` | Revoke administrator access from Chris (admin only). `/admin remove Chris` also works. |
 | `/admin teleport` | Check who can teleport (admin only) |
 | `/admin teleport off` | Limit teleporting to administrators (admin only) |
 | `/admin teleport on` | Allow everyone to teleport again (admin only) |
@@ -261,7 +263,7 @@ The [Celadon Vase example](https://github.com/ChrisToumanian/Skybox/tree/main/ex
 After the first build, run the packer from the repository.
 
 ```powershell
-.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.22.0\assets\Celadon-Vase.skypack
+.\build\python\python.exe tools\pack.py examples\vase .\dist\Skybox-0.22.1\assets\Celadon-Vase.skypack
 ```
 
 - Use `prop` for a solid-color OBJ, `table` for a diffused light or `tv` for a display. OBJ faces use positive indices and up to 4,096 triangles. `size` sets the longest edge in building cells, from 0.1 to 2. The original TV and table use indexed OWM1 meshes.
@@ -553,7 +555,7 @@ On dry ground a moving bank of dust can obscure one side of the horizon before i
 
 Weather sound follows the camera. In first person, a closed cabin muffles wind, rain and thunder. Switch to the outside camera to hear the storm at full volume. Open-top vehicles leave both views exposed.
 
-For repeatable comparisons, run `build/python/python.exe tests/basin_gallery.py dist/Skybox-0.22.0 --weather` with the path to a local package. The first two pairs show the same seeded lookout in clear air and under a local storm or shower. The fifth shot uses the automatic forecast.
+For repeatable comparisons, run `build/python/python.exe tests/basin_gallery.py dist/Skybox-0.22.1 --weather` with the path to a local package. The first two pairs show the same seeded lookout in clear air and under a local storm or shower. The fifth shot uses the automatic forecast.
 
 | Day and night | Weather radar |
 | --- | --- |
@@ -629,13 +631,13 @@ Tree shapes and leaf colors follow the world seed and climate. The client genera
 
 Start `SkyboxServer.exe`. Remote players can use a fresh package or a copy of `Skybox.exe` with `engine/assets`, `engine/audio`, `engine/shaders` and `engine/LICENSE`. Keep your server settings and saves private. In the connection screen enter the server's IPv4 address or hostname, optionally followed by the TCP port. For example, use `127.0.0.1:25565` for a local server. You can also pass an address directly to `Skybox.exe`.
 
-Use the 0.22.0 client and server together for solar system travel. The server still uses protocol 14, but older clients cannot join a home with **All Biomes** off. They also prevent an admin from switching to that mode while connected.
+Use the 0.22.1 client and server together for solar system travel. The server still uses protocol 14, but older clients cannot join a home with **All Biomes** off. They also prevent an admin from switching to that mode while connected.
 
 **Placement streaming.** The server keeps the world save and streams nearby placements to each player. A landing starts with up to 128 of the closest pieces within 48 metres. More objects arrive in batches, with a longer view for large buildings and towers. Moving away drops distant placements. The client builds terrain from the seed, fetches models as needed and stores reusable artwork in the world's cache. Opening the backpack requests previews. Opening the map requests a coarse summary of dense builds.
 
 A world currently holds up to 16,384 placed objects. Clients receive pack descriptions, terrain strokes and any earlier individual plant removals at join. Large builds, uncached models and the host's upload connection all affect how quickly scenery appears.
 
-New servers listen on all IPv4 interfaces (`bind: 0.0.0.0`, TCP port `25565`). Omitting `bind` uses the same default. For local-only play, set `bind: 127.0.0.1` in `world.yaml` before starting the server. Names identify players and grant admin privileges without account authentication. Anyone can choose an unused name, including an admin name. All players can edit shared structures. Use a trusted network.
+New servers listen on all IPv4 interfaces (`bind: 0.0.0.0`, TCP port `25565`). Omitting `bind` uses the same default. For local-only play, set `bind: 127.0.0.1` in `world.yaml` before starting the server. Everyone joining a new server can change world settings, regenerate the planet and manage other admins. All players can edit shared structures. Only let people you trust connect.
 
 ### Server console
 
@@ -645,19 +647,13 @@ The server records timestamps in local time for joins, departures, world chat, e
 
 ### Admins and World settings
 
-To appoint the first administrator, type `/admin set Chris` in the **server console**, replacing Chris with the exact username. Existing administrators can also run `/admin list`, `/admin set Name` and `/admin remove Name` in game chat. Replies are private. Changes take effect immediately for connected players and persist in `admins.yaml` after a restart. The console can restore access even if the last administrator steps down.
+**Everyone starts as an admin on a new server**, including guests. Use the server console or in-game chat to run `/admin unset Chris`, `/admin set Chris` or `/admin list`. Changes apply immediately across all worlds and persist in `admins.yaml`. If you revoke your own access, the server console can restore it.
 
-**Use admin privileges on trusted servers.** Skybox identifies players by username without verifying ownership. Someone who joins with an absent administrator’s exact name gets their privileges.
+The default file contains `non_admins: []`. Running `/admin unset Chris` adds Chris to this list. Exclusions ignore capitalization. For a guest, use the displayed label, such as `Guest_1`. That label can be reassigned after disconnecting. Skybox does not verify identities, so someone can join under a different name. Use this mode with trusted players.
 
-`admins.yaml` starts with `admins: []`. Set it to `admins: ["PlayerOne", "PlayerTwo"]` or use a list like this one.
+**Upgrading a server** keeps any existing `admins:` list. Only the exact named players in that list have admin rights. To switch to the new default, back up `admins.yaml` and replace its contents with `non_admins: []`. To restrict a new server, replace the contents with `admins: [Chris]` or your own list of usernames. Use one list at a time. The server checks the file every second.
 
-```yaml
-admins:
-  - PlayerOne
-  - PlayerTwo
-```
-
-Names are case-sensitive. The server checks for changes every second. Open **Esc → World settings** on desktop or **B → World settings** in VR. You can also reach the panel from **Settings → General**.
+Open **Esc → World settings** on desktop or **B → World settings** in VR. You can also reach the panel from **Settings → General**.
 
 **Visit another world.** Open the **Solar System** tab to see each destination’s size and terrain. Choose **Travel** to move just your character. Other players can keep building where they are. Each solid world remembers its own structures, terrain edits, map pins and player positions. Players with teleport access can type `/orbit` in chat to list destinations, `/orbit 1` to visit the companion or `/orbit 0` to go home.
 
@@ -763,7 +759,7 @@ worlds/
 
 Stop both applications and keep a backup before upgrading. Extract the new build into a fresh folder.
 
-- From 0.21.0 or 0.20.0, copy your complete `worlds` folder, `world.yaml`, `admins.yaml` and custom packs into the fresh install. Keep `data/asset-ids.json` with the saves for each world. If `all_biomes` is missing, the server defaults to `true` and looks for your existing home. To roll back, restore your backup.
+- From 0.22.0, 0.21.0 or 0.20.0, copy your complete `worlds` folder, `world.yaml`, `admins.yaml` and custom packs into the fresh install. Keep `data/asset-ids.json` with the saves for each world. If `all_biomes` is missing, the server defaults to `true` and looks for your existing home. To roll back, restore your backup.
 - From 0.19.0, use both new programs with the new `engine` and bundled `assets`. Copy your own worlds, YAML settings and custom packs from the backup. Preserve each world’s `data/asset-ids.json` alongside its saves. To go back, restore the backup you made before using Clear or opening loft doors.
 - From 0.18.0, keep the new executables and `engine` folder together. Bring over your world folders, custom packs and YAML files. Your old `world.yaml` leaves weathering off for fresh seeds. To enable it, add `weathered: true` alongside `ocean: true`, `climate: true` and `basin: true`. Keep the original save filenames.
 - From 0.14.1 or earlier, copy your `engine/profile*.txt` files into the new `engine` folder once to bring over existing settings. Starting with 0.14.2, saving a profile also updates the Windows copy for future upgrades.
@@ -791,16 +787,16 @@ A clean source build uses the procedural timber cabin and rabbit. The Windows re
 
 The build downloads the [official Python 3.14.11 embeddable distribution](https://www.python.org/downloads/release/python-31411/) and checks its SHA-256. The cached ZIP in `build` enables subsequent builds offline. MSVC links the C++ runtime statically. The server runtime includes the Python license.
 
-The script runs CTest and stages the portable build in `dist/Skybox-0.22.0`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
+The script runs CTest and stages the portable build in `dist/Skybox-0.22.1`. An existing `world.yaml` tells the script to leave both settings and installed packs intact. Use `.\build.ps1 -Destination .\dist-fresh` for a clean package with the example files. Close running applications before rebuilding their folders.
 
-The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py`, `tools/entertainment.py` and `tools/salvage.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.22.0 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.22.0 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The optional example is in `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.22.0 --views 22 --catalog`. The output goes to `build/manhattan`. The optional city is in `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.22.0 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.22.0 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
+The build packs `server/assets` and runs `tools/venice.py`, `tools/manhattan.py`, `tools/starters.py`, `tools/brutalist.py`, `tools/entertainment.py` and `tools/salvage.py` to package the meshes with their previews. To render the three furnished builds with all 43 starter items, run `build/python/python.exe tools/starters.py dist/Skybox-0.22.1 --catalog`. The output goes to `build/starters`. To reproduce the example from the same placements, run `build/python/python.exe tools/canal.py dist/Skybox-0.22.1 --catalog`. This writes a normal editable save to `build/canal/data` and renders the views and item previews alongside it. The optional example is in `examples/venice/data`. For the city, run `build/python/python.exe tools/manhattan.py dist/Skybox-0.22.1 --views 22 --catalog`. The output goes to `build/manhattan`. The optional city is in `examples/manhattan/data`. To build a single editable tour with Chalet, Desert Lookout, Villa and Manhattan, run `build/python/python.exe tools/starters.py dist/Skybox-0.22.1 --tour` with a freshly built package. Run `build/python/python.exe tests/teleports.py dist/Skybox-0.22.1 build/tour` to visit the four markers and Spawn as a guest. The save is in `build/tour/data` and the screenshots are in `build/tour/probe`. Use a new world folder with seed `3081991`, radius `45000` and ocean enabled. The tour was lit for `start_hour: 7.8`, `day_minutes: 0` and `weather: 1`.
 
 Run `build/python/python.exe tools/foliage_masks.py` to preview the 24 bundled cutouts as text. Add a destination such as `build/masks` to generate fresh `distant.mask` files in species folders there. Run `build/python/python.exe tests/pack_masks.py` to check the source packs and mask reader offline.
 
 These optional checks use temporary local servers and hidden OpenGL windows.
 
 ```powershell
-$package = ".\dist\Skybox-0.22.0"
+$package = ".\dist\Skybox-0.22.1"
 $python = ".\build\python\python.exe"
 & $python tests\integration.py $package --graphics
 & $python tests\terrain.py $package
