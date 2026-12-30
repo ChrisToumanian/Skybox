@@ -61,6 +61,8 @@ def check(folder, port):
     with host(folder, port, "Hiker") as (admin, guest):
         for peer in (admin, guest):
             watch(peer)
+            initial = position(peer.read("SPAWN"))
+            assert math.dist(initial, admin.foot) < .05 and math.dist(initial, guest.foot) < .05
             peer.read("PONG")
         assert guest.world[-5:-2] == ["0", "0", "1"]
         assert note(guest, "ADMIN teleport off") == "Administrator access required."
@@ -73,7 +75,7 @@ def check(folder, port):
         assert admin.read("MARK") == guest.read("MARK") == ["MARK", "Cabin"]
         admin.read("NOTE")
         assert "Unknown" in note(guest,"TP Cabin")
-        assert "not been set" in note(guest,"TP Spawn")
+        travel(guest, "sPaWn", "Spawn", initial)
         assert "Unknown" in note(guest,"TP Meadow")
         time.sleep(.27)
         admin.send("SETSPAWN")

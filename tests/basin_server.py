@@ -39,7 +39,7 @@ def check(stage, folder):
         assert a.climate and b.climate
         assert "Basin" in a.places and "Basin" not in b.places
         initial = a.foot
-        assert initial != b.foot, "All players forced onto a single landmark"
+        assert math.dist(initial, b.foot) < .05, "Players must share the same entry"
         b.send("GO Basin")
         assert "disabled" in " ".join(b.read("NOTE"))
         a.send("GO Basin")

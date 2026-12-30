@@ -57,12 +57,12 @@ def receive(players, state, until):
 def measure(players, server, group):
     state = {s: dict(seq=group*SECONDS*60, ack=group*SECONDS*60, sent={}, delay=[], seen=set(),
                      updates=0, down=0, up=0, partial=b"", arrived=False) for s in players}
-    if group:
-        for s in players:
-            s.sendall(b"GO Meadow\n")
+    # Place walkers explicitly for the dispersed benchmark now that arrivals share Spawn.
+    for i, s in enumerate(players):
+        s.sendall(b"GO Meadow\n" if group else f"TELEPORT {(i+.5)/COUNT} .5\n".encode())
     receive(players, state, time.perf_counter()+.55)
     for p in state.values():
-        assert not group or p["arrived"]
+        assert p["arrived"]
         p["down"] = p["updates"] = 0
         p["seen"].clear()
     cpu = cpu_time(server)
@@ -97,7 +97,7 @@ def measure(players, server, group):
     up = sum(p["down"] for p in state.values())/elapsed
     down = sum(p["up"] for p in state.values())/elapsed
     delays = sorted(t for p in state.values() for t in p["delay"])
-    print("All in Meadow" if group else "Random spawns", f"{elapsed:.2f}s",
+    print("All in Meadow" if group else "Dispersed walkers", f"{elapsed:.2f}s",
           f'{sum(p["updates"] for p in state.values())/elapsed:.1f} visitor messages/s')
     print(f"Server sends {up:.0f} B/s ({up*8/1e6:.3f} Mbps), receives {down:.0f} B/s ({down*8/1e6:.3f} Mbps)")
     print(f"CPU {cpu/elapsed*100:.2f}% of one logical core, movement ack p50/p95",

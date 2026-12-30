@@ -248,7 +248,7 @@ class Game {
     std::optional<Planet> visiting;
     double gasDive=-1.;
     const Planet& cameraPlanet() const {return visiting ? *visiting : planet;}
-    bool slewing() const { return skew && ui.scene() && !ui.menu(); }
+    bool slewing() const { return skew && ui.scene() && !ui.menu() && !ui.chatting; }
     std::optional<Vec> landingPoint() const {
         if (!slewing() || !ui.canTeleport || (legacyHello && visiting) || gasDive>=0.) return {};
         const auto& p=cameraPlanet();
@@ -1159,7 +1159,7 @@ class Game {
             Vec homePoint;
             if (!(data >> homePoint) || !(fabs(homePoint.length()-planet.radius)<planet.altitudeLimit())) return false;
             localSpawn=homePoint;
-            if (!ui.remoteMap) ui.setHome(homePoint,true);
+            if (!ui.remoteMap) ui.setHome(homePoint);
         } else if (key == "ENV") {
             if (!(data >> planet.hour >> planet.dayMinutes >> planet.weather) ||
                 !(planet.hour >= 0 && planet.hour < 24 && planet.dayMinutes >= 0 &&
@@ -1739,7 +1739,6 @@ class Game {
                 mapHome.terrain.reset();
                 mapHome.foliageRules.clear();
             }
-            entryPoint=view.body.foot;
             restoreLocalMap();
             wildlife={};
             view.wildlife=&wildlife;
@@ -4054,7 +4053,7 @@ class Game {
     }
     void keyDown(int key) {
         if (ui.welcomeControls) return;
-        if (slewing() && key!=VK_F11) {
+        if (slewing() && key!=VK_F11 && key!=VK_RETURN) {
             if (ui.logical(key)=='Y') toggleSkew();
             else if (key==VK_ESCAPE) panel(Page::Paused);
             else if (ui.logical(key)=='M') panel(Page::Map);
@@ -4107,8 +4106,11 @@ class Game {
             worldKey(key);
             return;
         }
-        if (ui.page == Page::Play && key == VK_RETURN) {
+        if ((ui.page == Page::Play || slewing()) && key == VK_RETURN) {
             clearInput();
+            // Keep the draft visible if admin access ends mid-slew. Closing
+            // chat restores Build via play() when toolsOpen is still set.
+            ui.page = Page::Play;
             ui.chatting = true;
             ui.help = false;
             ui.playerOpen = ui.backpackOpen = false;
@@ -4301,7 +4303,7 @@ class Game {
                 text += char(c);
             return;
         }
-        if (ui.page == Page::Play && c == '/' && !ui.chatting && !ui.worldInput())
+        if ((ui.page == Page::Play || slewing()) && c == '/' && !ui.chatting && !ui.worldInput())
             keyDown(VK_RETURN);
         if (ui.chatting) {
             if (chatChar(wchar_t(c)) && ui.chatInput.size() < chatLimit) {
@@ -7004,7 +7006,9 @@ class Game {
         simulate(.01);
         frame();
         keyDown('M');
-        if (renderer->ui.mapPlanet.seed != 973121 || ui.targetMap || ui.flying || ui.sharedSpawn || !ui.travelPins.empty() || ui.playerOpen || ui.backpackOpen)
+        waitFor([&] { return ui.sharedSpawn; });
+        if (renderer->ui.mapPlanet.seed != 973121 || ui.targetMap || ui.flying || !localSpawn ||
+            (view.body.foot-*localSpawn).length()>3. || !ui.travelPins.empty() || ui.playerOpen || ui.backpackOpen)
             throw std::runtime_error("Stale state after planet switch");
         waitFor([&] { frame(); return !renderer->ui.atlas.pixels.empty(); });
         ui.mapZoom=1.;

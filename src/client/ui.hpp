@@ -160,18 +160,18 @@ struct UiState {
     // Same slots as the solar system. Unavailable bodies have no menu entry.
     std::array<std::string,mapBodyCount> mapBodies{};
     int mapBody=0;
-    bool mapMenu=false, mapHasSpawn=false, mapShowSelf=true;
+    bool mapMenu=false, mapShowSelf=true;
     // Occupied 16384 x 8192 map cells, independent of the local object list.
     std::vector<std::pair<int,int>> settlements;
     bool travelCapable = false, teleportPolicy = false;
     // Earlier servers always allow named pins, even with coordinates disabled.
     bool canUsePins() const { return travelCapable && (!teleportPolicy || canTeleport); }
     double homeX = .5, homeY = .5;
-    void setHome(Vec point, bool shared) {
+    void setHome(Vec point) {
         auto n = unit(point);
         homeX = .5 + atan2(n.z, n.x)/(24.*solarRad);
         homeY = acos(std::clamp(n.y,-1.,1.))/(12.*solarRad);
-        sharedSpawn = shared;
+        sharedSpawn = true;
     }
     int solarMinute = 0, climate = 0;
     double weatherSecond = 0;

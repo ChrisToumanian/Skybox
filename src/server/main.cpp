@@ -18,7 +18,6 @@
 #include <fstream>
 #include <iostream>
 #include <list>
-#include <random>
 #include <thread>
 #include <unordered_set>
 #include <atomic>
@@ -252,6 +251,8 @@ struct WorldState {
         planet.terrain.reset();
         save.read(blocks, nextObject);
         journal.load(planet);
+        // Pick the same anchor a remote map sees, before terrain edits.
+        journal.ensureSpawn(planet);
         if (planet.lunar) {
             planet.weather=1;
             planet.foliageRules.clear();
@@ -282,15 +283,23 @@ struct WorldState {
             site.foot = up*floor;
         return !blocked(site.foot);
     }
-    Body arrival(const std::string& name, uint32_t entropy) const {
-        Body body;
-        if (!journal.restore(name,body) || !supported(body)) {
-            if (journal.spawnPoint && !blocked(journal.spawnPoint->foot))
-                body=*journal.spawnPoint;
-            else body=spawn(planet,entropy,blocks);
-            if (!supported(body))
-                body=spawn(planet,entropy,blocks);
+    Body spawnArrival() const {
+        const Body& anchor=journal.spawnPoint.value();
+        Body site=anchor;
+        if (supported(site)) return site;
+        // Building on the marker must not move it for everyone. Look for
+        // clear ground around the same point in a stable order.
+        for (double distance:{1.5,3.,6.,12.}) for (int i=0;i<8;++i) {
+            const Vec up=unit(anchor.foot+anchor.axes.forward(i*3*turnStep)*distance);
+            site={orient(up,anchor.axes.x),up*walkRadius(planet,up)};
+            if ((!planet.ocean || planet.lunar || site.foot.length()>=planet.radius) &&
+                !blocked(site.foot)) return site;
         }
+        return spawn(planet,hash32(planet.seed^0x95b76de3u)|1u,blocks);
+    }
+    Body arrival(const std::string& name) const {
+        Body body;
+        if (!journal.restore(name,body) || !supported(body)) body=spawnArrival();
         body.velocity = {};
         body.jumpGrace = body.jumpBuffer = 0;
         return body;
@@ -330,7 +339,6 @@ class Server {
     }
     Channel listener;
     uint32_t nextPlayer = 1;
-    std::mt19937 entropy{std::random_device{}()};
     std::list<Peer> players;
     Clock::time_point startTime = Clock::now();
     double seconds() const { return std::chrono::duration<double>(Clock::now() - root.startTime).count(); }
@@ -382,7 +390,7 @@ class Server {
         auto i=root.satellites.find(slot);
         return i==root.satellites.end() ? nullptr : i->second.get();
     }
-    const Journal* placesFor(int slot) {
+    const Journal* placesFor(int slot,bool includeSpawn=false) {
         if (auto* live=liveWorld(slot)) return &live->world.journal;
         auto [entry,added]=root.archivedPlaces.try_emplace(slot);
         if (added) {
@@ -394,6 +402,10 @@ class Server {
                 console.log(std::string("Could not index destinations: ")+e.what());
             }
         }
+        // A name lookup only needs saved pins. Defer the surface search for
+        // an unvisited planet until someone actually opens that map.
+        if (includeSpawn && entry->second && !entry->second->spawnPoint)
+            entry->second->ensureSpawn(bodyPlanet(cfg.planet,slot));
         return entry->second ? &*entry->second : nullptr;
     }
     // Prefer a local pin if an old system already contains duplicate names.
@@ -429,10 +441,10 @@ class Server {
         p.nextAtlas=now+std::chrono::milliseconds(500);
         if (p.atlasSnapshot) {
             p.atlasSnapshot=false;
-            auto* places=placesFor(slot);
+            auto* places=placesFor(slot,true);
             p.net.sendLine("ATLAS_BEGIN",slot);
             if (places) {
-                if (places->spawnPoint) p.net.sendLine("ATLAS_SPAWN",places->spawnPoint->foot);
+                p.net.sendLine("ATLAS_SPAWN",places->spawnPoint.value().foot);
                 for (const auto& [name,site]:places->teleports)
                     p.net.sendLine("ATLAS_PIN",site.foot,name);
             }
@@ -470,8 +482,7 @@ class Server {
             return "No safe arrival point near this player.";
         }
         if (_stricmp(target.name.c_str(),"Spawn")==0) {
-            if (!world.journal.spawnPoint) return "Spawn has not been set.";
-            site=*world.journal.spawnPoint;
+            site=world.spawnArrival();
             target.name="Spawn";
         } else {
             auto i=world.journal.teleports.find(target.name);
@@ -486,9 +497,9 @@ class Server {
         TravelTarget target{name};
         if (slot<0) {
             if (!playerOnly && _stricmp(name.c_str(),"Spawn")==0) {
-                slot=world.journal.spawnPoint ? world.planet.bodyIndex : 0;
-                if (!slot && !root.world.journal.spawnPoint)
-                    return p.net.sendLine("NOTE","Spawn has not been set.");
+                // Only an explicit click on another map addresses that
+                // body's Spawn. The chat command always stays here.
+                slot=world.planet.bodyIndex;
             } else if (const Peer* player=activeName(name,&slot)) {
                 if (player==&p) return p.net.sendLine("NOTE","You are already there.");
                 target={player->label,player->id};
@@ -503,9 +514,7 @@ class Server {
             // player, or load an entire world for a stale or forged pin.
             auto* places=placesFor(slot);
             if (!places) return p.net.sendLine("NOTE","Could not load map destinations.");
-            if (_stricmp(name.c_str(),"Spawn")==0) {
-                if (!places->spawnPoint) return p.net.sendLine("NOTE","Spawn has not been set.");
-            } else if (!places->teleports.count(name))
+            if (_stricmp(name.c_str(),"Spawn")!=0 && !places->teleports.count(name))
                 return p.net.sendLine("NOTE","Unknown destination.");
         }
         if (Clock::now()-p.lastTravel<std::chrono::milliseconds(500))
@@ -1053,7 +1062,7 @@ class Server {
                        homePlanet.allBiomes,homePlanet.ocean);
     }
     void join(Peer& p) {
-        p.body = world.arrival(p.name, entropy());
+        p.body = world.arrival(p.name);
         p.stand();
         p.ready = true;
         p.admin = root.hasAdmin(p);
@@ -1665,7 +1674,7 @@ class Server {
                         continue;
                     }
                     site=*landing;
-                } else site=target->world.arrival(gas ? "" : peer.name,entropy());
+                } else site=target->world.arrival(gas ? "" : peer.name);
             } catch (const std::exception& e) {
                 console.log(std::string("Could not load destination: ")+e.what());
                 peer.net.sendLine("WORLD_ERROR","Could not load this destination.");
@@ -1740,7 +1749,7 @@ class Server {
             std::map<uint32_t, Body> arrivals;
             for (auto& peer : players)
                 if (peer.ready)
-                    arrivals[peer.id] = candidate.arrival(peer.name, entropy());
+                    arrivals[peer.id] = candidate.arrival(peer.name);
             // Windows will not rename a directory held as the working directory.
             fs::current_path(home());
             bool saved = cfg.saveSeed(world.planet.seed,next,name,radius,all);
@@ -2192,8 +2201,8 @@ class Server {
             return true;
         }
         if (kind == "WATCHSPAWN") {
-            if (!p.watchesSpawn && world.journal.spawnPoint)
-                p.net.sendLine("SPAWN",world.journal.spawnPoint->foot);
+            if (!p.watchesSpawn)
+                p.net.sendLine("SPAWN",world.journal.spawnPoint.value().foot);
             p.watchesSpawn = true;
             return true;
         }
@@ -2745,7 +2754,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.22.2 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.22.3 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         if (adminByDefault)
             console.log("Admin by default, including guests. Use /admin list to see exceptions.");
         status();

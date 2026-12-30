@@ -312,7 +312,7 @@ def check(source, path):
         assert b.read("FLIGHT")[1:3]==["0","0"]
         assert a.welcome[2:6] == ["4567", "16000", "4", "8"]
         assert "Cast stone|" in " ".join(a.welcome)
-        assert a.foot != b.foot
+        assert math.dist(a.foot, b.foot) < .05  # Shared entry for named players and guests.
         assert not a.blocks and not b.blocks
         assert not list((path/"worlds"/"Skybox"/"data").glob("*.owb"))
         # Older clients cannot evict far objects or atomically swap neighbourhoods.
@@ -340,7 +340,7 @@ def check(source, path):
         a.read("PONG")
         print("PASS: online name uniqueness, guest labels, original session and name release")
         assert 1.7 < a.walk(True) / a.walk(False) < 2.3
-        # Spawn points are random. Test edit replication with both players
+        # Test edit replication with both players
         # in the same neighbourhood, then leave it and return after a restart.
         for peer in a,b:
             peer.send("GO Meadow")

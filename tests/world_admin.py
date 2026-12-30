@@ -157,6 +157,8 @@ def check(stage, folder):
         assert a.spawn_capable and b.spawn_capable
         for peer in (a,b):
             peer.send("WATCHSPAWN\nPING")
+            initial = tuple(map(float, peer.read("SPAWN")[1:]))
+            assert math.dist(initial, a.foot) < .05
             peer.read("PONG")
         a.send("SETSPAWN")
         home = a.read("SPAWN")

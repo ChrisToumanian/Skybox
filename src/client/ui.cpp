@@ -621,8 +621,8 @@ std::vector<TravelBadge> travelLayout(const UiState& a, RectF view) {
                    c>='A' && c<='Z' ? 9.5f : 7.6f;
         marks.push_back({id,name,p,RectF(0,0,std::clamp(width,54.f,176.f),24)});
     };
-    if (!a.remoteMap || a.mapHasSpawn)
-        add(-1,project(a.homeX,a.homeY),a.sharedSpawn ? "Spawn" : "Entry");
+    if (a.sharedSpawn)
+        add(-1,project(a.homeX,a.homeY),"Spawn");
     auto pinAt=[&](int id,const UiState::TravelPin& pin) {
         const Vec n=unit(pin.foot);
         add(id,project(.5+atan2(n.z,n.x)/(24*solarRad),acos(std::clamp(n.y,-1.,1.))/(12*solarRad)),pin.name);
@@ -697,11 +697,10 @@ int badgeAt(const UiState& a,const Layout& layout,const std::vector<TravelBadge>
     if (a.mapMenu || !a.canUsePins() || !layout.rect(MapView,a).Contains(x,y) ||
         layout.rect(Teleport,a).Contains(x,y)) return -2;
     for (const auto& m : marks)
-        if ((m.id!=-1 || a.sharedSpawn) && m.label.Contains(x,y)) return m.id;
+        if (m.label.Contains(x,y)) return m.id;
     int closest=-2;
     float distance=8;
     for (const auto& m : marks) {
-        if (m.id==-1 && !a.sharedSpawn) continue;
         const float d=std::hypot(x-m.foot.X,y-m.foot.Y);
         if (d<distance) {
             distance=d;
@@ -1189,7 +1188,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.22.2", W - L - 89, H - 43, 13, ivory,
+        label("0.22.3", W - L - 89, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -2464,9 +2463,9 @@ struct Paint : Layout {
             label(row.second, x + 11, y, 13);
             x += row.second[0] == 'G' ? 105 : 89;
         }
-        if (!a.remoteMap || a.mapHasSpawn) {
+        if (a.sharedSpawn) {
             homeIcon(r.X+478,y);
-            label(a.sharedSpawn ? "Spawn" : "Entry",r.X+491,y,13);
+            label("Spawn",r.X+491,y,13);
         }
         if (!a.travelPins.empty()) {
             mapPin(r.X+552,y,mint);
@@ -3163,7 +3162,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         key << '|' << hotPin << '|' << a.travelCapable;
         key << '|' << a.radar << '|' << a.localWeather.color << '|' << a.climate;
         key << '|' << a.worldName << '|' << a.mapTitle << a.mapAirless << a.remoteMap << a.mapShowSelf
-            << '|' << a.mapBody << a.mapMenu << a.mapHasSpawn << a.sharedSpawn << a.travelPins.empty()
+            << '|' << a.mapBody << a.mapMenu << a.sharedSpawn << a.travelPins.empty()
             << '|' << a.mapPlayers.size();
         for (const auto& name : a.mapBodies) key << '|' << name;
         for (const auto& m : marks) if (m.id==hotPin) key << '|' << m.name;
@@ -3317,9 +3316,13 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         paint.art = brand.get();
         if (a.welcomeControls) paint.welcome(a);
         else if (a.slewing && a.scene()) {
+            paint.chat(a);
+            chatTop=paint.chatTop;
             const float cx=paint.W*.5f,cy=paint.H*.5f;
-            paint.circle(cx,cy,3,0x98081019);
-            paint.circle(cx,cy,1.5f,ivory);
+            if (!a.chatting) {
+                paint.circle(cx,cy,3,0x98081019);
+                paint.circle(cx,cy,1.5f,ivory);
+            }
             if(a.canLand) {
                 const float x=cx+19,y=cy-18;
                 paint.circle(x,y,15,0xdb101721);

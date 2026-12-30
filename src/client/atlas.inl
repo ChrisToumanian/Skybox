@@ -5,7 +5,6 @@ int watchedMap=-1;
 Planet mapHome;
 std::optional<Planet> remotePlanet;
 std::vector<UiState::TravelPin> localPins;
-Vec entryPoint;
 std::optional<Vec> localSpawn;
 struct MapBatch {
     int slot=-1;
@@ -19,12 +18,13 @@ const Planet& selectedPlanet() const {
 }
 void restoreLocalMap() {
     remotePlanet.reset();
-    ui.remoteMap=ui.mapHasSpawn=ui.mapMenu=false;
+    ui.remoteMap=ui.mapMenu=false;
     ui.mapShowSelf=true;
     ui.mapBody=planet.bodyIndex;
     ui.mapPlayers.clear();
     ui.travelPins=localPins;
-    ui.setHome(localSpawn.value_or(entryPoint),localSpawn.has_value());
+    ui.sharedSpawn=false;
+    if (localSpawn) ui.setHome(*localSpawn);
 }
 void stopMap() {
     if (watchedMap>=0 && net) net->sendLine("WATCHMAP",-1);
@@ -48,7 +48,7 @@ void selectMap(int slot) {
     } else {
         remotePlanet=visiting && visiting->bodyIndex==slot ? *visiting : bodyPlanet(mapHome,slot);
         ui.remoteMap=true;
-        ui.mapHasSpawn=ui.sharedSpawn=false;
+        ui.sharedSpawn=false;
         ui.travelPins.clear();
     }
     const auto& p=selectedPlanet();
@@ -89,8 +89,8 @@ bool receiveMap(const std::string& key,std::istringstream& data) {
             if (mapBatch.players) ui.mapPlayers.swap(mapBatch.pins);
             else if (ui.remoteMap) {
                 ui.travelPins.swap(mapBatch.pins);
-                ui.mapHasSpawn=ui.sharedSpawn=mapBatch.spawn.has_value();
-                if (mapBatch.spawn) ui.setHome(*mapBatch.spawn,true);
+                ui.sharedSpawn=false;
+                if (mapBatch.spawn) ui.setHome(*mapBatch.spawn);
             }
         }
         mapBatch={};

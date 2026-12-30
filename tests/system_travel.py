@@ -137,23 +137,36 @@ def check(stage, folder):
     port = setup(stage, folder, 4567, 16000, "Scout, Pilot")
     with host(folder, port, "Walker") as (scout, _), contextlib.closing(Traveler(port, "Nova")) as nova:
         assert nova.atlas_capable and nova.clear_capable
-        scout.send("SETSPAWN")
-        scout.read("SPAWN_OK")
+        # A planet must have a real Spawn before the first player visits it.
+        untouched, visitors = watch(nova, 1)
+        assert untouched.keys() == {"Spawn"} and not visitors
+        moon_entry = untouched["Spawn"]
+        other, visitors = watch(nova, 2)
+        assert other.keys() == {"Spawn"} and not visitors
+        close_map(nova)
         scout.send("gO meAdOw")
         marker = position(scout.read("ARRIVE"))
         time.sleep(.28)
         # A player can log in after a public pin was named.
         assert note(scout, "SETTP Pilot") == "Saved teleport Pilot"
         with contextlib.closing(Traveler(port, "Pilot")) as pilot:
-            pilot.travel("1 .25 .5", 1)
+            pilot.travel("1", 1)
+            assert math.dist(pilot.foot, moon_entry) < .05
+            pilot.send("WATCHSPAWN")
+            assert math.dist(position(pilot.read("SPAWN")), moon_entry) < .05
+            time.sleep(.55)
+            pilot.send("TELEPORT .25 .5")
+            pilot.read("ARRIVE")
             home, local = watch(nova, 0)
             assert home.keys() == {"Pilot", "Spawn"} and local.keys() == {"Scout", "Walker"}
             assert math.dist(home["Pilot"], marker) < .05
-            empty, visitors = watch(nova, 1)
-            assert not empty and visitors.keys() == {"Pilot"}
+            assert math.dist(home["Spawn"], nova.foot) < .05
+            defaults, visitors = watch(nova, 1)
+            assert defaults == untouched and visitors.keys() == {"Pilot"}
             assert note(pilot, "SETTP Crater View") == "Saved teleport Crater View"
             moon, remote = snapshot(nova, 1)
-            assert moon.keys() == {"Crater View"} and remote.keys() == {"Pilot"}
+            assert moon.keys() == {"Crater View", "Spawn"} and remote.keys() == {"Pilot"}
+            assert moon["Spawn"] == moon_entry
             crater = moon["Crater View"]
             assert math.dist(crater, remote["Pilot"]) < .05
             time.sleep(.55)
@@ -178,7 +191,13 @@ def check(stage, folder):
             nova.transition(1)
             assert .5 < math.dist(nova.foot, target) < 3
             time.sleep(.55)
-            nova.send("tP sPaWn")  # No local spawn yet, so use Home.
+            # The command stays on the current body. Only an explicit map
+            # click can request the Spawn of another body.
+            nova.send("tP sPaWn")
+            arrival = nova.read("ARRIVE")
+            assert arrival[7:] == ["Spawn"] and math.dist(nova.foot, moon_entry) < .05
+            time.sleep(.55)
+            nova.send("TPPINTO 0 Spawn")
             nova.transition(0)
             assert math.dist(nova.foot, home["Spawn"]) < .05
             time.sleep(.55)
@@ -188,7 +207,11 @@ def check(stage, folder):
             time.sleep(.55)
             nova.send("tp PILOT")
             assert nova.read("ARRIVE")[7:] == ["Pilot"]
+            nova.send("WATCHSPAWN")
+            assert math.dist(position(nova.read("SPAWN")), moon_entry) < .05
             pilot.send("SETSPAWN")
+            updated = pilot.read("SPAWN")
+            assert updated == nova.read("SPAWN") and math.dist(position(updated), target) < .05
             pilot.read("SPAWN_OK")
             time.sleep(.55)
             nova.send("TP spAWn")
@@ -197,7 +220,10 @@ def check(stage, folder):
             nova.send("TPPINTO 0 piLOT")  # Explicit map click still reaches the pin.
             nova.transition(0)
             assert math.dist(nova.foot, marker) < .05
-            assert watch(nova, 1)[1].keys() == {"Pilot"}
+            here, _ = watch(nova, 0)
+            assert here["Spawn"] == home["Spawn"]  # Lunar admin changes are local.
+            changed, online = watch(nova, 1)
+            assert math.dist(changed["Spawn"], target) < .05 and online.keys() == {"Pilot"}
         for _ in range(5):
             if not players(nova, 1):
                 break
@@ -211,18 +237,31 @@ def check(stage, folder):
     with host(folder, port, "Walker") as (scout, _), contextlib.closing(Traveler(port, "Luna")) as luna:
         # The Moon has no players since restart. Its pin must still be reserved.
         assert note(scout, "SETTP CRATER VIEW") == "Name is taken."
+        here, _ = watch(luna, 0)
+        assert here["Spawn"] == home["Spawn"]
+        assert watch(luna, 2)[0] == other
         pins, online = watch(luna, 1)
         assert not online and math.dist(pins["Crater View"], crater) < .05
+        assert math.dist(pins["Spawn"], target) < .05
         close_map(luna)
+        # Clicking Spawn must also start a previously unvisited planet.
+        luna.send("TPPINTO 2 sPaWn")
+        luna.transition(2)
+        assert math.dist(luna.foot, other["Spawn"]) < .05
+        time.sleep(.55)
         luna.send("tP   crAter    ViEw")
         luna.transition(1)
         assert math.dist(luna.foot, crater) < .05
+        time.sleep(.55)
+        luna.send("TPPINTO 1 sPaWn")
+        assert math.dist(position(luna.read("ARRIVE")), target) < .05
+        print("PASS  Shared default entries, per-world Spawn commands, map clicks and persisted admin changes")
         time.sleep(.55)
         scout.send("ADMIN teleport off")
         scout.read("FLIGHT")
         scout.read("NOTE")
         assert luna.read("FLIGHT")[-1] == "0"
-        for cmd in ("tp scOUT", "Tp sPaWn", "TPPLAYER Walker", "TPPINTO 0 Pilot"):
+        for cmd in ("tp scOUT", "Tp sPaWn", "TPPLAYER Walker", "TPPINTO 0 Pilot", "TPPINTO 0 Spawn"):
             assert note(luna, cmd) == "Teleportation is disabled.", cmd
         print("PASS  Cross-body pin persistence and guest travel policy")
 

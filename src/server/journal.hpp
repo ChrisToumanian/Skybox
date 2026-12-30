@@ -113,6 +113,12 @@ public:
             else (kind == 'P' ? players : landmarks)[name]=site;
         }
     }
+    void ensureSpawn(const Planet& planet) {
+        // Older saves have no S row until an admin uses /setspawn. A
+        // seed-derived entry is identical for a preview and the live world.
+        // Do not write a preview journal: it omits private player positions.
+        if (!spawnPoint) spawnPoint=spawn(planet,hash32(planet.seed^0xc51e7a91u)|1u,{});
+    }
     void remember(const std::string& name, const Body& b) {
         if (name.empty())
             return;

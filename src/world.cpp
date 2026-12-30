@@ -1301,8 +1301,8 @@ Body spawn(const Planet& p, uint32_t entropy, const Blocks& blocks) {
     auto random = [&]() { return rng() * (1. / 4294967296.); };
     Body best{};
     double record = -1e10;
-    // Favour a walkable overlook facing an open valley. Keep a fresh random
-    // set of candidates on every connection, even with the same terrain seed.
+    // Favour a walkable overlook facing an open valley. The caller supplies
+    // a repeatable candidate sequence for the shared entry on each world.
     for (int i = 0; i < 96; ++i) {
         double y = random() * 2 - 1, a = random() * 6.2831853, r = sqrt(1 - y * y);
         Vec n = {r * sin(a), y, r * cos(a)};
