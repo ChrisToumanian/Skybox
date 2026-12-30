@@ -3,6 +3,7 @@
 #include "basin.hpp"
 #include "scenery.hpp"
 #include "arenite.hpp"
+#include "ocean.hpp"
 #include <array>
 #include <cstring>
 
@@ -36,13 +37,16 @@ struct SampleTile {
 struct LandscapeStream {
     Planet source;
     Chart chart;
-    std::array<SampleTile,10> tiles; // 1/8 m to 64 m, owned by disjoint ring workers
+    std::array<SampleTile,15> tiles; // 1/8 m to 2048 m, owned by disjoint ring workers
     void prepare(const Planet& p,const Chart& c) {
         auto same=[](Vec a,Vec b) {return a.x==b.x && a.y==b.y && a.z==b.z;};
         if (!sameElevation(source.terrain,p.terrain) || source.seed!=p.seed || source.radius!=p.radius ||
+            source.lunar!=p.lunar || source.biomeMask!=p.biomeMask ||
             source.ocean!=p.ocean || source.continents!=p.continents || source.climate!=p.climate ||
             source.basin!=p.basin || source.regional!=p.regional || source.study!=p.study ||
-            source.earlyRelief!=p.earlyRelief || source.weathered!=p.weathered || !same(source.tile,p.tile) ||
+            source.earlyRelief!=p.earlyRelief || source.weathered!=p.weathered ||
+            source.groupedRanges()!=p.groupedRanges() || source.basinRanges()!=p.basinRanges() ||
+            !same(source.tile,p.tile) ||
             !same(chart.origin,c.origin) || !same(chart.axes.x,c.axes.x) ||
             !same(chart.axes.y,c.axes.y) || !same(chart.axes.z,c.axes.z)) {
             for (auto& tile:tiles) tile.side=0;
@@ -145,7 +149,10 @@ Point ground(const Planet& p, const Chart& chart, double x, double z) {
     Sample s = sample(p, n);
     Point point{chart.toLocal(n * (p.radius + s.height)), s.wash, s.rock, s.height, s.heat, s.moisture,
                 s.dune, s.river};
-    if (s.latitude >= 0.) {
+    if (p.lunar) {
+        point.pigment=groundCover::lunarTint(s)/255.;
+        point.snow=0.f;
+    } else if (s.latitude >= 0.) {
         const auto cover = groundCover::surfaceAt(s);
         point.pigment = cover.color;
         point.snow = float(cover.snow);
@@ -427,6 +434,7 @@ WoodlandTree woodlandTree(const Planet& p,Vec n,const Sample& s,Habitat site,
                           double patch,double r,uint32_t seed) {
     using F=plants::TreeForm;
     using H=Habitat;
+    if (s.largeWorld && hash32(seed+11309u)/4294967296.>=s.canopy()) return {};
     Vec pt=n*p.radius;
     double grove=noise(pt/39.,p.seed+361u);
     double edge=.72*standEdge(p,pt,s,patch)+.28*grove;
@@ -500,7 +508,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
              int type, const ClearedPlants& cleared, PlantQuery* query=nullptr,
              std::vector<PlantRange>* ranges=nullptr, PerchSearch* perch=nullptr,
              VegetationSettings settings={},Cards* cards=nullptr) {
-    if (query && query->requested && int(query->requested>>46)/6!=type) return;
+    if (query && query->requested && int(query->requested>>scenery::layerShift(p))/6!=type) return;
     const Vec focus=unit(chart.toWorld(center));
     Vec search=focus;
     double searchRange=perch ? perch->distance : range;
@@ -554,6 +562,14 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             };
             Vec pt = n * p.radius;
             auto s = sample(p, n);
+            // The alpine pack includes flowering ground cover. Taper it
+            // out above the last meadows, leaving the summit scree intact.
+            if ((type==2 || type==4) && s.largeWorld && s.height>850.) {
+                // Follow the local tree line, allowing low scrub and flowers
+                // a little higher than trees in each climate.
+                double start=850.+3050.*std::min(1.,s.heat+.000091*(s.height-100.));
+                if (hash32(rng.n+47171u)/4294967296.<smooth(start,start+1000.,s.height)) return;
+            }
             if (s.dune >= .5) return; // open sand, also clear in the collision model
             Vec at = chart.toLocal(n * (p.radius + s.height));
             // Extra shoots belong to the same root, so clearing a clump
@@ -616,7 +632,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             }
             // Wind packs snow into the spaces between the larger rocks.
             // Only tiny decoration is hidden. Boulder contacts remain intact.
-            if (s.heat < .35 && s.height > 38.+143.*s.heat) {
+            if (s.heat < .35 && s.coverHeight() > 38.+143.*s.heat) {
                 if (!regional && (type==2 || type==4)) return;
                 if (type==0 && r<.957) return;
             }
@@ -633,6 +649,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
             // Feather the edge of the high-resolution detail band.
             double fade = 1. - smooth(reach * .64, reach, d);
             if (type == 3) {
+                if (!woodland && s.largeWorld && hash32(rng.n+11309u)/4294967296.>=s.canopy()) return;
                 // Deep roots survive on stable fans and along washes.
                 // Thin the canopy well before open dunes displace it.
                 if (p.basin && !woodland && s.heat>.44 && s.moisture<.32) {
@@ -644,7 +661,7 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                 // the melt line. Use world-space shelter rather than a hard
                 // cut across every valley at a single elevation.
                 bool cold=s.heat<.375;
-                double above=s.height-(42.+169.*s.heat);
+                double above=s.coverHeight()-(42.+169.*s.heat);
                 if (s.height < (habitat==Habitat::Mangrove?.16:.66) || (!woodland && fade < .08) ||
                     (!regional && ((s.heat<.16 && above< -13.) || (cold ? above>65. : s.height>110.))))
                     return;
@@ -753,14 +770,12 @@ void scatter(Mesh& m, const Planet& p, const Chart& chart, Vec center, double gr
                     if (margin && !dry)
                         field=.66*field+.34*standEdge(p,pt,s,patch);
                     if (s.height < -.75 && s.height > -20 && field > -.032 && d<55. && rng.get() < .42) {
-                        // The three components in swell.glsl can drop the sea
-                        // .185 m. Reserve another .095 m for curvature and
-                        // refraction, and budget a full blade length of lateral
-                        // travel (curl plus sway) projected onto the local up.
+                        // Budget the lowest trough on this shelf, refraction
+                        // and blade travel projected onto the local up.
                         double depth=-s.height;
                         Vec radial=chart.axes.local(n);
                         double tilt=sqrt(radial.x*radial.x+radial.z*radial.z);
-                        double room=(depth-.28)/(1.+tilt);
+                        double room=(depth-.10-ocean::amplitude(ocean::exposure(s),1.))/(1.+tilt);
                         // Dense kelp stands on the shelf, fine seagrass in
                         // shallow water, with younger plants in between.
                         bool kelp=rng.get()<smooth(.85,2.9,depth)*(.32+.45*smooth(.04,.49,field));
@@ -1058,7 +1073,9 @@ void firSilhouette(Mesh& mesh,const Chart& chart,Vec n,Vec at,double h,uint32_t 
         width=cross(up,width);
     }
 }
-double alpineHeight(const Sample& s,double facing,double shelter,double size,scenery::Random rng) {
+double alpineHeight(Sample s,double facing,double shelter,double size,scenery::Random rng) {
+    if (s.largeWorld && hash32(rng.n+11309u)/4294967296.>=s.canopy()) return 0.;
+    s.height=s.coverHeight();
     if(s.height<=43. || s.height>=344. || s.dune>.12 || s.river>.24 || facing<=.45) return 0.;
     // Basin rainfall is a poor predictor of available water on a mountain.
     // Seasonal melt and protected slopes support evergreens even above a
@@ -1094,7 +1111,7 @@ void scatterTrees(Mesh& m,const Planet& p,const Chart& chart,Vec center,const Cl
     const Vec focus=unit(chart.toWorld(center));
     const auto site=basin::region(p,chart.origin);
     auto stand=[&](int layer,Vec origin,double grid,double radius) {
-        if(query && query->requested && int(query->requested>>46)/6!=layer) return;
+        if(query && query->requested && int(query->requested>>scenery::layerShift(p))/6!=layer) return;
         const bool sheltered=layer==basinPines;
         if(perch) {origin=focus; radius=14.;}
         if(query) query->window(p,treeRange,8.,origin,radius);
@@ -1147,7 +1164,7 @@ void scatterTrees(Mesh& m,const Planet& p,const Chart& chart,Vec center,const Cl
                         if(h<.15) return;
                     }
                 } else {
-                    if(s.height<=43. || s.height>=344. || s.dune>.12) return;
+                    if(s.coverHeight()<=43. || s.coverHeight()>=344. || s.dune>.12) return;
                     h=alpineHeight(s,facing(),patch,r,rng);
                     if(!h) return;
                     snow=groundCover::snow(s);
@@ -1188,6 +1205,9 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
     // Spend the extra samples on middle-distance ridges. The three
     // contact-shadow rings stay at their original resolution.
     auto reach=[&](double step) {
+        // Keep only broad silhouettes beyond the last forest. At 2048 m
+        // spacing the square extends 98 km to each edge, beyond the haze.
+        if (step>64.) return 48;
         if(p.basin && !p.regional) {
             if(step==1.) return 120;
             if(step>=2 && step<=8) return 186;
@@ -1226,7 +1246,11 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                    std::abs(2 * (j - dz) + 1) < previousN - margin;
         };
         auto& tile=stream ? stream->tiles[std::ilogb(step)+3] : scratch;
-        const int edge=extent+1, side=edge*2+1;
+        // Give distant relief a fixed footprint in metres across LOD changes.
+        // Adjacent rings must sample the same taps at their shared vertices.
+        const int taps=!p.lunar && p.weathered && !replace && step>=2. && step<=16. ? int(16./step) : 0;
+        const int edge=extent+1+taps, side=edge*2+1;
+        const int halo=6+2*taps;
         const bool compatible=stream && tile.side==side &&
             fabs(cx-tile.x)<side*step && fabs(cz-tile.z)<side*step;
         const int sx=compatible ? int((cx-tile.x)/step) : 0;
@@ -1241,10 +1265,10 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
         auto point=[&](int i,int j)->Point& {return grid[(j+edge)*side+i+edge];};
         tile.hits=tile.misses=0;
         for (int j=-edge;j<=edge;++j) for (int i=-edge;i<=edge;++i) {
-            if (hole(i,j,6)) continue;
+            if (hole(i,j,halo)) continue;
             const int u=i+sx, v=j+sz;
             if (compatible && abs(u)<=edge && abs(v)<=edge &&
-                !hole(u+dx-tile.dx,v+dz-tile.dz,6)) {
+                !hole(u+dx-tile.dx,v+dz-tile.dz,halo)) {
                 ++tile.hits;
                 continue;
             }
@@ -1256,7 +1280,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
         // grazing light. Preserve the shared edge, waterline and collision
         // heights. Evaluate normals from the actual displaced triangles.
         std::vector<float> relief;
-        if (step==fineStep && !replace) {
+        if (!p.lunar && step==fineStep && !replace) {
             relief.resize(side*side);
             for (int j=-extent;j<=extent;++j) for (int i=-extent;i<=extent;++i) {
                 auto& v=point(i,j);
@@ -1270,12 +1294,48 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                 relief[(j+edge)*side+i+edge]=float(mask*depth);
             }
         }
+        if (taps) {
+            // The sandstone stair steps can all converge on one sample.
+            // Filter only unresolved convex ridges, not an entire cliff.
+            // Work on the display mesh, leaving saved ground and contacts
+            // unchanged. The fade starts beyond the longest build ray.
+            relief.resize(side*side);
+            for(int j=-extent-1;j<=extent+1;++j) for(int i=-extent-1;i<=extent+1;++i) {
+                if(hole(i,j,6)) continue;
+                const auto& v=point(i,j);
+                if(v.height<22. || v.dune>.4 || v.moisture>.56) continue;
+                double dist=std::max(fabs(cx+i*step-center.x),fabs(cz+j*step-center.z));
+                double fade=smooth(166.,346.,dist)*(1.-smooth(1810.,2290.,dist));
+                if(fade<=0.) continue;
+                auto fall=[&](int x,int z) {
+                    return v.height-point(i+x,j+z).height;
+                };
+                // A broad butte has support in at least half the directions.
+                // A blade has a large drop on both sides of its crest.
+                auto pairDrop=[&](int x,int z) {
+                    return std::min(fall(x,z),fall(-x,-z));
+                };
+                double width=std::max({pairDrop(taps,0),pairDrop(0,taps),
+                                      pairDrop(taps,taps)*.78,pairDrop(taps,-taps)*.78});
+                if(width<=3.) continue;
+                auto ring=[&](int r) {
+                    double axes=fall(r,0)+fall(-r,0)+fall(0,r)+fall(0,-r);
+                    double diag=fall(r,r)+fall(r,-r)+fall(-r,r)+fall(-r,-r);
+                    return (2.*axes+diag)/12.;
+                };
+                double cut=ring(taps);
+                if(taps>=2) cut=mix(cut,ring(taps/2),.48*(1.-smooth(915.,1350.,dist)));
+                double mask=fade*smooth(22.,54.,v.height)*(1.-smooth(.30,.56,v.moisture))
+                           *(1.-smooth(0.,.4,v.dune))*smooth(3.,20.,width);
+                relief[(j+edge)*side+i+edge]=-float(.82*mask*std::max(0.,cut));
+            }
+        }
         auto position=[&](int i,int j) {
             auto at=point(i,j).pos;
             if (!relief.empty()) at.y+=relief[(j+edge)*side+i+edge];
             return at;
         };
-        bool weathered = step >= .5 && step <= 16;
+        bool weathered = !p.lunar && step >= .5 && step <= 16;
         if (weathered)
             erode(&point(-extent,-extent),side,size,float(step),[&](int i,int j) {
                 return !hole(i-extent,j-extent,2);
@@ -1289,10 +1349,17 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                 }
                 auto v = point(i, j);
                 v.pos=position(i,j);
+                if(taps) v.height+=relief[(j+edge)*side+i+edge];
+                auto edgePoint=[&](int u,int w) {
+                    auto sample=point(u,w);
+                    sample.pos=position(u,w);
+                    if(taps) sample.height+=relief[(w+edge)*side+u+edge];
+                    return sample;
+                };
                 if (std::abs(i) == extent && j % 2)
-                    stitch(v,point(i,j-1),point(i,j+1));
+                    stitch(v,edgePoint(i,j-1),edgePoint(i,j+1));
                 if (std::abs(j) == extent && i % 2)
-                    stitch(v,point(i-1,j),point(i+1,j));
+                    stitch(v,edgePoint(i-1,j),edgePoint(i+1,j));
                 // Use both pairs of diagonals for a filtered normal. This avoids
                 // pinching at the crests of closely spaced sandstone shelves.
                 Vec z = position(i, j + 1) - position(i, j - 1),
@@ -1372,7 +1439,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
         // Project far groves onto the triangles in this ring. Interpolate
         // the existing samples to avoid square patches on the snowline and
         // avoid evaluating the terrain again for every distant tree.
-        if (p.basin && p.ocean && step>=2. && settings.treeScale()>0.) {
+        if (!p.lunar && p.basin && p.ocean && step>=2. && step<=64. && settings.treeScale()>0.) {
             const double scale=settings.treeScale(),woods=woodlandReach*scale;
             const double range=std::min(alpineReach*scale,step*(extent+3)*1.5);
             const double inner=std::max(treeRange,step*(previousN*.46-3.));
@@ -1419,6 +1486,8 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
                     };
                     Sample s{field(&Point::height),0.,0.,field(&Point::heat),field(&Point::moisture),
                              field(&Point::river),field(&Point::dune)};
+                    s.largeWorld=p.largeWorld();
+                    s.biomeMask=p.biomeMask;
                     auto pigment=[&]() {
                         // The same triangle interpolation as the ground
                         // vertex shader. No extra procedural height samples.
@@ -1488,6 +1557,7 @@ void groundRings(Mesh& mesh,const Planet& p,const Chart& chart,Vec center,double
 
 WildHit wildPlant(const Planet& planet, const Chart& chart, Vec eye, Vec origin, Vec ray,
                   double limit, const ClearedPlants& cleared, uint64_t requested, VegetationSettings settings) {
+    if (planet.lunar) return {};
     if (requested && !((origin-eye).length2()<=editReach*editReach)) return {};
     if (!requested && (!(limit>0.) || !(ray.length2()>1.e-12))) return {};
     ray=unit(ray);
@@ -1505,7 +1575,7 @@ WildHit wildPlant(const Planet& planet, const Chart& chart, Vec eye, Vec origin,
 }
 
 WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared, Vec* rootDirection) {
-    if (!p.ocean) return {};
+    if (p.lunar || !p.ocean) return {};
     Chart chart{northFrame(unit(ground)),ground};
     PerchSearch perch;
     Mesh scratch;
@@ -1546,21 +1616,24 @@ WildHit treePerch(const Planet& p, Vec ground, const ClearedPlants& cleared, Vec
 void RiverMask::build(const Planet& p, const Chart& chart, Vec center) {
     auto snap=[](double v) { return (floor(v/spacing)+.5)*spacing; };
     region={snap(center.x),snap(center.z),1./(size*spacing)};
-    if (!p.ocean || !p.continents) {
+    if (p.lunar || !p.ocean) {
         values.fill(0);
+        shelf.fill(0);
         return;
     }
     for (int j=0; j<size; ++j) for (int i=0; i<size; ++i) {
         Vec point{region.x+(i+.5-size*.5)*spacing,0.,region.y+(j+.5-size*.5)*spacing};
-        auto s=sample(p,unit(chart.toWorld(point)));
+        point.y=sqrt(std::max(0.,p.radius*p.radius-point.length2()));
+        auto s=sample(p,unit(chart.axes.world(point)));
         values[j*size+i]=uint8_t(255.*s.river+.5);
+        shelf[j*size+i]=uint8_t(255.*ocean::exposure(s)+.5);
     }
 }
 
 // Check actual windward relief at sparse planet-fixed sites. This runs
 // on the terrain worker and is independent of view angle, zoom and time.
 static void ridgeWeather(const Planet& p, Vec focus, std::vector<RidgeSite>& sites) {
-    if(!p.ocean) return;
+    if(p.lunar || !p.ocean) return;
     scenery::scatterCells(p,focus,237.,3460.,12,
         [&](Vec up,double,double,double r,scenery::Random) {
             const auto s=sample(p,up);
@@ -1683,6 +1756,9 @@ static void groupPlants(Landscape& scene) {
 Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants& cleared,VegetationSettings settings,
                          LandscapeStream* stream) {
     if (stream) stream->prepare(p,chart);
+    // The extended terrain rings never increase the tree budget. Even
+    // silhouettes stop at 1.25 km for woods and 3.52 km for alpine pines.
+    if(p.largeWorld()) settings.treeVisibility=std::min(settings.treeVisibility,100);
     Landscape result{chart, center, {}, {}};
     Mesh& mesh = result.terrain;
     auto climate = sample(p, unit(chart.toWorld(center)));
@@ -1697,17 +1773,19 @@ Landscape buildLandscape(Planet p, Chart chart, Vec center, const ClearedPlants&
         groundRings(part,p,chart,center,first,last,cleared,result.ranges,settings,stream,stream ? &result.cards : nullptr);
         return result;
     };
-    auto distantRings=std::async(std::launch::async,rings,8.,64.,129000);
+    auto distantRings=std::async(std::launch::async,rings,8.,p.largeWorld() ? 2048. : 64.,p.largeWorld() ? 179000 : 129000);
     auto middleRings=std::async(std::launch::async,rings,2.,4.,95000);
     result.rivers.build(p,chart,center);
     ridgeWeather(p,unit(chart.toWorld(center)),result.ridges);
     auto cards=stream ? &result.cards : nullptr;
     groundRings(mesh,p,chart,center,fineStep,1.,cleared,result.plants,settings,stream,cards);
-    weatheredRock(mesh, p, chart, center);
-    scatter(mesh, p, chart, center, 1.05, 35, 0, cleared);
-    scatter(mesh, p, chart, center, scenery::boulderGrid, 171, scenery::boulderLayer, cleared);
-    scatter(mesh, p, chart, center, 3.7, 108, 2, cleared, nullptr, &result.plants,nullptr,settings);
-    if (p.ocean) {
+    if (!p.lunar) {
+        weatheredRock(mesh, p, chart, center);
+        scatter(mesh, p, chart, center, 1.05, 35, 0, cleared);
+        scatter(mesh, p, chart, center, scenery::boulderGrid, 171, scenery::boulderLayer, cleared);
+        scatter(mesh, p, chart, center, 3.7, 108, 2, cleared, nullptr, &result.plants,nullptr,settings);
+    }
+    if (!p.lunar && p.ocean) {
         scatterTrees(mesh,p,chart,center,cleared,nullptr,&result.plants,nullptr,settings,cards);
         scatter(mesh, p, chart, center, .66, grassRange, 4, cleared, nullptr, &result.plants,nullptr,settings,cards);
     }

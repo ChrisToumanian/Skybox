@@ -29,7 +29,7 @@ class RegionIndex {
     }
     static double width(size_t level) { return double(256u << level); }
     static uint64_t key(int x, int y, int z) {
-        // At the smallest cell width even a 510 km coordinate fits in 12 signed bits.
+        // At 256 metres per cell, Earth-scale coordinates fit in 16 signed bits.
         return uint16_t(x) | uint64_t(uint16_t(y)) << 16 | uint64_t(uint16_t(z)) << 32;
     }
     static int cell(double x, double w) { return int(std::floor(x / w)); }

@@ -4,6 +4,7 @@ float bedNoise(vec3 p) {
     return mix(strata(p),.5,smoothstep(.43,1.38,cell));
 }
 float rockNoise(vec3 p) {
+    if(radius>500000.) return .58*strata(p)+.28*strata(p.yzx*2.)+.14*strata(p.zxy*4.);
     return .58*strata(p)+.28*strata(p.yzx*2.09)+.14*strata(p.zxy*4.32);
 }
 
@@ -55,7 +56,7 @@ bool reliefGround(out float weight,out vec4 layerColor) {
         weight=mix(max(rock,flats),.96,smoothstep(.22,.91,sandCover))
               *smoothstep(15.,67.,dist)*(1.-smoothstep(2370.,3480.,dist))
               *(1.-smoothstep(.06,.55,river));
-        world=worldOrigin+worldX*pos.x+worldY*pos.y+worldZ*pos.z;
+        world=strataOrigin+mat3(worldX,worldY,worldZ)*pos;
         // Only the fine wind ripples need a preferred orientation. Use
         // the same local wind frame as the near sand for those.
         vec3 here=vec3(pos.xz,1.);
@@ -199,7 +200,7 @@ bool reliefGround(out float weight,out vec4 layerColor) {
         } else {
             vec3 face=world+vec3(strata(world*.21),strata(world*.18),dust)*1.85;
             // Stretch joints vertically, following the planet's local up.
-            vec3 fault=face-.56*normalize(world)*h;
+            vec3 fault=face-.56*normalize(worldOrigin+mat3(worldX,worldY,worldZ)*pos)*(bedHeight-32.);
             crack=rockNoise(fault*1.19);
             stone=rockNoise(face*.42);
             grit=rockNoise(world*.77);

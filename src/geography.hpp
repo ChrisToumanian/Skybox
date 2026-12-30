@@ -135,11 +135,11 @@ public:
 
     // Rivers are cut down to the same water surface as estuaries and seas.
     // Distance is measured to the channel center, not a map-only overlay.
-    double valley(Vec n, Vec local, double radius, double& height) const {
+    double valley(Vec n, Vec local, double radius, double& height, double* relief=nullptr) const {
         auto& reaches=nearby[bin(cell(n.x),cell(n.y),cell(n.z))];
         if (reaches.empty()) return 0;
         Vec bend{noise(n*96,seed+311),noise(n*96,seed+312),noise(n*96,seed+313)};
-        Vec p=unit(n+bend*.005+local*(.46/radius));
+        Vec p=unit(n+bend*.005+local*((relief ? .08 : .46)/radius));
         double width=0, best=1;
         for (int i : reaches) {
             auto& r=rivers[i];
@@ -151,6 +151,12 @@ public:
         double d=sqrt(best)*radius;
         width=std::clamp(width*radius,9.,208.);
         double bank=std::clamp(radius*.008,70.,600.);
+        // Lower the regional relief over the surrounding watershed, well
+        // before carving the final few metres of bank at the waterline.
+        if (relief) {
+            const double reach=std::min(.012*radius,6500.+7.*(*relief));
+            *relief *= smooth(width,width+reach,d);
+        }
         double influence=1-smooth(width*.6,width+bank,d);
         if (influence<=0) return 0;
         double bed=mix(-4.5,2.,smooth(.35,1.36,d/width));

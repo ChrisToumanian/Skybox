@@ -1,10 +1,13 @@
 #version 330 core
+#include "cloud_light.glsl"
 in vec2 uv;
 uniform vec3 rightDir,upDir,front,sun;
-uniform int highBasin,reliefWorld;
+uniform int highBasin,reliefWorld,diffuseOnly;
 uniform float cloudSeed,basinAir;
 uniform vec3 eastB,upB,southB;
-uniform float scale,aspect;
+uniform float scale,aspect,horizonDip;
+uniform vec3 skyUp;
+uniform vec3 flightBand;
 uniform vec3 principal;
 uniform sampler2D grain,cloudMap;
 out vec4 color;
@@ -13,8 +16,9 @@ uniform sampler2D forecastMap;
 uniform vec3 forecastGrid;
 uniform float forecastMix;
 uniform vec3 climate,weather;
-uniform vec3 planetDir,meteorHead,meteorTrail;
+uniform vec3 meteorHead,meteorTrail;
 uniform float meteorPower,convection;
+#include "solar.glsl"
 
 vec2 forecast(vec2 offset) {
     vec4 pair=textureLod(forecastMap,.5+(forecastGrid.xy+offset)*forecastGrid.z,0.);
@@ -29,9 +33,19 @@ float bank(vec2 p, float lod, float shower, float cover){
 
 vec4 cumulus(vec3 ray,float y,float facing,vec3 air,out float rainVeil){
     rainVeil=0.;
-    if(ray.y<-.12 || (y<.017 && forecastMix<0.))return vec4(0.);
-    // Compress the far end of the layer into the horizon haze.
-    vec2 slope=ray.xz*inversesqrt(y*y+.014);
+    if(y<-.08)return vec4(0.);
+    // Project the cloud base onto its sphere. Keep the weather field
+    // stationary while the visible horizon drops away during ascent.
+    // Use the stable near-vertical form of the positive exit root.
+    float deck=max(.0001,mix(flightBand.x,flightBand.y,.28));
+    float eyeR=min(inversesqrt(max(.0001,1.-horizonDip*horizonDip)),1.+.90*deck);
+    float mu=dot(ray,skyUp);
+    float b=eyeR*mu;
+    float c=(1.+deck-eyeR)*(1.+deck+eyeR);
+    float root=sqrt(max(0.,b*b+c));
+    float run=(b>=0. ? c/max(.00001,root+b) : root-b)/deck;
+    vec2 slope=(ray-mu*skyUp).xz*run;
+    slope*=inversesqrt(1.+.014*dot(slope,slope));
     vec2 wind=phase*vec2(.00112,.00039);
     vec2 base=slope*.142+vec2(.431,.297)+wind;
     // Warp the whole column together, so its edge stays continuous at low angles.
@@ -44,10 +58,13 @@ vec4 cumulus(vec3 ray,float y,float facing,vec3 air,out float rainVeil){
     vec2 reach=slope*.32;
     vec2 local=forecastMix<0. ? vec2(baseRain,coverage) : forecast(reach+.12*rolling+.052*fray);
     float shower=local.x;
-    if(forecastMix>=0. && y<.52) {
-        vec2 mid=reach*.67;
-        float core=max(.83*shower,forecast(mid).r);
-        core=max(core,.78*forecast(reach*.36).r);
+    if(y<.52) {
+        // Uniform storm weather has no forecast map, but still has rain shafts.
+        float core=shower;
+        if(forecastMix>=0.) {
+            core=max(.83*shower,forecast(reach*.67).r);
+            core=max(core,.78*forecast(reach*.36).r);
+        }
         if(core>.018) {
             // Vertical streaks lean with the low-level wind and fray into
             // thinner strands. Wrap each frequency around the compass.
@@ -60,12 +77,14 @@ vec4 cumulus(vec3 ray,float y,float facing,vec3 air,out float rainVeil){
             float density=smoothstep(.23,.78,.65*veil.x+.23*strands+.12*(gust.x+.5));
             // Let strong cores disappear into the valley haze. In drier
             // margins the lighter shafts evaporate higher above the ground.
-            float foot=ray.y+.074*gust.x+.035*(veil.y-.5)-.043*(1.-core);
-            rainVeil=smoothstep(.018,.86,core)*(.48+.30*density)
-                    *smoothstep(-.065,.055,foot)*(1.-smoothstep(.20,.52,y));
+            float foot=y+.089*core+.054*gust.x+.025*(veil.y-.5)-.043*(1.-core);
+            float detail=smoothstep(.016,.19,y);
+            float curtain=mix(.74,.47+.36*density,detail);
+            rainVeil=smoothstep(.018,.86,core)*curtain
+                    *smoothstep(-.065,.055,foot)*(1.-smoothstep(.12,.50,y));
         }
     }
-    if(y<.017)return vec4(0.);
+    if(y<-.048)return vec4(0.);
     float relief=dot(rolling,vec2(.106,.32))+dot(fray,vec2(.09,.138));
     // Sheet-like stratocumulus in stable air. Strong updrafts build taller
     // sunlit columns that fan out along the wind above dark rain cores.
@@ -83,9 +102,8 @@ vec4 cumulus(vec3 ray,float y,float facing,vec3 air,out float rainVeil){
     // Small, time-independent offsets hide residual slicing during a pan.
     float jitter=textureLod(grain,(ray.xz+.42*ray.y)*3.1,0.).r-.5;
     float noon=climate.y;
-    vec3 shade=mix(vec3(.407,.318,.471),vec3(.517,.612,.732),noon);
-    vec3 light=mix(mix(vec3(1.,.636,.518),vec3(1.,.893,.652),facing),
-                   vec3(1.,.995,.976),noon);
+    vec3 shade=cloudShade(noon);
+    vec3 light=cloudSun(noon,facing);
     shade*=1.-.24*rise-.15*sheets;
     vec3 scattered=vec3(0.);
     float cover=0.;
@@ -108,73 +126,65 @@ vec4 cumulus(vec3 ray,float y,float facing,vec3 air,out float rainVeil){
         float exposed=smoothstep(.03,.86,z);
         float lit=.079+.54*exposed+.49*direct+.25*relief;
         lit+=.27*rise*(exposed-.41)+.21*facing*direct*smoothstep(-.15,.27,extent);
-        vec3 source=mix(shade,light,clamp(lit,0.,1.));
-        source=mix(source,vec3(.16,.207,.288),shower*(.8-.37*exposed));
-        float rim=4.*shower*(1.-shower)*direct*exposed;
-        source+=vec3(.29,.183,.087)*rim*(.4+.6*facing);
+        vec3 source=cloudScattering(shade,light,lit,shower,exposed,direct,facing);
         float alpha=density*(.39-.053*y);
         scattered+=(1.-cover)*alpha*source;
         cover+=(1.-cover)*alpha;
         if(cover>.988)break;
     }
     scattered=mix(scattered,cover*air,.57*(1.-smoothstep(.018,.245,y)));
-    float fade=smoothstep(.017,.139,y);
+    float fade=smoothstep(-.048,.095-.046*shower,y);
     return vec4(scattered,cover)*fade;
 }
-uniform vec3 celestialX,celestialY,celestialZ;
-// Three-dimensional cells keep stars fixed on the sphere across the poles
-// and across the map seam. Vary both the size and temperature of the stars.
-vec3 stars(vec3 p,float threshold,float radius){
-    vec3 cell=floor(p);
-    vec3 h=fract(cell*vec3(.1031,.1030,.0973));
-    h+=dot(h,h.yxz+33.33);
-    h=fract((h.xxy+h.yxx)*h.zyx);
-    float seed=fract(dot(h,vec3(17.1,41.6,79.)));
-    vec3 offset=fract(p)-(.22+.56*h);
-    float d=dot(offset,offset)/(radius*radius);
-    float power=smoothstep(threshold,1.,seed);
-    vec3 tint=mix(vec3(.63,.81,1.),vec3(1.,.83,.65),h.y);
-    return tint*power*(exp(-d*2.1)+.077*exp(-d*.34));
-}
-vec3 galaxy(vec3 dir){
-    vec2 uv=dir.xy*.33+dir.z*vec2(.31,-.23);
-    vec2 clouds=textureLod(cloudMap,uv,1.).rg-.5;
-    vec2 dust=textureLod(cloudMap,uv*4.+clouds*.16,.55).rg-.5;
-    float b=dot(dir,normalize(vec3(.62,.65,-.38)))+clouds.x*.12+dust.y*.037;
-    float band=exp(-abs(b)*9.)*(.66+clouds.y*.76+dust.x*.51);
-    band*=1.-.64*exp(-abs(b+dust.x*.033)*86.);
-    vec3 glow=mix(vec3(.072,.103,.18),vec3(.196,.134,.126),.5+clouds.x);
-    return glow*band+stars(dir*144.,.953,.18)*.84
-                     +stars(dir*257.,.939,.21)*.38
-                     +stars(dir*374.,.93-band*.19,.21)*(.19+.31*band);
-}
-// Coordinates anchored to the lunar disc, so the markings follow the
-// moon through the sky and never crawl as the camera turns.
-vec3 lunarSurface(vec3 ray){
-    vec3 east=normalize(cross(celestialY,sun));
-    vec3 north=cross(east,-sun);
-    vec2 p=vec2(dot(ray,east),dot(ray,north))/.0192;
-    float z=sqrt(max(0.,1.-dot(p,p)));
-    vec2 q=p*(1.12-.20*z);
-    vec2 rock=textureLod(cloudMap,q*.227+vec2(.14,.39),1.).rg;
-    float seas=smoothstep(.41,.64,rock.r+.23*(rock.g-.5));
-    float dust=textureLod(grain,(q*12.+83.)/256.,0.).r;
-    float stone=.97-.29*seas+.082*(dust-.5);
-    for(int i=0;i<11;i++){
-        vec3 seed=fract(vec3(7.13,17.71,3.59)*(float(i)+1.)*vec3(.363,.273,.732));
-        vec2 center=1.68*(seed.xy-.5);
-        float d=length(q-center)-(.045+.13*seed.z);
-        stone-=.16*(1.-smoothstep(-.062,.02,d));
-        stone+=.085*(1.-smoothstep(.0,.062,abs(d)));
+// Sky observation uses the same local axes and atlas as the full sphere.
+// The paired world resolves as a disc even at noon. Other planets shine
+// as tinted points at night, attenuated by the same cloud layer as stars.
+vec3 solarSky(vec3 behind,vec3 ray,float pixel,float transmission,float day){
+    if(diffuseOnly!=0 || transmission<=0.)return behind;
+    vec3 c=behind;
+    for(int i=solarPaired;i<solarCount;++i){
+        c+=solarBeacon(i,ray,pixel)*transmission*(1.-day);
     }
-    return vec3(.913,.936,.966)*stone*(.71+.29*z-.067*p.x);
+    if(solarPaired!=0 && solarCount>0 && dot(ray,solarCenter[0])>0.){
+        OrbitDisc moon=orbitDisc(solarCenter[0],solarInfo[0].x,ray,pixel);
+        if(moon.impact<20.){
+            float facing=dot(normalize(orbitSun-solarCenter[0]),-normalize(solarCenter[0]));
+            c+=solarTint[0]*.136*transmission*(1.-day)*smoothstep(-1.,.8,facing)*exp(-moon.impact*.236);
+        }
+        if(moon.coverage>0.){
+            vec3 lit=solarSurface(0,moon,ray,pixel);
+            c=mix(c,lit*(1.-.54*day)+behind*(.89*day),transmission*moon.coverage);
+        }
+    }
+    return c;
 }
 void main(){
     vec2 xy=(uv*2.-1.+principal.xy)*vec2(aspect,1.)*scale;
     vec3 ray=normalize(front+rightDir*xy.x+upDir*xy.y);
-    float angularPixel=length(dFdy(ray));
-    float y=max(ray.y,0.);
-    float angle=length(ray-sun);
+    float angularPixel=max(.000001,max(length(dFdx(ray)),length(dFdy(ray))));
+    float sunRange=length(orbitSun);
+    vec3 solarDir=sunRange>0.?orbitSun/sunRange:sun;
+    float angle=length(ray-solarDir);
+    float angularSize=sunRange>0.?orbitSizes.x/sunRange:.0125;
+    float edge=max(angularSize*.134,angularPixel*.64);
+    float disc=1.-smoothstep(angularSize-edge,angularSize+edge,angle);
+    if(solarRock(activeInfo)){
+        // Airless bodies have no daytime sky dome, drifting cirrus or rain.
+        vec3 space=vec3(.004,.005,.010);
+        if(diffuseOnly==0){
+            space+=galaxy(ray,angularPixel);
+            float radial=max(0.,angle/max(.0001,angularSize)-1.);
+            space+=vec3(1.,.73,.45)*(.76*exp(-radial*3.8)+.26*exp(-radial*.85)+.072*exp(-radial*.19));
+            space=mix(space,vec3(1.,1.,.925),disc);
+            space=solarSky(space,ray,angularPixel,1.,0.);
+        }
+        color=vec4(space,1.);
+        return;
+    }
+    // Measured from the sphere tangent at this eye, including when the
+    // camera orbits high above a small world. Carry the sky past the limb.
+    float elevation=(dot(ray,skyUp)+horizonDip)/(1.+horizonDip);
+    float y=max(elevation,0.);
     float warmth=pow(max(dot(ray,sun),0.),3.);
     vec3 horizon=mix(vec3(.98,.637,.555),vec3(1.,.769,.48),warmth);
     vec3 sky=mix(horizon,vec3(.91,.687,.677),smoothstep(.0,.26,y));
@@ -199,11 +209,13 @@ void main(){
     // High wind shears the ice layer into thin, curling cirrus ribbons.
     vec2 comb=drift*vec2(1.64,5.22)+vec2(veil.x,layer.x)*vec2(.11,.43);
     float ice=textureLod(cloudMap,comb,.85).g;
-    float silk=wisps*(.124+.27*smoothstep(.26,.79,ice))*(1.-.48*baseRain);
+    float localDeck=1.-smoothstep(.003,.30,flightBand.z);
+    float silk=wisps*(.124+.27*smoothstep(.26,.79,ice))*(1.-.48*baseRain)*localDeck;
     sky=mix(sky,mix(vec3(1.,.71,.57),vec3(.875,.926,.998),climate.y),silk);
     float rainVeil;
-    vec4 cloud=cumulus(ray,y,warmth,sky,rainVeil);
-    cloud*=1.-.86*dry*(1.-smoothstep(.12,.61,max(weather.x,rainVeil)));
+    vec4 cloud=cumulus(ray,elevation,warmth,sky,rainVeil);
+    cloud*=localDeck*(1.-.86*dry*(1.-smoothstep(.12,.61,max(weather.x,rainVeil))));
+    rainVeil*=localDeck;
     sky=sky*(1.-cloud.a)+cloud.rgb;
     float visible=1.-cloud.a*.91;
     // Aerosol and skylight opposite the setting sun above a dense skyline.
@@ -213,15 +225,13 @@ void main(){
     opal=mix(opal,vec3(.701,.944,.976),smoothstep(.044,.39,y));
     sky=mix(sky,opal,evening*(.967-.072*cloud.a));
     sky+=visible*(vec3(.238,.20,.143)*exp(-angle*9.)+.52*exp(-angle*38.));
-    sky=mix(sky,vec3(1.,1.,.965),visible*(1.-smoothstep(.0105,.0145,angle)));
+    // Keep the broad glow, but never project the sun, moon or stars
+    // themselves onto a mountain through the aerial perspective pass.
+    if(diffuseOnly==0) sky=mix(sky,vec3(1.,1.,.965),visible*disc);
     vec3 night=mix(vec3(.108,.164,.27),vec3(.015,.026,.086),smoothstep(0.,.55,y));
-    if(climate.x<1. && y>0.){
-        vec3 dir=vec3(dot(ray,celestialX),dot(ray,celestialY),dot(ray,celestialZ));
-        night+=galaxy(dir)*smoothstep(.0,.22,y);
-        float size=max(.0021,angularPixel*1.12);
-        float planet=length(ray-planetDir)/size;
-        vec3 glow=vec3(1.,.69,.414)*(1.86*exp(-planet*planet)+.33*exp(-.14*planet*planet)
-                    +.068*exp(-.008*planet*planet));
+    if(diffuseOnly==0 && climate.x<1. && y>0.){
+        night+=galaxy(ray,angularPixel)*smoothstep(.0,.22,y);
+        vec3 glow=vec3(0.);
         if(meteorPower>0. && dot(ray,meteorHead)>.92){
             vec3 q=ray-meteorHead;
             float along=dot(q,meteorTrail);
@@ -236,11 +246,9 @@ void main(){
         }
         night+=glow*smoothstep(.016,.164,y);
     }
-    float moon=length(ray+sun);
-    night+=vec3(.73,.855,1.)*.15*exp(-moon*11.);
-    if(moon<.0202 && climate.x<1.)
-        night=mix(night,lunarSurface(ray),1.-smoothstep(.0182,.0202,moon));
-    sky=mix(mix(night,vec3(.066,.094,.167),cloud.a*.92),sky,climate.x);
+    sky=mix(mix(night,nightCloud,cloud.a*.92),sky,climate.x);
+    float transmission=(1.-cloud.a)*(1.-silk)*smoothstep(-.02,.08,elevation);
+    sky=solarSky(sky,ray,angularPixel,transmission,climate.x);
     if(reliefWorld!=0){
         // Cloud undersides stay cool except where the low sun grazes them.
         float grazing=(1.-climate.y)*climate.x*(1.-weather.x);

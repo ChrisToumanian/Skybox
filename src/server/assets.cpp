@@ -1,4 +1,5 @@
 #include "assets.hpp"
+#include "solar.hpp"
 #include <stdexcept>
 
 namespace skybox {
@@ -41,8 +42,10 @@ AssetHost::AssetHost() {
     std::istringstream config(run("host.world()"));
     if (!(config >> planet.seed >> planet.radius >> port >> bind >> maxPlayers >> planet.walk >>
           planet.sprint >> planet.ocean >> planet.dayMinutes >> planet.hour >> planet.weather >>
-          planet.avatars >> allowFlight >> allowTeleport >> planet.climate >> planet.basin >> planet.weathered))
+          planet.avatars >> allowFlight >> allowTeleport >> planet.climate >> planet.basin >> planet.weathered >> planet.allBiomes))
         throw std::runtime_error("Invalid world settings");
+    homeDefaults=planet;
+    planet=bodyPlanet(planet,0);
     name = run("host.world(True)");
     if (!name.empty() && !validWorldName(name))
         throw std::runtime_error("Invalid world_name in world.yaml");
@@ -83,11 +86,15 @@ std::string AssetHost::scanAssets() {
     }
     return result;
 }
-bool AssetHost::saveSeed(uint32_t current, uint32_t next, const std::string& newName) {
+bool AssetHost::saveSeed(uint32_t current, uint32_t next, const std::string& newName, int radius, int allBiomes) {
     // Only the restricted filename alphabet is allowed into this expression.
     if (!validWorldName(newName) || (!name.empty() && !validWorldName(name))) return false;
+    if (!radius) radius = int(planet.radius);
     auto result=run("host.save_seed(" + std::to_string(current) + "," + std::to_string(next) +
-                    ",'" + name + "','" + newName + "')");
+                    ",'" + name + "','" + newName + "'," +
+                    std::to_string(int(planet.radius)) + "," + std::to_string(radius) + "," +
+                    std::to_string(int(planet.allBiomes)) + "," +
+                    std::to_string(allBiomes<0 ? int(planet.allBiomes) : allBiomes) + ")");
     if (result!="ok") return false;
     name=newName;
     return true;

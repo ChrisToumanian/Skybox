@@ -81,9 +81,13 @@ struct TerrainEdit {
     double radius = 8., level = 0.; // Metres. Flatten uses altitude above sea level.
 };
 struct TerrainLayer;
+constexpr int minPlanetRadius = 500, defaultPlanetRadius = 45000;
+constexpr double maxPlanetRadius = 6378137.; // WGS 84 equatorial radius, metres
+constexpr int maxNewRadius = 637813; // Legacy Earth-size saves remain readable.
+constexpr double maxObjectDistance = maxPlanetRadius + 16000.;
 struct Planet {
     uint32_t seed = 3081991;
-    double radius = 45000;
+    double radius = defaultPlanetRadius;
     double walk = 4.4, sprint = 6.4;
     bool ocean = true;
     double dayMinutes = 45, hour = 6.55;
@@ -98,6 +102,24 @@ struct Planet {
     bool earlyRelief = false; // First global relief preview, before rolling lowlands.
     bool study = false; // Offline reference composition only. Never loaded from a save.
     bool weathered = false; // Fracturing and solid outcrops on new relief worlds only.
+
+    bool legacyRanges = false; // First Earth preview. Keep positions on their original ground.
+
+    bool oldGroupedRanges = false; // Ranges 2, before basin walls and foothills.
+    int bodyIndex=0;
+    bool allBiomes=true, lunar=false;
+    double homeRadius=0.;
+    uint32_t systemSeed=0;
+    int biomeMask=0;
+    bool basinRanges() const { return groupedRanges() && !oldGroupedRanges; }
+
+    bool largeWorld() const { return radius > 500000.; }
+    bool groupedRanges() const {
+        return largeWorld() && weathered && climate && basin && !regional && !earlyRelief && !legacyRanges;
+    }
+    double altitudeLimit() const { return largeWorld() ? 14000. : 500.; }
+    double cameraFar() const { return largeWorld() ? 125000. : 6500.; }
+    double flightLimit() const { return largeWorld() ? 12000. : 440.; }
 };
 // Existing copies (including landscape workers) retain the previous surface.
 bool applyTerrain(Planet&, const TerrainEdit&);
@@ -105,6 +127,9 @@ bool applyTerrain(Planet&, const TerrainEdit&);
 bool sceneryCleared(const Planet&, Vec unitDirection);
 // Mask-only edits leave the raw terrain sample cache valid.
 bool sameElevation(const std::shared_ptr<const TerrainLayer>&,const std::shared_ptr<const TerrainLayer>&);
+inline double lunarRelief(const Planet& p) {
+    return std::clamp(p.radius*.047,23.,220.);
+}
 inline double hourAt(const Planet& p, double seconds) {
     return std::fmod(p.hour + (p.dayMinutes > 0 ? seconds * .4 / p.dayMinutes : 0.), 24.);
 }
@@ -113,6 +138,18 @@ struct Sample {
     double heat = 0, moisture = 0, river = 0, dune = 0;
     double latitude = -1; // Absolute sine of latitude. Negative on classic maps.
     double maritime = 0; // Coastal exposure, independent of local elevation.
+    // Physical height stays in metres for collision, coastlines and water.
+    // Only the vegetation/snow bands use an equivalent local relief height.
+    bool largeWorld = false;
+    int biomeMask=0;
+    static double reliefBand(double h) { return h>24. ? 24.+(h-24.)/22. : h; }
+    double coverHeight() const { return largeWorld ? reliefBand(height) : height; }
+    double canopy() const {
+        if (!largeWorld) return 1.;
+        const double base=std::min(1.,heat+.000091*std::max(0.,height-100.));
+        const double line=650.+3220.*base;
+        return 1.-smooth(line-440.,line,height);
+    }
 };
 // Ordinals are stable pack bits. The same ecotones drive the map, ground
 // material and wildlife. Placement consumes just the dominant habitat.
@@ -134,12 +171,21 @@ inline Habitat classicHabitat(const Sample& s) {
     if (s.heat>.68 && s.moisture>.58) return Habitat::Jungle;
     return s.moisture>.55 ? Habitat::Forest : Habitat::Meadow;
 }
-template<class Fn> inline void visitHabitats(const Sample& s,Fn emit) {
+template<class Fn> inline void visitHabitats(const Sample& s,Fn output) {
     using H=Habitat;
+    auto emit=[&](H biome,double weight) {
+        if (s.biomeMask && !(s.biomeMask & (1<<int(biome)))) {
+            // Use one consistent substitution per climate, including ecotones.
+            int i=(int(biome)*7+3)%habitatCount;
+            while (!(s.biomeMask & (1<<i))) i=(i+1)%habitatCount;
+            biome=H(i);
+        }
+        output(biome,weight);
+    };
     if (s.latitude<0.) { emit(classicHabitat(s),1.); return; }
     // Hand the remaining fraction of a patch to each successive layer.
     // Narrow coastal and mountain habitats sit on top of regional belts.
-    const double t=s.heat, h=s.height, m=s.moisture;
+    const double t=s.heat, h=s.coverHeight(), m=s.moisture;
     double left=1.;
     auto cover=[&](H id,double amount) {
         if (amount>0.) { emit(id,left*amount); left*=1.-amount; }

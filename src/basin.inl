@@ -317,7 +317,7 @@ struct Relief {
 // The old basin preview has its own save version. New lookouts are
 // discovered by sampling and have no influence on world generation.
 static std::optional<Frame> viewpoint(const Planet& p) {
-    if(!p.basin) return {};
+    if(!p.basin || p.lunar) return {};
     if(!p.regional) return survey(p);
     if(atlas(p).sites.empty()) return {};
     return atlas(p).sites.front().frame;
@@ -330,13 +330,13 @@ Body lookout(const Planet& p) {
     return {*frame,frame->y*walkRadius(p,frame->y)};
 }
 std::optional<Frame> region(const Planet& p,Vec world) {
-    if(p.basin && p.regional) {
+    if(!p.lunar && p.basin && p.regional) {
         if(auto* site=atlas(p).find(unit(world),p.radius,2900.)) return site->frame;
     }
     return {};
 }
 bool openFloor(const Planet& p,Vec world) {
-    if (!p.regional) return false;
+    if (p.lunar || !p.regional) return false;
     if (const auto* site=atlas(p).find(unit(world),p.radius,1350.)) {
         auto at=site->frame.local(world);
         return at.z> -874. && at.z<235. && fabs(at.x)<622.;

@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "solar.hpp"
 #include <map>
 #include <string_view>
 #include "forms.hpp"
@@ -244,6 +245,28 @@ struct Ui::Brand {
 namespace {
 constexpr DWORD ivory = 0xfff7f8f9, muted = 0xffc6cace, accent = 0xffffc283, dark = 0xff191b1e;
 constexpr const char* weatherNames[] = {"Auto","Clear","Rain","Storm","Fog","Dust"};
+// Logarithmic steps give the original small worlds enough room on the
+// track. Stable stops let another resolution reselect exactly the same save.
+// Extend below 4 km without changing any existing seed/radius pairs.
+constexpr int originalMinimum = 4000, smallSteps = 72, sizeSteps = smallSteps+256;
+double sizePosition(int radius) {
+    if (radius < originalMinimum)
+        return smallSteps * std::log(double(radius)/minPlanetRadius) /
+               (sizeSteps * std::log(double(originalMinimum)/minPlanetRadius));
+    return (smallSteps + 256.*std::log(double(radius)/originalMinimum)/std::log(double(maxNewRadius)/originalMinimum))/sizeSteps;
+}
+int sizeAt(double position) {
+    const int step = int(std::round(std::clamp(position,0.,1.)*sizeSteps));
+    if (step == std::round(sizePosition(defaultPlanetRadius)*sizeSteps)) return defaultPlanetRadius;
+    if (step < smallSteps)
+        return int(std::round(minPlanetRadius*std::pow(double(originalMinimum)/minPlanetRadius,double(step)/smallSteps)));
+    return int(std::round(originalMinimum*std::pow(double(maxNewRadius)/originalMinimum,double(step-smallSteps)/256.)));
+}
+std::string radiusKm(int radius) {
+    auto metres=std::to_string(1000+radius%1000).substr(1);
+    while (!metres.empty() && metres.back()=='0') metres.pop_back();
+    return std::to_string(radius/1000)+(metres.empty() ? "" : "."+metres)+" km";
+}
 struct Layout {
     float s, W, H, L, Y;
     static bool enlarged(const UiState& a) {
@@ -428,7 +451,7 @@ struct Layout {
                 return {px + 130 <= x + 824 ? px + 11 : px - 121,
                         std::clamp(py - 17, y + 61, y + 428), 110, 34};
             }
-            if (id == Radar)
+            if (id == Radar && !a.mapAirless)
                 return {x+714,y+475,106,37};
             if (id == MapView)
                 return {x + 16, y + 60, 808, 404};
@@ -444,12 +467,21 @@ struct Layout {
                 if (id == WorldConfirm) return {x+214,y+343,212,40};
                 return {};
             }
+            if (id==WorldTab) return {x,y,206,33};
+            if (id==SolarTab) return {x+214,y,212,33};
+            if (a.world.solar) {
+                if (id>=BodyTravel && id<BodyTravel+7) return {x+334,y+82+44.f*(id-BodyTravel),92,31};
+                return {};
+            }
+            if (id==AllBiomes) return {x+202,y+245,121,32};
             if (id == TimeBar) return {x,y+90,426,28};
             if (id >= TimePreset && id < TimePreset+4)
                 return {x+108*(id-TimePreset),y+124,102,32};
             if (id >= WeatherChoice && id < WeatherChoice+6)
                 return {x+72*(id-WeatherChoice),y+199,66,33};
-            if (id == SetSpawn) return {x,y+250,128,36};
+            if (id == SetSpawn) return {x+314,y+56,112,30};
+            if (id == CircumferenceBar) return {x-5,y+277,436,27};
+            if (id == DefaultCircumference) return {x+332,y+246,94,30};
             if (id == SeedInput) return {x,y+347,182,36};
             if (id == RandomSeed) return {x+190,y+347,90,36};
             if (id == SwitchSeed) return {x+288,y+347,138,36};
@@ -459,6 +491,8 @@ struct Layout {
             const auto panel = settingsPanel(a);
             float x = panel.X + 32, y = panel.Y + 30;
             if (!a.keyPage) {
+                if (a.inWorld && a.admin && !a.graphicsPage && !a.audioPage && id==OpenWorld)
+                    return {x+247,y+1,145,35};
                 if (a.graphicsPage && id==Defaults) return {x+294,y+1,98,35};
                 y+=48;
                 if (id==GeneralTab) return {x,y,80,35};
@@ -569,7 +603,7 @@ std::vector<TravelBadge> travelLayout(const UiState& a, RectF view) {
                    c>='A' && c<='Z' ? 9.5f : 7.6f;
         marks.push_back({id,p,RectF(0,0,std::clamp(width,54.f,176.f),24)});
     };
-    add(-1,project(a.homeX,a.homeY),a.sharedSpawn ? "Spawn" : "Entry");
+    if(!a.remoteMap) add(-1,project(a.homeX,a.homeY),a.sharedSpawn ? "Spawn" : "Entry");
     for (int i=0;i<int(a.travelPins.size());++i) {
         auto& pin=a.travelPins[i];
         Vec n=unit(pin.foot);
@@ -922,6 +956,11 @@ struct Paint : Layout {
                       L"Segoe UI Semibold", true);
             }
         } else {
+            if (a.inWorld && a.admin && !a.graphicsPage && !a.audioPage) {
+                auto world = rect(OpenWorld,a);
+                keycap(world,a.hover==OpenWorld);
+                label("World settings",world.X+world.Width/2,world.Y+17,14,ivory,L"Segoe UI Semibold",true);
+            }
             const int selected=a.graphicsPage ? GraphicsTab : a.audioPage ? AudioTab : GeneralTab;
             for (int id : {GeneralTab,GraphicsTab,AudioTab,VrTab,KeyPanel}) {
                 auto tab=rect(id,a);
@@ -1062,10 +1101,6 @@ struct Paint : Layout {
                 bool active = i == a.picking;
                 keycap(r, a.hover == id, active);
                 label(actions[i], r.X + 10, r.Y + 13, 14, ivory);
-                if (defaultKeys[i] == 'Y' && !active) {
-                    label(a.canFly ? "Enabled" : "Disabled", r.X + 49, r.Y + 13, 12,
-                          a.canFly ? 0xff90deae : 0xffbab4bf, L"Segoe UI Semibold");
-                }
                 label(active ? "Press key" : keyName(a.draftKeys[i]), r.GetRight() - 39, r.Y + 13, 13,
                       accent, L"Segoe UI Semibold", true);
             }
@@ -1128,7 +1163,7 @@ struct Paint : Layout {
             g.Restore(saved);
         } else
             label("Skybox", L - 2, center, 60, ivory, L"Segoe UI Semibold");
-        label("0.21.0", W - L - 89, H - 43, 13, ivory,
+        label("0.22.0", W - L - 89, H - 43, 13, ivory,
               L"Segoe UI Semibold");
         auto profile = rect(Name, a);
         std::string user = a.player.empty() && !a.naming ? "Guest" : a.player;
@@ -1170,7 +1205,7 @@ struct Paint : Layout {
         SolidBrush dim(Color(62, 18, 16, 24));
         g.FillRectangle(&dim,0.f,0.f,W,H);
         panel(rect(MenuBody,a),a,"Menu",MenuClose);
-        constexpr const char* titles[] = {"Settings","Environment","Disconnect","Quit"};
+        constexpr const char* titles[] = {"Settings","World settings","Disconnect","Quit"};
         for (int id=OpenSettings; id<=Quit; ++id) {
             auto r = rect(id,a);
             if (!r.Width) continue;
@@ -1183,7 +1218,7 @@ struct Paint : Layout {
         constexpr DWORD teal = 0xff60e0d1, soft = 0xffb2bac9;
         constexpr const wchar_t* bold = L"Segoe UI Semibold";
         auto bounds = rect(DockBody, a);
-        panel(bounds,a,"Environment",WorldBack);
+        panel(bounds,a,"World settings",WorldBack);
         float x = bounds.X+28, y = bounds.Y+58;
         auto button = [&](int id, const std::string& text, bool active = false, DWORD fill = 0) {
             auto r = rect(id, a);
@@ -1192,8 +1227,44 @@ struct Paint : Layout {
             else keycap(r,hover,active);
             label(text, r.X + r.Width/2, r.Y + r.Height/2, 13, fill ? dark : active ? teal : ivory, bold, true);
         };
-        label(d.confirm ? "Switch planet" : a.worldName, x, y + 15, 18, ivory, bold);
-        label("ADMIN", x + 382, y + 15, 11, teal, bold);
+        if (d.confirm) label("Regenerate solar system",x,y+15,18,ivory,bold);
+        else {
+            button(WorldTab,"World",!d.solar);
+            button(SolarTab,"Solar System",d.solar);
+        }
+        if (d.solar && !d.confirm) {
+            Planet home;
+            home.seed=d.seed;
+            home.radius=d.currentRadius;
+            home.allBiomes=d.currentAll;
+            const auto system=systemSpec(home);
+            label("SEED  "+std::to_string(d.seed),x,y+61,12,soft,bold);
+            label("SUN    "+radiusKm(system.sunRadius)+" radius",x+217,y+61,12,soft,bold);
+            for(int i=0;i<system.count;++i) {
+                const auto& b=system.bodies[i];
+                const float top=y+82+44.f*i;
+                bool here=d.bodyIndex==i;
+                const DWORD color=0xff000000u|(int(b.tint.x*255)<<16)|(int(b.tint.y*255)<<8)|int(b.tint.z*255);
+                circle(x+11,top+15,i==1 ? 6.f : b.kind==2 ? 11.f : 9.f,color);
+                label(b.name(i),x+31,top+7,14,here?teal:ivory,bold);
+                label(radiusKm(b.radius),x+159,top+7,12,soft,bold);
+                std::string detail=b.kind==2 ? "Gas giant   /   Fatal descent" :
+                    b.kind==1 ? "Airless   /   Cratered highlands" : !b.biomes ? "All biomes" : "";
+                if(detail.empty()) {
+                    for(int j=0;j<habitatCount;++j) if(b.biomes&(1<<j)) {
+                        if(detail.size()+std::string(habitatNames[j]).size()>36) { detail+=" +"; break; }
+                        if(!detail.empty()) detail+="  /  ";
+                        detail+=habitatNames[j];
+                    }
+                }
+                label(detail,x+31,top+26,11,soft);
+                button(BodyTravel+i,here ? "Here" : b.kind==2 ? "Descend" : "Travel",here);
+                line(x,top+37,x+426,top+37,0x1effffff,1);
+            }
+            label(d.status.empty() ? "Travel keeps separate terrain and builds on each world." : d.status,
+                  x,y+405,13,d.status.empty()?soft:teal);
+            return;
+        }
         line(x, y + 47, x + 426, y + 47, 0x24ffffff, 1);
         if (d.confirm) {
             label("WORLD NAME", x, y+74,12,soft,bold);
@@ -1203,13 +1274,15 @@ struct Paint : Layout {
                 box({x+8,y+101,9.f*d.name.size()+4,25},2,0x80518ba0);
             label(d.name+(d.naming && !a.selectAll ? "|" : ""),x+10,y+114,16,ivory,L"Consolas");
             label(d.status,x,y+318,13,accent,bold);
-            label("CURRENT SEED", x, y + 155, 11, soft, bold);
+            label("CURRENT SEED AND SIZE", x, y + 155, 11, soft, bold);
             label(std::to_string(d.seed), x, y + 179, 18, ivory, L"Consolas");
-            label("NEW SEED", x + 218, y + 155, 11, soft, bold);
+            label("SELECTED SEED AND SIZE", x + 218, y + 155, 11, soft, bold);
             label(d.input, x + 218, y + 179, 18, teal, L"Consolas");
-            label("Everyone connected will move to the selected planet.", x, y + 233, 15);
-            label("The current planet stays saved. A seed you have visited", x, y + 265, 14, soft);
-            label("will restore its buildings.", x, y + 287, 14, soft);
+            label(radiusKm(d.currentRadius), x, y + 203, 15, ivory, bold);
+            label(radiusKm(d.radius), x + 218, y + 203, 15, teal, bold);
+            label("Everyone connected will move to the selected planet.", x, y + 239, 15);
+            label("Saves are separate for each seed, radius and biome mode.", x, y + 266, 14, soft);
+            label(d.allBiomes ? "Home will use all biomes." : "Home will use seeded biomes and may be airless.", x, y + 287, 14, soft);
             button(WorldCancel, "Back");
             button(WorldConfirm, d.waiting ? "Switching..." : "Switch planet", false, accent);
             return;
@@ -1234,19 +1307,42 @@ struct Paint : Layout {
         for (int i=0; i<4; ++i)
             button(TimePreset+i, times[i], d.minute == presetMinutes[i]);
         label("LOCAL WEATHER", x, y + 182, 12, soft, bold);
-        for (int i=0; i<6; ++i)
-            button(WeatherChoice+i, weatherNames[i], d.weather == i);
-        button(SetSpawn,"Set Spawn");
-        line(x, y + 303, x + 426, y + 303, 0x24ffffff, 1);
-        label("PLANET SEED", x, y + 327, 12, soft, bold);
+        for (int i=0; i<6; ++i) {
+            if (d.weatherMask&(1<<i)) button(WeatherChoice+i, weatherNames[i], d.weather == i);
+            else {
+                const auto cell=rect(WeatherChoice+i,a);
+                label(weatherNames[i],cell.X+cell.Width/2,cell.Y+cell.Height/2,13,0xff767783,bold,true);
+            }
+        }
+        button(SetSpawn,"Set spawn");
+        label("RADIUS", x, y+261, 12, soft, bold);
+        label(radiusKm(d.radius), x+61, y+260, 18, teal, bold);
+        button(DefaultCircumference, "Default", d.radius == defaultPlanetRadius);
+        auto track = rect(CircumferenceBar, a);
+        mid = track.Y + track.Height/2;
+        thumb = x + 426*float(sizePosition(min(d.radius,maxNewRadius)));
+        line(x, mid, x+426, mid, 0xff555864, 5);
+        if (thumb > x) line(x, mid, thumb, mid, teal, 5);
+        circle(thumb, mid, 9, dark);
+        circle(thumb, mid, 6.5f, ivory);
+        label(radiusKm(minPlanetRadius),x,y+311,11,soft,bold);
+        label(radiusKm(maxNewRadius),x+362,y+311,11,soft,bold);
+        const auto cb=rect(AllBiomes,a);
+        box({cb.X+7,cb.Y+8,16,16},3,d.allBiomes ? teal : dark,a.hover==AllBiomes?ivory:soft);
+        if(d.allBiomes) {
+            line(cb.X+10,cb.Y+16,cb.X+14,cb.Y+20,dark,2);
+            line(cb.X+14,cb.Y+20,cb.X+21,cb.Y+12,dark,2);
+        }
+        label("All Biomes",cb.X+30,y+261,13,d.allBiomes?teal:ivory,bold);
+        label("SEED", x, y + 332, 12, soft, bold);
         auto field = rect(SeedInput, a);
         box(field, 5, 0xff14151d, d.typing ? teal : 0x40ffffff);
         if (d.typing && a.selectAll)
             box({field.X + 8,field.Y + 6,10.f*d.input.size()+4,24}, 2, 0x80518ba0);
         label(d.input + (d.typing && !a.selectAll ? "|" : ""), x+10, y+365, 17, ivory, L"Consolas");
         button(RandomSeed, "Random");
-        button(SwitchSeed, "Regenerate...", false, d.valid() ? accent : 0);
-        label(d.status.empty() ? "Current seed   " + std::to_string(d.seed) : d.status,
+        button(SwitchSeed, "Regenerate", false, d.valid() ? accent : 0);
+        label(d.status.empty() ? "Current seed   " + std::to_string(d.seed) + "     /     " + radiusKm(d.currentRadius) : d.status,
               x, y+406, 13, d.status.empty() ? soft : teal);
     }
     void clothingIcon(const UiState& a, float cx, float cy, int i, float scale, bool worn) {
@@ -2012,7 +2108,11 @@ struct Paint : Layout {
     void mapPanel(const UiState& a) {
         panel({W * .5f - 420, H * .5f - 263, 840, 526}, a, "Map",MapClose);
         const float header=H*.5f-234;
-        label(a.worldName,W*.5f-329,header,a.worldName.size()>27 ? 13.f : 15.f,muted,L"Segoe UI Semibold");
+        label(a.mapTitle,W*.5f-329,header,a.mapTitle.size()>27 ? 13.f : 15.f,muted,L"Segoe UI Semibold");
+        if(a.mapAirless) {
+            label("Airless surface",W*.5f+248,header,14,muted,L"Segoe UI Semibold");
+            return;
+        }
         // A clear preset can leave the entire radar empty. Keep the actual
         // conditions at the player distinct from the world's base setting.
         label("Local",W*.5f+108,header,13,muted);
@@ -2056,6 +2156,10 @@ struct Paint : Layout {
                 if (tile.pixels.empty() || tile.zoom > a.mapZoom * 1.1)
                     return;
                 Bitmap pixels(width, height, width * 4, PixelFormat32bppARGB, (BYTE*)tile.pixels.data());
+                // Bilinear samples at a wrapped longitude must read the
+                // opposite edge of the atlas, never transparent black.
+                ImageAttributes edges;
+                edges.SetWrapMode(tile.zoom==1. ? WrapModeTileFlipY : WrapModeTileFlipXY);
                 float tw = w / float(tile.zoom), th = h / float(tile.zoom);
                 for (int i = -1; i <= 1; ++i) {
                     float left = cx + w * (i + float(tile.x - a.mapX)) - tw * .5f;
@@ -2067,7 +2171,7 @@ struct Paint : Layout {
                     // Keep the destination rectangle compact even when zooming
                     // into a large world.
                     g.DrawImage(&pixels, clip, (clip.X - left) * width / tw, (clip.Y - top) * height / th,
-                                clip.Width * width / tw, clip.Height * height / th, UnitPixel);
+                                clip.Width * width / tw, clip.Height * height / th, UnitPixel, &edges);
                 }
             };
             if (detail.pixels.empty() || !detail.covers(a.mapX,a.mapY,a.mapZoom*.77)) layer(globe);
@@ -2257,6 +2361,15 @@ struct Paint : Layout {
             label(a.travelPins[hot].name,x+15,y,14,ivory,L"Segoe UI Semibold");
             return;
         }
+        if(a.mapAirless) {
+            circle(x,y,5,0xff696f80);
+            label("Basalt",x+12,y,13);
+            circle(x+88,y,5,0xffbcb8ac);
+            label("Highlands",x+100,y,13);
+            circle(x+198,y,5,0xffeeeada);
+            label("Impact rims",x+210,y,13);
+            return;
+        }
         if (a.radar) {
             using namespace cartography::radar;
             auto legend=[&](Band band,float step) {
@@ -2381,15 +2494,15 @@ struct Paint : Layout {
             bound('A', "Left");
             bound('D', "Right");
             bound(VK_SPACE, "Jump / rise");
-            bound(VK_SHIFT, "Sprint / descend in flight");
-            bound(VK_CONTROL, "Dive");
+            bound(VK_SHIFT, "Sprint / slew boost / fly down");
+            bound(VK_CONTROL, "Dive / descend in slew");
             separate();
             bound('E', "Backpack");
             bound('P', "Player gear");
             bound('F', "Use equipped accessory");
             bound('M', "Map");
             bound('V', "Mute / unmute microphone");
-            bound('Y', "Fly with permission");
+            bound('Y', "Slew / return   (Q / E to roll)");
             hint("1 - 0", "Actions in Play");
             hint("Left click", "Use a door, seat or object");
             hint("Left / right drag", "Orbit / turn");
@@ -2506,8 +2619,16 @@ void chooseMapSpot(UiState& a, int w, int h) {
     a.targetY = std::clamp(a.mapY + ((y - r.Y) / r.Height - .5) / a.mapZoom, 0., 1.);
     a.targetMap = true;
 }
-void changeTime(UiState& a, int w, int h, int x) {
+void stepWorldSize(WorldControls& d, int direction) {
+    d.radius = sizeAt((std::round(sizePosition(d.radius)*sizeSteps)+direction)/sizeSteps);
+}
+void changeWorldSlider(UiState& a, int w, int h, int x) {
     Layout m(w,h,true);
+    if (a.world.sizing) {
+        auto track = m.rect(CircumferenceBar,a);
+        a.world.radius = sizeAt((x / m.s - track.X - 5) / (track.Width - 10));
+        return;
+    }
     auto r = m.rect(TimeBar,a);
     a.world.minute = std::clamp(int(round((x / m.s - r.X) * 1439 / r.Width)),0,1439);
     a.world.changed = true;
@@ -2523,7 +2644,10 @@ void Ui::prepareMap(const Planet& p) {
         mapPlanet.radius == p.radius && mapPlanet.ocean == p.ocean && mapPlanet.continents == p.continents &&
         mapPlanet.climate == p.climate && mapPlanet.basin == p.basin &&
         mapPlanet.regional == p.regional && mapPlanet.earlyRelief == p.earlyRelief &&
-        mapPlanet.weathered == p.weathered && mapPlanet.terrain == p.terrain)
+        mapPlanet.weathered == p.weathered && mapPlanet.groupedRanges() == p.groupedRanges() &&
+        mapPlanet.basinRanges() == p.basinRanges() && mapPlanet.lunar==p.lunar &&
+        mapPlanet.biomeMask==p.biomeMask &&
+        mapPlanet.terrain == p.terrain)
         return;
     vrMapKey.clear();
     atlas = {};
@@ -2563,7 +2687,9 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
     Layout m(w, h, dock || a.environment(),Layout::enlarged(a));
     auto hit = [&](int id) { return m.rect(id, a).Contains(x / m.s, y / m.s); };
     if (a.environment()) {
-        for (int id = WorldBack; id <= SetSpawn; ++id)
+        for (int id=WorldTab;id<BodyTravel+7;++id)
+            if (hit(id)) return id;
+        for (int id = WorldBack; id <= DefaultCircumference; ++id)
             if (hit(id)) return id;
         return DockBody;
     }
@@ -2577,6 +2703,7 @@ int hitButton(int w, int h, int x, int y, const UiState& a) {
         return MenuBody;
     }
     if (a.settingsOpen() && (!a.space.active || a.space.target==Pane::Settings)) {
+        if (a.admin && a.inWorld && hit(OpenWorld)) return OpenWorld;
         if (hit(GeneralTab)) return GeneralTab;
         if (hit(GraphicsTab)) return GraphicsTab;
         if (a.graphicsPage)
@@ -2793,7 +2920,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     key << w << ':' << h << ':' << int(a.page) << a.hover << a.editing << a.selectAll << a.canBuild()
         << a.tool << a.help << a.attached << a.address << '|' << a.message;
     key << '|' << a.naming << a.player << '|' << a.material << '|' << a.backpackOpen << a.playerOpen
-        << a.toolsOpen << int(a.space.active ? CursorGlyph::Count : a.crosshairAction) << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
+        << a.slewing << a.canLand << a.toolsOpen << int(a.space.active ? CursorGlyph::Count : a.crosshairAction) << a.firstPerson << a.inVehicle << a.drivingCar << a.passenger << a.headlights;
     key << '|' << a.hasTerrainTools() << a.canClearScenery << '|' << a.terrainTool << '|' << a.canSnap << a.gridSnap;
     for (auto v : a.shortcuts) key << '|' << v;
     key << '|' << a.draft << '|' << a.draftTags << a.inWorld << a.draftVR << '|' << a.vrIssue << '|';
@@ -2852,8 +2979,8 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
     key << '|' << a.flying << a.canFly << a.canTeleport << a.hasBlocks;
     if (a.environment()) {
         auto& d = a.world;
-        key << '|' << d.input << '|' << d.status << '|' << d.minute << '|' << d.weather
-            << d.typing << d.confirm << d.waiting << d.name << d.naming;
+        key << '|' << d.input << '|' << d.radius << '|' << d.currentRadius << '|' << d.status << '|' << d.minute << '|' << d.weather
+            << d.typing << d.confirm << d.waiting << d.name << d.naming << d.bodyIndex << d.solar << d.currentAll << d.allBiomes << d.weatherMask;
     }
     std::vector<TravelBadge> marks;
     int hotPin=-2;
@@ -2885,7 +3012,7 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         }
         key << '|' << hotPin << '|' << a.travelCapable;
         key << '|' << a.radar << '|' << a.localWeather.color << '|' << a.climate;
-        key << '|' << a.worldName << '|' << a.sharedSpawn << a.travelPins.empty();
+        key << '|' << a.mapTitle << a.mapAirless << a.remoteMap << '|' << a.sharedSpawn << a.travelPins.empty();
         if (hotPin>=0) key << '|' << a.travelPins[hotPin].name;
         if (!a.space.active && !a.targetMap && !a.dragging() && !a.menu() && !atlas.pixels.empty()) {
             panelKey=key.str();
@@ -3033,12 +3160,24 @@ void Ui::draw(int w, int h, const UiState& a, const Blocks& blocks) {
         Graphics g(&bitmap);
         Paint paint(w, h, g,false,Layout::enlarged(a));
         paint.art = brand.get();
-        if (a.page == Page::Play) {
+        if (a.slewing && a.scene()) {
+            const float cx=paint.W*.5f,cy=paint.H*.5f;
+            paint.circle(cx,cy,3,0x98081019);
+            paint.circle(cx,cy,1.5f,ivory);
+            if(a.canLand) {
+                const float x=cx+19,y=cy-18;
+                paint.circle(x,y,15,0xdb101721);
+                paint.poly({{x-6,y-1},{x+6,y-1},{x,y+9}},0xff70f4db);
+                paint.circle(x,y-3,6.7f,0xff70f4db);
+                paint.circle(x,y-3,3,0xff16232c);
+                paint.line(x-6,y+10,x+6,y+10,ivory,1.4f);
+            }
+        } else if (a.page == Page::Play) {
             paint.play(a);
             chatTop = paint.chatTop;
         } else if (a.page == Page::Edit && !a.inVehicle)
             paint.editor(a);
-        if (a.inWorld && a.page!=Page::Connecting) {
+        if (!a.slewing && a.inWorld && a.page!=Page::Connecting) {
             if (a.inVehicle) paint.actionBar(a);
             else if (a.buildMode()) paint.buildBar(a);
             else if (a.toolsOpen) paint.bar(a);
@@ -3217,7 +3356,7 @@ void Ui::drawTags(int w, int h, const TrackedPose& camera, const StereoEye* eye,
             continue;
         const double s = scale * (1. - .22 * smooth(10., 85., z));
         // Match the OpenGL depth transform in scene.vert.
-        const double q = .055 / (z - .36), end = .055 / 6500.;
+        const double q = .055 / (z - .36), end = .055 / mapPlanet.cameraFar();
         double depth = (gl::reversedZ() ? q - end : 1. - q) / (1. - end);
         Vec anchor{x / w, y / h, depth};
         const Vec top = camera.axes.local(head + vertical * (.275*size));

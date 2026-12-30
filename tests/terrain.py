@@ -236,7 +236,11 @@ def run(stage, folder):
         with closing(Client(port, "Late")) as late:
             assert snapshot(late) == edits
         print("PASS  Replication, contact checks, rate limit, flatten drag and Clear negotiation")
-        time.sleep(.3)
+        # Both clients denied by the Clear brush receive a three-second
+        # grace period to display the upgrade notice. They cannot send SYNC.
+        # Wait for the actual disconnect before starting the two-client test.
+        while older.stream.readline():
+            pass
         switch(a, b, 3081991, 3081992)
         assert snapshot(a) == snapshot(b) == []
         time.sleep(2.1)

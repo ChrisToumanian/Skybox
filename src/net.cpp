@@ -109,7 +109,7 @@ std::ostream& operator<<(std::ostream& s, const Block& b) {
 }
 std::istream& operator>>(std::istream& s, Block& b) {
     s >> b.id >> b.center >> b.axes.x >> b.axes.y >> b.size >> b.finish;
-    if (!s || !b.id || !(b.size >= .25 && b.size <= 4) || !(b.center.length() < 510000) ||
+    if (!s || !b.id || !(b.size >= .25 && b.size <= 4) || !(b.center.length() < maxObjectDistance) ||
         fabs(b.axes.x.length() - 1) > .0001 || fabs(b.axes.y.length() - 1) > .0001 ||
         fabs(dot(b.axes.x, b.axes.y)) > .0001 || b.finish < 0 || b.finish >= 2 * materialCount)
         s.setstate(std::ios::failbit);

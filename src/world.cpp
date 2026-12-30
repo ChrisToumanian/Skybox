@@ -135,8 +135,9 @@ struct TerrainLayer {
 
     static int cell(double metres) { return int(floor(metres / maxBrushRadius)); }
     static uint64_t key(int x, int y, int z) {
-        // Even at the largest supported radius each signed coordinate fits 16 bits.
-        return uint16_t(x) | (uint64_t(uint16_t(y)) << 16) | (uint64_t(uint16_t(z)) << 32);
+        // At 24 metres per cell the equator needs 19 bits plus sign.
+        constexpr uint64_t mask=(1ull<<21)-1;
+        return (uint64_t(x)&mask) | ((uint64_t(y)&mask)<<21) | ((uint64_t(z)&mask)<<42);
     }
     static unsigned page(uint64_t id) {
         return hash32(uint32_t(id) ^ (uint32_t(id >> 32) * 0x9e3779b1u)) % 128;
@@ -225,7 +226,7 @@ bool arenite::shaped(const Planet& planet, Vec up, double radius) {
 }
 bool applyTerrain(Planet& p, const TerrainEdit& e) {
     if (!(validTerrainBrush(e.tool,e.radius) &&
-          fabs(e.center.length()-p.radius) < 500. && fabs(e.level) < 500.) ||
+          fabs(e.center.length()-p.radius) < p.altitudeLimit() && fabs(e.level) < p.altitudeLimit()) ||
         (p.terrain && p.terrain->count >= maxTerrainEdits)) return false;
     auto layer = p.terrain ? std::make_shared<TerrainLayer>(*p.terrain) : std::make_shared<TerrainLayer>();
     p.terrain = layer; // Release unshared pages before checking ownership in append().
@@ -235,6 +236,89 @@ bool applyTerrain(Planet& p, const TerrainEdit& e) {
 
 // All octaves sample the sphere in metres. There are no longitude seams or
 // duplicated poles, and changing radius doesn't scale a metre of sand.
+// Build the continental elevation separately from the local weathering.
+// All inputs live on the sphere, so neither the poles nor the dateline
+// require special tiles. The finest folds end where the local relief starts.
+template<class Field>
+static double continentalRelief(Vec p,double coast,double belt,double span,bool grouped,Field f) {
+    if (coast<=0.) return 0.;
+    const double shield=smooth(.0,.16,coast);
+    const double upland=.5+.5*f(p,span*.51,610);
+    const double plateau=90.+880.*upland*upland+140.*f(p,span*.17,611)
+                         +65.*f(p,span*.034,612)+24.*f(p,span*.009,613);
+    double h=std::max(0.,plateau);
+    if (belt>0.) {
+        // Warp at the scale of the range. No metre-scale noise in the
+        // coordinates of a kilometre-high fold, which would create spikes.
+        Vec v=p+Vec{f(p,span*.16,615),f(p,span*.18,616),f(p,span*.145,617)}*(.031*span);
+        double strength=smooth(-.72,.68,f(v,span*.65,618));
+        // A broad elevated core ties adjacent peaks together. Secondary
+        // folds inherit the main divide instead of popping up independently.
+        double root=grouped ? 1410.+1270.*strength : 510.+2420.*strength;
+        double weight=1., ridges=0.;
+        double size=span*.079, amplitude=grouped ? 2340. : 2870.;
+        for(int k=0;k<6;++k) {
+            double a=f(v,size,620+k);
+            double crest=grouped ? std::max(0.,1.006-sqrt(.000009+a*a)*2.0)
+                                 : std::max(0.,1.02-sqrt(.0004+a*a)*1.32);
+            if (grouped) {
+                double shoulder=crest*(1.28-.28*crest);
+                ridges+=amplitude*weight*crest*shoulder;
+                weight=.16+.84*shoulder*sqrt(weight);
+            } else {
+                ridges+=amplitude*weight*crest*crest;
+                weight=.25+.75*crest*weight;
+            }
+            v={.8*v.y+.6*v.z,-.8*v.x+.36*v.y-.48*v.z,-.6*v.x-.48*v.y+.64*v.z};
+            size*=.478;
+            amplitude*=grouped ? .637 : .49;
+        }
+        h+=belt*(root+(.39+.61*strength)*ridges);
+    }
+    // Round the very highest summits without slicing off their tips.
+    if (grouped) {
+        if (h>8010.) h=8010.+520.*(h-8010.)/(520.+h-8010.);
+    } else if (h>7350.) h=7350.+1400.*(h-7350.)/(1400.+h-7350.);
+    return h*shield;
+}
+// Secondary fault ranges on the flanks of the continental divides. Long
+// ridges fall away into smooth valley floors, leaving room for dune fields.
+// Work in rotated Cartesian frames on the sphere, without latitude seams.
+template<class Field>
+static double basinRelief(Vec p, double coast, double belt, double humidity, double& apron, Field f) {
+    double support=smooth(.015,.17,coast)*(1.-smooth(.51,.92,belt));
+    if (support<=0.) return 0.;
+    double arid=1.-smooth(.22,.50,humidity);
+    // Keep humid lowlands contiguous. The steepest fault blocks belong to dry belts.
+    support*=.085+.915*arid*arid;
+    double uplift=smooth(-.38,.42,f(p,57000.,712)+.21*arid+.25*belt);
+    if (uplift<=0.) return 0.;
+    Vec v{.8*p.x+.6*p.z, .36*p.x+.8*p.y-.48*p.z, -.48*p.x+.6*p.y+.64*p.z};
+    v.y*=.52;
+    double fold=f(v,10500.,713)+.16*f(v,4300.,714)+.032*f(v,1460.,715);
+    // A wider ramp of talus leads to steep fault scarps and finally the
+    // serrated crest. Leave the lowest third nearly flat.
+    double d=fabs(fold);
+    if (d>=.56) return 0.;
+    double foot=1.-smooth(.035,.56,d);
+    double scarp=1.-smooth(.0,.302,d);
+    double shoulder=foot*foot;
+    double wall=.29*shoulder+.71*scarp;
+    apron=wall*support*uplift;
+    double height=530.+820.*arid+570.*belt+420.*f(v,13000.,716);
+    double relief=wall*height;
+    // Branches and cross gullies break the skyline into alternating
+    // light-catching spurs and dark recesses on the same bedrock.
+    double weight=shoulder, scale=2850., amp=375.;
+    for(int i=0;i<4;++i) {
+        double spur=1.-smooth(.0,.74,fabs(f(p,scale,717+i)));
+        relief+=amp*weight*(spur-.32);
+        weight*=.35+.65*spur;
+        amp*=.49;
+        scale*=.44;
+    }
+    return std::max(0.,relief)*support*uplift;
+}
 static Sample seededSample(const Planet& planet, Vec n) {
     Vec p = n * planet.radius;
     auto f = [&](Vec q, double period, uint32_t salt) {
@@ -293,14 +377,29 @@ static Sample seededSample(const Planet& planet, Vec n) {
         strata += exposed * ((.63 + .82 * smallShelf) * riser + 1.14 * smallShelf - .47 -
                              (1.14 + .37 * strike) * gully + .14 * f(q, 5, 62));
     }
+    const bool wide=planet.largeWorld() && planet.climate && planet.continents;
+    const bool grouped=planet.groupedRanges();
+    const double span=wide ? planet.radius*.103 : 0.;
+    double hinterland=0.;
     // Keep the original height function for existing coastal saves.
     double coast;
     if (planet.continents) {
-        double large = geography(planet.seed).landmass(unit(q));
+        double large = geography(planet.seed).landmass(wide ? n : unit(q));
+        if (wide) {
+            // Separate shoreline roughness from the regional shelf. A
+            // beach cove must never raise a whole mountain or change climate.
+            large+=.019*f(p,span*.19,600)+.006*f(p,span*.045,601)+.0018*f(p,span*.01,602);
+            hinterland=large*1.54;
+        }
         double detail = .058*f(q,635,41) + .034*f(q,192,42) + .021*f(r,61,43);
-        coast = large*1.54 + detail;
+        coast = large*1.54 + (wide ? .091*detail : detail);
         // Clusters of detached, low islands just beyond the continental shelf.
         double chain = f(q,1820,73) + .48*f(q,430,74) + .22*f(r,95,75);
+        // Restrict the small offshore islets to groups on shelf banks.
+        if (grouped && large<.12 && large>-.33) {
+            double bank=f(p,span*.137,605)+.32*f(p,span*.043,606);
+            chain-=.92*smooth(-.17,.10,bank);
+        }
         coast = std::max(coast, .34*(chain-.96) - 1.9*std::max(0.,fabs(large+.10)-.067));
     } else {
         coast = .64*f(q,2140,40) + .27*f(q,635,41) + .16*f(q,192,42) + .047*f(r,61,43) - .077;
@@ -321,29 +420,42 @@ static Sample seededSample(const Planet& planet, Vec n) {
     double belt=0., maritime=0.;
     if (climate) {
         const double lat=fabs(n.y);
-        const double regional=std::clamp(planet.radius*.103,1200.,12600.);
-        const double weather=.085*f(q,regional,301)+.052*f(q,880.,302);
+        const double regional=wide ? span : std::clamp(planet.radius*.103,1200.,12600.);
+        // Weather systems and rain shadows grow with circumference.
+        // Keep local weathering coordinates out of these continental fields.
+        const double weather=grouped ? .084*f(p,1.54*span,301)+.025*f(p,.42*span,302)
+                                     : .085*f(q,regional,301)+.052*f(q,wide ? .153*span : 880.,302);
         const double zone=std::clamp(lat+weather,0.,1.);
-        heat=std::clamp(1.-lat*sqrt(lat)+weather*(1.-.7*lat)+.021*f(q,260.,303),0.,1.);
-        maritime=1.-smooth(.035,.36,coast);
+        heat=std::clamp(1.-lat*sqrt(lat)+weather*(1.-.7*lat)
+                        +(grouped ? .008*f(p,.106*span,303) : .021*f(q,wide ? .022*span : 260.,303)),0.,1.);
+        maritime=wide ? 1.-smooth(.005,.108,hinterland) : 1.-smooth(.035,.36,coast);
         const double equator=1.-smooth(.06,.38,zone);
         const double dry=smooth(.16,.41,zone)*(1.-smooth(.48,.70,zone));
         const double rainfall=.474+.21*equator-.177*dry+.12*maritime;
-        const double background=.71*f(q,regional,78)+.24*f(q,regional*.35,79);
+        const double background=grouped ? .73*f(p,regional*1.68,78)+.195*f(p,regional*.61,79)
+                                        : .71*f(q,regional,78)+.24*f(q,regional*.35,79);
         // Broad, oblique orogenic belts cut across climate zones. Damp
         // inland winds lose moisture past a divide, opening rain shadows.
-        const double rangeNoise=f(p,regional*.78,310)+.26*f(q,regional*.29,311);
-        belt=(1.-smooth(.035,.335,fabs(rangeNoise)))*smooth(-.27,.42,f(p,regional,312));
+        const double rangeNoise=f(p,regional*.78,310)+(grouped ? .105 : .26)*f(wide ? p : q,regional*.29,311);
+        double activity=f(p,regional,312);
+        if (grouped) {
+            // Join summits along long zero contours, with a contiguous
+            // high spine and a much broader zone of diminishing foothills.
+            belt=(1.-smooth(.092,.385,fabs(rangeNoise)))*smooth(-.25,.27,activity);
+        } else belt=(1.-smooth(.035,.335,fabs(rangeNoise)))*smooth(-.27,.42,activity);
         const double lee=smooth(.03,.19,rangeNoise)*(1.-smooth(.25,.56,rangeNoise));
-        humidity=std::clamp(rainfall+background+.14*f(q,760.,45)+.062*f(q,203.,46)
+        double localWet=grouped ? .061*f(p,.23*span,45)+.019*f(p,.086*span,46)
+                               : .14*f(q,wide ? span*.115 : 760.,45)
+                                +.062*f(q,wide ? span*.027 : 203.,46)+(wide ? .025*f(p,2300.,604) : 0.);
+        humidity=std::clamp(rainfall+background+localWet
                          -.158*lee*(1.-maritime)+.085*belt,0.,1.);
     }
     double grass = smooth(.30, .59, humidity);
     double cold = 1. - smooth(.12, .39, heat);
     // Polar plains should not all be mountain ranges. Where ranges do
     // form, widen their high shoulders instead of stretching every slope.
-    const double orogen=climate ? std::max(belt,(1.-smooth(.185,.42,heat))*
-        (.13+.78*smooth(-.28,.36,f(p,2340.,313)))) : 0.;
+    const double orogen=grouped ? belt : climate ? std::max(belt,(1.-smooth(.185,.42,heat))*
+        (.13+.78*smooth(-.28,.36,f(p,wide ? .21*span : 2340.,313)))) : 0.;
     if (climate) cold=orogen;
     const double hillock=3.*f(r,51,48);
     double rolling = 7 + floorH * .23 + 8 * f(q, 123, 47) + hillock + drift;
@@ -355,9 +467,13 @@ static Sample seededSample(const Planet& planet, Vec n) {
         coast > 0 ? 190 * coast / (1 + 3 * coast) : 155 * coast / (1 - 1.75 * coast);
     double height =
         continentalShelf + inland * land + (.24 * f(p, 8, 51) + .77 * f(r, 31, 52)) * (1 - inland);
+    double foothills=wide ? continentalRelief(p,hinterland,orogen,span,grouped,f) : 0.;
+    double apron=0.;
+    if (planet.basinRanges())
+        foothills+=basinRelief(p,hinterland,orogen,humidity+.39*(1.-smooth(.32,.72,heat)),apron,f);
     double river = 0;
     if (planet.continents && height>-5.) {
-        river = geography(planet.seed).valley(n,q-p,planet.radius,height);
+        river = geography(planet.seed).valley(n,q-p,planet.radius,height,wide ? &foothills : nullptr);
         humidity = std::max(humidity,.65*river);
     }
     // Keep the old shore profiles, beaches and riverbanks. All upland
@@ -423,6 +539,9 @@ static Sample seededSample(const Planet& planet, Vec n) {
             if (climate) {
                 if (base>310.) base=310.+54.*(base-310.)/(54.+base-310.);
             } else if (base>288.) base=288.+87.*(base-288.)/(87.+base-288.);
+            // The continental folds now supply the skyline. Smaller ridges
+            // add texture without making every valley a field of peaks.
+            if (grouped) base=14.+base*(.36+.45*smooth(.41,.96,divide));
             mountain=base+drift*(.25+.42*bowl);
         }
         if (grass<1. && alpine<1. && rock>.035) {
@@ -454,10 +573,11 @@ static Sample seededSample(const Planet& planet, Vec n) {
     // the older ocean/shore generator, river channels and marine shelves.
     double dune=0.;
     if (planet.continents && coast>.19 && heat>.415 && humidity<.45 && height>9.) {
-        const double span=std::min(1480.,planet.radius*.14);
-        const double erg=-f(p,span,222)-.28*f(p,span*.37,201);
+        const double ergSize=grouped ? span*.36 : wide ? span*.08 : std::min(1480.,planet.radius*.14);
+        const double erg=-f(p,ergSize,222)-.28*f(p,ergSize*.37,201);
         dune=smooth(.03,.335,erg)*(climate ? smooth(.54,.705,heat)*(1.-smooth(.11,.55,orogen)) : smooth(.415,.575,heat))*(1.-smooth(.289,.45,humidity))
              *smooth(.19,.31,coast)*smooth(9.,27.,height);
+        if (apron>0.) dune*=1.-smooth(.045,.33,apron);
         if (dune>0.) height=mix(height,planet.basin ? windDunes(n,p,planet) : duneField(n,p,planet),dune);
     }
     if (climate && planet.basin && !planet.regional && !planet.earlyRelief) {
@@ -492,15 +612,107 @@ static Sample seededSample(const Planet& planet, Vec n) {
     }
     if (planet.weathered)
         height-=frostRetreat(p,planet.seed,height,rock*inland*(1.-grass),orogen,heat,humidity,river,dune,wash);
-    if (climate) heat=std::max(0.,heat-.00117*std::max(0.,height-65.));
+    // Below the old 4 km radius limit the same continental profile is
+    // squeezed into much less ground. Scale the bed before edits so the
+    // grade stays walkable, while brush strokes and buildings stay in metres.
+    if (planet.radius<4000. && planet.continents) height*=planet.radius/4000.;
+    if (wide) {
+        height+=foothills;
+        // Temperature falls with altitude. Keep low-latitude tree lines
+        // higher than those shared by the maritime and subpolar ranges.
+        heat=std::max(0.,heat-.000091*std::max(0.,height-100.));
+    } else if (climate) heat=std::max(0.,heat-.00117*std::max(0.,height-65.));
     return {height, wash*inland*(1.-dune), rock*inland*(1.-grass)*(1.-dune), heat, humidity, river, dune,
-            climate ? fabs(n.y) : -1., maritime};
+            climate ? fabs(n.y) : -1., maritime, wide};
 }
 #include "basin.inl"
+
+// Randomized 3-D lattice corners inside a thin shell project to circular
+// impacts on the sphere. No UV seam or pole singularity. With <= .2 jitter
+// and < .76 cell reach the eight adjacent corners cover every contributor.
+static Sample lunarSample(const Planet& p, Vec n) {
+    Vec point=n*p.radius;
+    const double relief=lunarRelief(p);
+    const double broad=noise(n*3.7,p.seed+315u)+.42*noise(n*9.3,p.seed+773u);
+    const double stone=noise(n*33.,p.seed+988u);
+    const bool highlands=p.biomeMask & (1<<int(Habitat::Alpine));
+    double basalt=smooth(-.47,.37,broad+.21*stone);
+    if(!highlands) basalt=.36+.52*basalt;
+    double height=(.69-.19*basalt+.055*stone)*relief;
+    double ejecta=0., floor=0.;
+    auto impacts=[&](double cell, uint32_t salt, double density) {
+        const double grid=p.radius/cell;
+        const Vec here=n*grid;
+        const int i=int(std::floor(here.x)),j=int(std::floor(here.y)),k=int(std::floor(here.z));
+        const double wear=noise(here*11.,p.seed+salt);
+        for (int corner=0;corner<8;++corner) {
+            int x=i+(corner&1),y=j+((corner>>1)&1),z=k+(corner>>2);
+            uint32_t key=hash32((p.seed+salt) ^ (uint32_t(x)*0x9e3779b1u) ^
+                                (uint32_t(y)*0xbf58476du) ^ (uint32_t(z)*0x94d049bbu));
+            auto offset=[](uint32_t h) {return double(h&255u)*(.4/255.)-.2;};
+            Vec center{x+offset(key),y+offset(key>>8),z+offset(key>>16)};
+            if ((center-here).length2()>.76*.76) continue;
+            double depth=center.length();
+            double weight=1.-smooth(.18,.33,std::abs(depth-grid));
+            if (weight<=0.) continue;
+            const auto ageSeed=hash32(key^0x890e7d51u);
+            if(double(ageSeed&65535u)/65536.>=density) continue;
+            // Older, partly buried impacts retain a wide depression but
+            // only broken fragments of the bright rim and ejecta blanket.
+            const double fresh=double(ageSeed>>16)/65535.;
+            const double warp=1.+(.10-.071*fresh)*wear;
+            const double size=.148+.183*double(key>>24)/255.;
+            double d=(center*(grid/depth)-here).length()*warp/size;
+            if (d>=1.72) continue;
+            double radius=size*cell;
+            double bowl=1.-smooth(.26,.97,d);
+            double rim=smooth(.71,.98,d)*(1.-smooth(.98,1.37,d));
+            double peak=(1.-smooth(.04,.27,d))*smooth(30.,140.,radius);
+            double drop=std::min(radius*.245,relief*.205)*(.54+.46*fresh);
+            height+=weight*drop*((.18+.32*fresh+.17*wear)*rim-bowl+.30*peak);
+            floor=std::max(floor,bowl*weight);
+            double apron=smooth(.78,1.01,d)*(1.-smooth(1.,1.72,d));
+            const double rays=noise(here*23.,salt+56u)*.31+.34*wear;
+            ejecta=std::max(ejecta,weight*(.22+.78*fresh)*(.59*rim+.41*apron+.43*peak)*(1.+rays));
+        }
+    };
+    impacts(.46*p.radius,614u,.97);
+    impacts(.105*p.radius,871u,.82);
+    if (p.radius>900.) impacts(std::min(.031*p.radius,1360.),219u,.66);
+    if (p.radius>3600.) impacts(std::min(.007*p.radius,210.),1229u,.58);
+    if (p.radius>14500.) impacts(48.,750u,.49);
+    impacts(17.3,523u,.18);
+
+    // Anisotropic drifts follow broad changes in relief. Warp in 3D so
+    // there is no preferred latitude or discontinuity across a chart edge.
+    const Vec drift=unit(Vec{.71,.34,-.52}+Vec{.3,-.3,.3}*noise(n*2.,p.seed+363u));
+    const Vec q=point+Vec{13.,-12.,9.}*noise(point/68.,p.seed+577u);
+    const double ridges=noiseSlope(q/67.+drift*(dot(q,drift)/32.),p.seed+591u,nullptr,true);
+    const double shoulders=noiseSlope(q/174.,p.seed+839u,nullptr,true);
+    const double drifts=(.78+.22*basalt)*(1.-.67*floor);
+    height+=drifts*(std::min(7.,relief*.13)*(ridges+.27*ridges*ridges)+
+                    std::min(17.,relief*.21)*shoulders);
+    double outcrop=noise(point/82.,p.seed+42u);
+    double rubble=noise(point/13.,p.seed+51u);
+    double roughness=.83-.42*basalt-.25*floor+.51*ejecta;
+    height+=roughness*(std::min(4.2,relief*.06)*outcrop+.59*rubble+
+                       .105*noise(point/2.6,p.seed+91u)+.027*noise(point/.64,p.seed+83u));
+    Sample result{};
+    result.height=height;
+    result.rock=std::clamp(basalt*.86+floor*.18-.20*ejecta+.115*outcrop+.078*rubble+.11*ridges+.065*shoulders,0.,1.);
+    result.wash=std::clamp(ejecta*(1.+.18*stone+.13*rubble),0.,1.);
+    result.latitude=std::abs(n.y);
+    result.heat=.32;
+    return result;
+}
+
 Sample sample(const Planet& planet, Vec n) {
-    Sample result = planet.basin && planet.regional ? basin::landform(planet,n) : seededSample(planet,n);
+    Sample result = planet.lunar ? lunarSample(planet,n) :
+                    planet.basin && planet.regional ? basin::landform(planet,n) : seededSample(planet,n);
+    result.biomeMask=planet.biomeMask;
     if (planet.terrain && planet.terrain->count != planet.terrain->masks)
         result.height = planet.terrain->height(n*planet.radius, result.height);
+    if (planet.lunar) result.height=std::max(1.2,result.height);
     return result;
 }
 double walkRadius(const Planet& p, Vec up, double terrain) {
@@ -818,7 +1030,7 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         Vec f = a.forward(m.yaw), travel = f * m.forward + cross(f, a.y) * m.strafe;
         double height = b.foot.length();
         auto bounds = clearance(p, a.y, height, walkRadius(p, a.y), blocks, 0);
-        double top = std::min(p.radius + 440., bounds.ceiling);
+        double top = std::min(p.radius + p.flightLimit(), bounds.ceiling);
         if (top < bounds.bottom)
             return;
         height = std::clamp(height + m.vertical * 8. * tick, bounds.bottom, top);
@@ -961,7 +1173,7 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         // A thin deck can initially be above the head. Until the rising
         // body reaches its lip, continue the surface probe so forward
         // input cannot carry the swimmer underneath during takeoff.
-        if (p.ocean && nextSpeed > 0. && height < p.radius-.65) {
+        if (p.ocean && !p.lunar && nextSpeed > 0. && height < p.radius-.65) {
             Vec probe = up * (p.radius-.65) + d;
             Vec startProbe = probe;
             if (slide(probe,blocks,0.) && (probe-startProbe).length() <= d.length()+.001)
@@ -994,7 +1206,7 @@ static void stepBody(Body& b, const Motion& m, const Planet& p, const Blocks& bl
         height = std::max(floor, height - .5 * gravity * tick * tick);
         nextSpeed = -gravity * tick;
     }
-    if (p.ocean && height < p.radius - 1.12 && nextSpeed <= 0.) {
+    if (p.ocean && !p.lunar && height < p.radius - 1.12 && nextSpeed <= 0.) {
         // Don't lift a swimmer through a low overhang after a blocked jump.
         // The swim solver handles buoyancy when the head is below a deck.
         if (start >= p.radius - 1.12)
@@ -1077,7 +1289,7 @@ void moveAmong(Body& b, const Motion& m, const Planet& p, const Blocks& blocks,
 }
 
 Body spawn(const Planet& p, uint32_t entropy, const Blocks& blocks) {
-    if (p.ocean) {
+    if (p.ocean && !p.lunar) {
         for (int retry = 0; retry < 8; ++retry) {
             auto site = destination(p, Region::Coast, entropy + retry);
             if (std::none_of(blocks.begin(), blocks.end(),
@@ -1125,13 +1337,14 @@ Body spawn(const Planet& p, uint32_t entropy, const Blocks& blocks) {
 
 // Search only a sparse, repeatable set of points. No global height or biome map.
 Body destination(const Planet& p, Region region, uint32_t variant) {
-    if (!p.ocean)
+    if (!p.ocean || p.lunar)
         return spawn(p, hash32(p.seed + variant + uint32_t(region)), {});
     std::mt19937 rng(hash32(p.seed + variant + uint32_t(region) * 311u));
     auto random = [&]() { return rng() * (1. / 4294967296.); };
     bool beach = region == Region::Coast || region == Region::Island;
     const bool dunes=region==Region::Dunes && p.continents;
-    const int attempts=dunes ? 24000 : beach ? (variant ? 2600 : 18000) : 2400;
+    const bool panorama=p.largeWorld() && region==Region::Alpine;
+    const int attempts=panorama ? 16000 : dunes ? 24000 : beach ? (variant ? 2600 : 18000) : 2400;
     int strong=0;
     double top = -1e9;
     Body best{};
@@ -1139,7 +1352,7 @@ Body destination(const Planet& p, Region region, uint32_t variant) {
         double y = (random() * 2 - 1)*(dunes ? .49 : 1.), a = random() * 6.2831853, r = sqrt(1 - y * y);
         Vec n = {r * sin(a), y, r * cos(a)};
         auto s = sample(p, n);
-        if (s.height < .7)
+        if (s.height < .7 || (panorama && s.height<top-1800.))
             continue;
         Frame frame = northFrame(n);
         Vec foot = n * (p.radius + s.height);
@@ -1160,6 +1373,24 @@ Body destination(const Planet& p, Region region, uint32_t variant) {
             const auto far=sample(p,unit(foot+front*192.));
             score=s.dune*80.+12.*near.dune+9.*far.dune-66.*slope
                 +std::clamp(near.height-s.height,-12.,12.)*.44;
+            if (p.basinRanges() && s.dune>.80 && slope<.32) {
+                // Point the arrival view across open sand to a ridge above
+                // the nearer crests. Only rank the handful of good sites.
+                double bestView=0.;
+                Frame bestFrame=frame;
+                for (int j=0;j<8;j++) {
+                    Vec look=frame.forward(j*.7853981633974483);
+                    auto grade=[&](double meters) {
+                        return (surface(p,unit(foot+look*meters)).length()-foot.length()-2.)/meters;
+                    };
+                    double lip=std::max({.02,grade(70.),grade(221.),grade(590.)});
+                    double wall=std::max({grade(1750.),grade(3500.),grade(7100.)});
+                    double value=std::clamp(wall-lip,0.,.41);
+                    if (value>bestView) { bestView=value; bestFrame=orient(n,cross(look,n)); }
+                }
+                score+=bestView*100.;
+                frame=bestFrame;
+            }
         } else if (beach) {
             if (s.height > 12)
                 continue;
@@ -1207,6 +1438,15 @@ Body destination(const Planet& p, Region region, uint32_t variant) {
         // the best terrain fallback if this seed has no matching patches.
         if (p.climate && int(region)<=int(Region::Alpine) && habitatOf(s)==Habitat(int(region)))
             score+=64.;
+        if (panorama) {
+            // A summit destination should have a walkable outlook, a clear
+            // foreground and a view across the enclosing range.
+            const double slope=hypot(at(1,0)-s.height,at(0,1)-s.height);
+            const double edge=std::min(s.height-at(0,-25),s.height-at(0,-90));
+            const double valley=s.height-at(0,-2400);
+            score=s.height-1800.*slope+std::clamp(38.*edge,-1000.,560.)
+                    +std::clamp(.60*valley,-800.,1150.);
+        }
         if (score > top) {
             best = {frame, foot};
             top = score;
@@ -1238,7 +1478,7 @@ Block transformed(Block source, Vec offset, double angle, double tilt) {
 // The rider's foot tracks the hull origin and its negative local Z points
 // forward, so a normal authoritative body pose carries the entire boat state.
 bool afloat(const Planet& p, const Block& boat, const Blocks& blocks) {
-    if (!p.ocean || std::abs(boat.center.length()-p.radius-canoeFreeboard*boat.size) > .15 ||
+    if (!p.ocean || p.lunar || std::abs(boat.center.length()-p.radius-canoeFreeboard*boat.size) > .15 ||
         dot(boat.axes.y,unit(boat.center)) < .995) return false;
     double end = boat.halfExtents().z;
     for (double z : {-end,0.,end})
@@ -1363,7 +1603,7 @@ struct Road {
         // While the rear wheels are still on a low pier, don't average
         // the pier height with the ocean floor. Roll over the lip on
         // the last axle, then fall freely once there is no deck left.
-        if (deck && planet.ocean &&
+        if (deck && planet.ocean && !planet.lunar &&
             fabs(origin.length()-planet.radius)<.6*car.size) {
             const double rim=std::max({a,b,c,d,under});
             for (auto* depth : {&a,&b,&c,&d,&under})
@@ -1418,7 +1658,7 @@ struct Road {
         const Frame& f=car.axes;
         // Probe the chassis perimeter separately from the tyres, so a
         // bridge can carry a vehicle or provide headroom beneath it.
-        if (planet.weathered) {
+        if (planet.weathered && !planet.lunar) {
             for (double i : {-1.,0.,1.}) for (double j : {-1.,0.,1.}) {
                 const Vec offset=f.x*(i*h.x)+f.z*(j*h.z);
                 const Vec probe=center+offset;
@@ -1874,7 +2114,7 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
     if (velocity.length2()<.0004) {
         driver.velocity={};
         // An abandoned car over deep water still has to find the bed.
-        if (!p.ocean || car.center.length()>p.radius+car.halfExtents().y+.02) return;
+        if (!p.ocean || p.lunar || car.center.length()>p.radius+car.halfExtents().y+.02) return;
         velocity={};
     }
     Road road(p,car,blocks);
@@ -1894,7 +2134,7 @@ void drive(Body& driver, Block& car, const Motion& m, const Planet& p, const Blo
         const bool launch=speedNow>7. && vertical>1.35 && vertical-rate>.53 &&
                           vertical*tick>lip+.005;
         const bool drop=ride.natural && lip<vertical*tick-.18*car.size;
-        const bool plunge=p.ocean && !ride.supported && ride.center<-.59*car.size &&
+        const bool plunge=p.ocean && !p.lunar && !ride.supported && ride.center<-.59*car.size &&
                           car.center.length()<p.radius+car.halfExtents().y+.6*car.size;
         if (plunge || drop || ((kick || launch) && lip<.82*car.size)) {
             Body airborne{orient(unit(next.center),cross(facing,f.y)),next.center};
@@ -2415,7 +2655,7 @@ static Hit aimRay(const Body& b, Vec o, Vec dir, Vec forward, const Planet& p, c
     auto found=traceSurface(p,blocks,o,dir,end,h.normal,nullptr,false,h.outcrop);
     bool terrain=!found && end<range;
     // A canoe placement ray stops on the sea surface, not the seabed.
-    if (canoe(material) && p.ocean && o.length()>p.radius) {
+    if (canoe(material) && p.ocean && !p.lunar && o.length()>p.radius) {
         double a=dot(o,dir), discriminant=a*a-(o.length2()-p.radius*p.radius);
         if (a<0 && discriminant>=0) {
             double t=-a-sqrt(discriminant);

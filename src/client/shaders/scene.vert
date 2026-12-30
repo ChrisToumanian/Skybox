@@ -2,7 +2,7 @@
 invariant gl_Position;
 #include "camera_depth.glsl"
 #include "vegetation.glsl"
-uniform float phase;
+uniform float phase,radius;
 uniform vec3 weather;
 #include "spray.glsl"
 layout(location=4) in vec4 paint;
@@ -13,7 +13,7 @@ uniform vec3 principal;
 out vec3 pos,norm,mat,uv;
 out vec3 erosion;
 out vec3 sandBounce;
-out float river,groundContact;
+out float river,groundContact,bedHeight;
 out vec4 groundTint;
 // See groundCoords in mesh.cpp. Unpack before interpolation across a patch.
 vec3 groundChannels(float value){
@@ -26,6 +26,9 @@ void main(){
     coating=paint.bgra;
     erosion=paint.rgb;
     pos=plantPosition(position,material.x,coords.z,phase,weather);norm=normal;mat=material;uv=coords;
+    // Geological features use physical metres, including on near-vertical
+    // faces. Only climate masks use the compressed Sample::reliefBand.
+    bedHeight=coords.x;
     groundTint=vec4(0.);
     river=0.;
     groundContact=0.;
@@ -45,6 +48,7 @@ void main(){
         groundContact=code.y/255.;
     }
     if(material.x<.5 && coords.y<-.5){
+        if(radius>500000. && coords.x>24.) uv.x=24.+(coords.x-24.)/22.;
         vec3 fields=groundChannels(coords.z);
         uv.yz=fields.xy;
         groundTint=vec4(groundChannels(-coords.y-1.),fields.z);

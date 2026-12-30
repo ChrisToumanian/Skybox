@@ -3,6 +3,9 @@
 #include "basin.hpp"
 
 namespace skybox::scenery {
+// Plant IDs are persisted. Keep legacy packing, but reserve 25 signed
+// bits per axis for 66 cm ground-cover cells on the largest planets.
+inline int layerShift(const Planet& p) { return p.largeWorld() ? 54 : 46; }
 struct Random {
     uint32_t n;
     uint64_t cell = 0;
@@ -35,6 +38,7 @@ struct ScatterBand {
 template <class Visit>
 void scatterCells(const Planet& p, Vec direction, double grid, double range, int type, Visit visit,
                   ScatterBand band={}) {
+    if (p.lunar) return;
     // Project from the dominant face of a cube. Hashing global cells keeps
     // individual plants and stones fixed when the moving chart is replaced.
     Vec c = direction * p.radius;
@@ -77,12 +81,13 @@ void scatterCells(const Planet& p, Vec direction, double grid, double range, int
                 // Plant siblings are checked individually after their offsets.
                 if ((type == 0 || type == boulderLayer) && p.terrain && sceneryCleared(p,n))
                     continue;
-                // Two signed 21-bit coordinates cover a 500 km radius at
-                // the finest plant spacing. Four low bits identify siblings.
+                // Four low bits identify siblings.
                 if (type>=2) {
                     uint64_t layer = type*6 + face*2 + (axis[face]<0);
-                    rng.cell = (layer<<46) | ((uint64_t(i)&0x1fffff)<<25) |
-                               ((uint64_t(j)&0x1fffff)<<4);
+                    const int shift=layerShift(p), bits=(shift-4)/2;
+                    const uint64_t mask=(1ull<<bits)-1;
+                    rng.cell = (layer<<shift) | ((uint64_t(i)&mask)<<(4+bits)) |
+                               ((uint64_t(j)&mask)<<4);
                 }
                 visit(n, d, patch, r, rng);
             }

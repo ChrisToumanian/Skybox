@@ -118,7 +118,11 @@ inline RegionImage make(const Planet& planet, double cx, double cy, double zoom,
             auto s = data[y * width + x];
             double h = s.height;
             Vec color;
-            if (planet.ocean && h <= 0.) {
+            if (planet.lunar) {
+                const double dx=(at(x+1,y)-at(x-1,y))/(2.*eastStep);
+                const double dy=(at(x,y+1)-at(x,y-1))/(2.*northStep);
+                color=groundCover::lunarTint(s)*(1.+.27*tanh((.8*dx+dy)*3.2));
+            } else if (planet.ocean && h <= 0.) {
                 color = blend({66, 137, 146}, {30, 64, 91}, smooth(.5, 64., -h));
                 color = blend(color, {137, 196, 189}, .78 * smooth(-6., 0., h));
                 if (s.river>0) color=blend(color,{44,134,166},s.river);
@@ -152,6 +156,32 @@ inline RegionImage make(const Planet& planet, double cx, double cy, double zoom,
             auto channel = [](double c) { return uint32_t(std::clamp(c, 0., 255.)); };
             pixels[y * width + x] =
                 0xff000000u | (channel(color.x) << 16) | (channel(color.y) << 8) | channel(color.z);
+        }
+    }
+    // A world texel can span 39 km. Average the regional palette
+    // without blending across coasts or adding more terrain samples.
+    // At street and valley zooms the underlying colours stay exact.
+    if (planet.groupedRanges() && northStep>900.) {
+        const double amount=.86*smooth(900.,9500.,northStep);
+        const auto raw=pixels;
+        auto unpack=[](uint32_t c) { return Vec{double((c>>16)&255),double((c>>8)&255),double(c&255)}; };
+        for (int y=0; y<height; ++y) {
+            if (obsolete()) return {};
+            for (int x=0; x<width; ++x) {
+                const int i=y*width+x;
+                Vec sum{};
+                double total=0.;
+                for (int dy=-1;dy<=1;++dy) for (int dx=-1;dx<=1;++dx) {
+                    const int column=zoom==1 ? (x+dx+width)%width : std::clamp(x+dx,0,width-1);
+                    const int j=std::clamp(y+dy,0,height-1)*width+column;
+                    if ((data[i].height>0.)!=(data[j].height>0.)) continue;
+                    double weight=(dx==0 ? 2. : 1.)*(dy==0 ? 2. : 1.);
+                    sum=sum+unpack(raw[j])*weight;
+                    total+=weight;
+                }
+                Vec c=blend(unpack(raw[i]),sum/total,amount);
+                pixels[i]=0xff000000u | (uint32_t(c.x+.5)<<16) | (uint32_t(c.y+.5)<<8) | uint32_t(c.z+.5);
+            }
         }
     }
     return {cx, cy, zoom, std::move(pixels)};

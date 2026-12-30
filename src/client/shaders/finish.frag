@@ -1,8 +1,9 @@
 #version 330 core
 #include "camera_depth.glsl"
+#include "cloud_light.glsl"
 in vec2 uv;
 uniform sampler2D sceneTex,depthTex;
-uniform sampler2D glow;
+uniform sampler2D glow,skyAir;
 uniform vec3 impact;
 uniform vec3 brushCenter,brushUp,brushTint;
 uniform float brushRadius,brushScale;
@@ -12,15 +13,38 @@ uniform int gridSurface; // 0 ground, 1 block face, 2 water
 uniform float scale;
 uniform vec3 principal;
 uniform int aa,supersample;
+uniform int airless;
 uniform float basinAir;
 out vec4 color;
 uniform sampler2D grain;
-uniform float phase,radius,altitude,aspect;
-uniform sampler2D riverMap;
-uniform vec3 riverRegion;
+uniform float phase,radius,altitude,aspect,aerialView;
 uniform vec3 rightDir,upDir,front,sun,eye,radial,climate,weather;
 
 float luma(vec3 c){return dot(c,vec3(.27,.62,.11));}
+// Preserve sunlit snow nearby. As ridges recede, roll bright slopes
+// off against diffuse sky luminance along the same ray. Scaling RGB
+// together retains the rock and snow hues through dusk and cloud cover.
+vec3 distantRelief(vec3 c,float distanceM){
+    vec3 sky=textureLod(skyAir,uv,0.).rgb;
+    if (radius<=500000.) {
+        // A nearby ridge can still be in sunlight in front of a storm.
+        // Ease both bright snow and dark silhouettes into the cloud bank
+        // as their light crosses more air. Keep the foreground untouched.
+        float storm=max(weather.x,weather.y);
+        float path=max(0.,distanceM-270.);
+        float falloff=1.-exp(-path*(.00028+.00044*storm));
+        float excess=max(0.,luma(c)-luma(sky));
+        float sunlit=smoothstep(.035,.36,excess);
+        return mix(c,.96*sky,falloff*(.74+.25*sunlit));
+    }
+    float level=max(luma(sky),.001);
+    float value=luma(c);
+    float excess=max(0.,value-.76*level);
+    float compressed=excess*excess/(excess+.22*level);
+    c*=1.-smoothstep(2500.,9500.,distanceM)*compressed/max(value,.001);
+    // The final coarse ring converges from below the sky's brightness.
+    return mix(c,.96*sky,smoothstep(47000.,83000.,distanceM));
+}
 float depth(vec2 coord){
     float d=textureLod(depthTex,coord,0.).r;
     return cameraDistance(d);
@@ -116,34 +140,73 @@ float shoreCoverage(float level,float t,float dy,float d){
     // Do not interpolate across an occluder, or through the far horizon.
     if(any(greaterThan(abs(sqrt(range2)-t),vec4(.15*t))) || dy+t/radius>-.003)
         return d>t ? 1. : 0.;
-    vec4 height=level+z*radialSlope+.5*range2/radius;
+    vec4 height=level*(1.+.5*level/radius)+z*radialSlope*(1.+level/radius)+.5*range2/radius;
     vec2 rows=mix(height.xz,height.yw,f.x);
     float h=mix(rows.x,rows.y,f.y);
     vec2 grad=vec2(mix(height.y-height.x,height.w-height.z,f.y),rows.y-rows.x);
     float width=max(.0001,length(grad)*(supersample!=0 ? 1.5 : 1.));
     return clamp(.5-h/width,0.,1.);
 }
+// Stable positive ray hit against a spherical shell at the given elevation.
+// Above the sea use the near root. From below use the exit root.
+float seaShell(float height,float dy){
+    float c=(altitude-height)*(2.+(altitude+height)/radius);
+    float b=dy*(1.+altitude/radius);
+    float disc=b*b-c/radius;
+    if (disc<0. || (c>=0. && b>=0.)) return 1.e10;
+    float q=sqrt(disc);
+    if(c>=0.) return c/max(.0000001,q-b);
+    return b>0. ? -c/(q+b) : radius*(q-b);
+}
+// Positive outside water. Compression into a tangent chart is undone in
+// swell() so a floating-origin change cannot restart a train of crests.
+float gapToSea(vec3 ray,float dy,float t){
+    float q=altitude*(2.+altitude/radius)+t*(2.*dy*(1.+altitude/radius)+t/radius);
+    float elevation=q/(1.+sqrt(max(0.,1.+q/radius)));
+    return elevation-swell(eye.xz+ray.xz*t)*(1.-smoothstep(68.,122.,t));
+}
 vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDepth){
     float dy=dot(radial,ray);
     float level=altitude-swell(eye.xz);
-    float disc=dy*dy-2.*level/radius;
     bool under=level<0.;
-    if(!under&&(disc<=0.||dy>=0.))return base;
-    float t=under?radius*(sqrt(max(0.,disc))-dy):2.*level/(sqrt(disc)-dy);
-    // Refine the near intersection against the rolling ocean surface.
-    if(t<130.&&abs(dy)>.015){
-        for(int i=0;i<4;i++){
-            vec2 p=eye.xz+ray.xz*t;
-            float next=(swell(p)-altitude-.5*t*t/radius)/dy;
-            t=mix(t,clamp(next,.012,150.),.66);
+    // Keep the far limb fixed. Search only the bounded wave envelope,
+    // including upward-looking rays from a trough. Bracket the first
+    // crossing before refining it, to avoid switching roots at grazing angles.
+    float limit=mix(.048,3.048,seaEnergy);
+    float lo=abs(altitude)>limit ? seaShell(sign(altitude)*limit,dy) : 0.;
+    if(!under && lo>=d)return base;
+    float t=seaShell(0.,dy);
+    float end=under ? 122. : min(122.,d);
+    if(lo<end){
+        float side=under ? -1. : 1.;
+        float h=lo==0. ? abs(level) : side*gapToSea(ray,dy,lo);
+        t=t>=122. ? t : 1.e10;
+        for (int i=0;i<16;++i){
+            float hi=min(end,lo+8.);
+            float k=side*gapToSea(ray,dy,hi);
+            if(k<=0.){
+                for(int j=0;j<4;++j){
+                    t=mix(lo,hi,clamp(h/max(1.e-7,h-k),.0,1.));
+                    float f=side*gapToSea(ray,dy,t);
+                    if(abs(f)<.0007)break;
+                    if(f>0.) {lo=t;h=f;} else {hi=t;k=f;}
+                }
+                break;
+            }
+            if(hi>=end)break;
+            if(!under && dy>=0. && altitude+dy*hi>limit)break;
+            lo=hi; h=k;
         }
     }
+    if(!under && t>1.e9)return base;
+    if(under)t=min(t,radius*2.+8.);
+    t=max(.001,t);
     float coverage=1.;
     vec3 dry=base;
     if(!under){
         coverage=d>t ? 1. : 0.;
         if(aa==2 && t>130. && terrain(surfaceTag) && abs(d-t)<.1*t)
-            coverage=shoreCoverage(level,t,dy,d);
+            coverage=shoreCoverage(altitude,t,dy,d);
         if(coverage<=0.)return base;
     }
     if(t<d)waterDepth=t;
@@ -157,19 +220,31 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
               *(1.-smoothstep(.45,.495,max(abs(field.x),abs(field.y))));
     // Metres covered by a pixel along the water plane. At grazing
     // angles the same wave occupies far fewer pixels than at our feet.
-    float footprint=2.*scale*t/(float(textureSize(sceneTex,0).y)*max(.018,abs(dy)));
+    // A small planet curves appreciably between the camera and the
+    // water hit. Filter and reflect about the normal at the hit point.
+    vec3 waterUp=normalize(radial*(1.+altitude/radius)+ray*(t/radius));
+    float footprint=2.*scale*t/(float(textureSize(sceneTex,0).y)*max(.018,abs(dot(waterUp,ray))));
     float rippleFit=1.-smoothstep(.034,.23,footprint);
     float e=.045+min(.51,t*.0018);
     vec2 a=vec2(e,0),b=a.yx;
     vec2 slope=vec2(swell(p+a)-swell(p-a),swell(p+b)-swell(p-b));
+    // Break up the even bands of the long swell with crossed wind ripples
+    // as the camera pulls back. Leave the physical water level unchanged.
+    float chop=smoothstep(9.,52.,t);
+    slope*=1.-.23*chop;
     slope+=vec2(smallWave(p+a)-smallWave(p-a),smallWave(p+b)-smallWave(p-b))*(.65*rippleFit);
-    slope*=(1.-smoothstep(37.,135.,t))*(1.-.43*pool);
-    slope+=.17*e*(1.-smoothstep(100.,365.,t))*vec2(noise(p*.132+phase*.15)-.5,noise(p*.18-phase*.12)-.5);
-    vec3 n=normalize(radial+vec3(-slope.x,0.,-slope.y)/(2.*e));
+    slope*=(1.-smoothstep(68.,122.,t))*(1.-.43*pool);
+    vec2 gust=vec2(noise(p*.132+phase*.15),noise(p*.18-phase*.12))-.5;
+    vec2 windUV=vec2(dot(p,vec2(.73,.68)),dot(p,vec2(-.68,.73)));
+    vec2 windChop=vec2(noise(windUV*vec2(.31,1.23)+phase*.42),
+                       noise(windUV*vec2(1.09,.47)-phase*.36))-.5;
+    slope+=mix(.48,1.,seaEnergy)*e*(1.-smoothstep(100.,365.,t))*
+        (.14*gust+.185*chop*windChop*(1.-smoothstep(.18,1.1,footprint)));
+    vec3 n=normalize(waterUp+vec3(-slope.x,0.,-slope.y)/(2.*e));
     vec3 refl=reflect(ray,n);
     float day=climate.x, sunlit=max(0.,dot(sun,refl));
     float fresnel=.035+.92*pow(clamp(1.-abs(dot(ray,n)),0.,1.),4.);
-    vec2 shift=vec2(dot(n-radial,rightDir),dot(n-radial,upDir))*vec2(.021,.033);
+    vec2 shift=vec2(dot(n-waterUp,rightDir),dot(n-waterUp,upDir))*vec2(.021,.033);
     vec2 distorted=clamp(uv+shift,.001,.999);
     vec3 through=textureLod(sceneTex,distorted,0.).rgb;
     // Sheltered green water over a visible bed. Use the same absorption
@@ -210,20 +285,19 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     vec3 sky=mix(vec3(.96,.677,.566),vec3(.594,.786,.94),climate.y);
     sky=mix(sky,vec3(.263,.424,.649),smoothstep(.0,.86,refl.y));
     sky=mix(vec3(.054,.087,.169),sky,day);
-    // Reproject the far bank in the water, using the existing scene and
-    // depth buffers. Reject foreground silhouettes and off-screen samples.
-    vec3 reflected=reflect(ray,radial);
+    // Sample only the unobstructed sky at long range. A projection of
+    // the colour buffer here also mirrors foreground trees, the player
+    // and the seabed. Near reflections still need a ray hit below.
+    vec3 reflected=reflect(ray,waterUp);
     vec2 q=vec2(dot(reflected,rightDir)/aspect,dot(reflected,upDir));
     q=.5-.5*principal.xy+.5*q/(scale*max(.1,dot(reflected,front)));
-    q+=vec2(dot(n,rightDir),dot(n,front))*vec2(.042,.09);
     float ripple=(noise(vec2(dot(p,windA.xy)*.22,dot(p,windB.xy)*1.19+phase*.46))-.5)
                  *(1.-smoothstep(.16,.85,footprint));
-    q.y+=ripple*.078-.008;
-    float inside=smoothstep(0.,.055,min(min(q.x,1.-q.x),min(q.y,1.-q.y)));
-    float farBank=depth(clamp(q,.001,.999));
-    float valid=inside*smoothstep(t*.83,t*1.19,farBank)*(1.-smoothstep(1900.,4000.,farBank));
-    vec3 reflection=textureLod(sceneTex,clamp(q,.001,.999),0.).rgb;
-    sky=mix(sky,reflection,(.38+.32*pool)*valid*(1.-smoothstep(.25,1.4,footprint)));
+    q+=vec2(dot(n-waterUp,rightDir)*.066,dot(n-waterUp,upDir)*.17+ripple*.078);
+    float inside=smoothstep(0.,.07,min(min(q.x,1.-q.x),min(q.y,1.-q.y)));
+    float horizon=1.-smoothstep(.008,.23,abs(dot(waterUp,ray)));
+    vec3 skyReflection=textureLod(skyAir,clamp(q,.002,.998),0.).rgb;
+    sky=mix(sky,skyReflection,mix(.38,.97,horizon)*mix(inside,1.,horizon));
     vec3 c=mix(sea,sky,clamp(fresnel+.05*ripple,0.,1.));
     float rough=smoothstep(8.,108.,t);
     float gloss=(1.-rough*.69)*pow(sunlit,mix(548.,138.,rough));
@@ -233,7 +307,7 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     float reflectedBank=0.;
     if(t<135. && dy>-.72 && footprint<.48) {
         vec3 start=ray*t;
-        vec3 dir=reflect(ray,normalize(mix(radial,n,.48)));
+        vec3 dir=reflect(ray,normalize(mix(waterUp,n,.48)));
         dir.y+=.042*(noise(p*vec2(2.7,8.)+phase*.68)-.5)*rippleFit;
         float last=0.;
         for(int i=1;i<=11;++i){
@@ -267,11 +341,22 @@ vec3 ocean(vec3 base, vec3 ray, float d, float surfaceTag, inout float waterDept
     float wash=1.-smoothstep(.026,.26,edge);
     float foam=wash*smoothstep(.41,.72,crest);
     foam+=.29*(1.-smoothstep(.011,.096,abs(edge-.245)))*crest;
+    // Advect lace-like suds along the breaking front. A second, trailing
+    // line disperses in the shallows as the swell drains off the beach.
+    float breaker=smoothstep(.26,.91,seaEnergy);
+    float runup=swell(p)/mix(.048,3.048,seaEnergy);
+    float leading=smoothstep(-.012,.065,runup);
+    float arc=vertical-.17-.34*leading+.32*(crest-.5);
+    float suds=(1.-smoothstep(.04,.24,abs(arc)))*smoothstep(.23,.68,crest);
+    suds+=.48*(1.-smoothstep(.05,.31,abs(arc+.28)))*smoothstep(.38,.7,crest);
+    foam=clamp(foam+breaker*suds*(.32+1.36*leading),0.,1.);
     // Narrow pilings and boats interrupt the water without a surf line.
     float bank=terrain(surfaceTag) ? 1. : 0.;
-    foam*=bank*(1.-smoothstep(14.,49.,t))*smoothstep(0.,.065,vertical)*(1.-.82*pool);
-    c=mix(c,vec3(.858,.926,.882)*(.19+.69*day),foam*(.38+.22*weather.x));
-    return mix(dry,mix(c,sky,smoothstep(135.,2100.,t)*.68),coverage);
+    foam*=bank*(1.-smoothstep(26.,82.,t))*smoothstep(0.,.065,vertical)*(1.-.82*pool);
+    c=mix(c,vec3(.858,.926,.882)*(.19+.69*day),foam*(.38+.22*weather.x+.33*breaker));
+    // Let grazing rays pick up the horizon continuously, even on a tiny world.
+    float veil=max(.68*smoothstep(135.,2100.,t),.55*horizon*horizon);
+    return mix(dry,mix(c,sky,veil),coverage);
 }
 
 uniform int peakCount;
@@ -370,7 +455,7 @@ vec4 dustFront(vec3 ray,float limit,vec3 backdrop,float rain) {
 // an uplift site. Clip the integration interval against land, water and
 // objects, so a wisp can pass behind a tree or curl over a visible ridge.
 vec3 ridgeClouds(vec3 base,vec3 ray,float limit){
-    float optical=0.,lit=0.;
+    float optical=0.,lit=0.,sunward=0.;
     for(int i=0;i<peakCount;++i){
         vec3 rel=peakSite[i]-eye;
         vec3 air=peakAir[i];
@@ -393,6 +478,8 @@ vec3 ridgeClouds(vec3 base,vec3 ray,float limit){
         float start=max(0.,mid-halfLength),end=min(limit,mid+halfLength);
         if(start>=end)continue;
         float stepM=(end-start)/6.;
+        vec3 lightDir=basis*sun;
+        float grazing=smoothstep(-.091,.17,lightDir.z);
         float drift=phase*(.0021+.0014*air.y);
         for(int j=0;j<6;++j){
             vec3 p=origin+direction*(start+(float(j)+.5)*stepM);
@@ -410,44 +497,51 @@ vec3 ridgeClouds(vec3 base,vec3 ray,float limit){
             float density=smoothstep(-.14,.46,.32-abs(level)+.94*curl.y+.46*fray);
             float amount=air.x*stepM*.026*radialFall*density;
             optical+=amount;
-            lit+=amount*smoothstep(-.41,.52,level+.62*curl.y+.27*fray);
+            float exposed=smoothstep(-.41,.52,level+.62*curl.y+.27*fray);
+            lit+=amount*exposed;
+            // On the dark side of a ridge only the upper, thinner wisps
+            // catch the last warm light. The estimate stays in world space.
+            float side=dot(p.xy,lightDir.xy);
+            sunward+=amount*grazing*smoothstep(-.32,.72,side+.66*exposed+.34*lightDir.z);
         }
     }
     if(optical<=0.) return base;
-    // Suspended water catches diffuse skylight even at low sun angles.
-    // Confine a trace of warmth to a directly backlit, sunward rim.
-    float edge=pow(max(0.,dot(ray,sun)),5.);
-    float illumination=clamp(.38+.74*lit/optical+.28*edge,0.,1.);
-    float rim=edge*(1.-climate.y)*(1.-weather.x)*smoothstep(-.01,.11,dot(sun,radial));
-    vec3 shadow=mix(vec3(.548,.575,.625),vec3(.622,.655,.704),climate.y);
-    vec3 top=mix(vec3(.971,.981,.994),vec3(1.,.978,.947),rim);
-    vec3 night=mix(vec3(.067,.092,.134),vec3(.116,.154,.219),illumination);
-    vec3 mist=mix(night,mix(shadow,top,illumination),climate.x)*(1.-.30*weather.x);
+    float facing=pow(max(0.,dot(ray,sun)),3.);
+    float exposed=lit/optical;
+    float direct=sunward/optical;
+    float light=.06+(.16+.31*climate.y)*exposed+(.44+.21*facing)*direct;
+    vec3 day=cloudScattering(cloudShade(climate.y),cloudSun(climate.y,facing),
+                             light,weather.x,exposed,direct,facing);
+    vec3 mist=mix(nightCloud*(.85+.24*exposed),day,climate.x);
+    // Low clouds borrow the ambient colour of the very same patch of sky.
+    mist=mix(mist,textureLod(skyAir,uv,0.).rgb,.26);
     return mix(base,mist,1.-exp(-optical));
 }
 void main(){
     vec2 pixel=1./vec2(textureSize(sceneTex,0));
     vec2 dx=vec2(pixel.x,0.),dy=vec2(0.,pixel.y);
     vec4 surface=texture(sceneTex,uv);
-    vec3 c=surface.rgb;
+    // Keep the centre tag for material effects. Retain the footprint tag too
+    // so a subpixel strip of mountain mixed into a sky pixel gets haze.
+    vec4 filtered=surface;
     if(supersample!=0){
-        // Integrate the larger footprint in RGB only. Alpha encodes material IDs.
         vec2 p=(dx+dy)*.36,q=(dx-dy)*.36;
-        c=.25*(texture(sceneTex,uv+p).rgb+texture(sceneTex,uv-p).rgb+
-               texture(sceneTex,uv+q).rgb+texture(sceneTex,uv-q).rgb);
+        filtered=.25*(texture(sceneTex,uv+p)+texture(sceneTex,uv-p)+
+                      texture(sceneTex,uv+q)+texture(sceneTex,uv-q));
     }else if(aa==1){
-        vec3 left=texture(sceneTex,uv-dx).rgb,right=texture(sceneTex,uv+dx).rgb;
-        vec3 above=texture(sceneTex,uv+dy).rgb,below=texture(sceneTex,uv-dy).rgb;
-        float l=luma(left),r=luma(right),a=luma(above),b=luma(below),mid=luma(c);
+        vec4 left=texture(sceneTex,uv-dx),right=texture(sceneTex,uv+dx);
+        vec4 above=texture(sceneTex,uv+dy),below=texture(sceneTex,uv-dy);
+        float l=luma(left.rgb),r=luma(right.rgb),a=luma(above.rgb),b=luma(below.rgb),mid=luma(surface.rgb);
         float spread=max(mid,max(max(l,r),max(a,b)))-min(mid,min(min(l,r),min(a,b)));
         if(spread>.058){
             vec2 edge=vec2(a-b,l-r);
             edge=pixel*edge/(.016+max(abs(edge.x),abs(edge.y)));
-            vec3 along=(texture(sceneTex,uv+edge*.69).rgb+texture(sceneTex,uv-edge*.69).rgb)*.5;
-            c=mix(c,along,.63);
-            c=mix(c,(left+right+above+below)*.25,.19);
+            vec4 along=(texture(sceneTex,uv+edge*.69)+texture(sceneTex,uv-edge*.69))*.5;
+            filtered=mix(filtered,along,.63);
+            filtered=mix(filtered,(left+right+above+below)*.25,.19);
         }
     }
+    vec3 c=filtered.rgb;
     vec2 lens=uv*2.-1.+principal.xy;
     vec3 path=front+scale*(lens.x*aspect*rightDir+lens.y*upDir);
     float distanceToScene=depth(uv)*length(path);
@@ -455,39 +549,71 @@ void main(){
     float diffuseSkin=1.-smoothstep(.054,.135,abs(surface.a-.52));
     bool ground=terrain(surface.a);
     c=mix(contacts(dx,dy,c,ground,abs(surface.a-.98)<.007),c,.68*diffuseSkin);
+    bool skyline=surface.a>.875 && filtered.a>.875 && filtered.a<.9999;
+    if(airless==0 && radius>0. && (ground || skyline) && distanceToScene>(radius>500000. ? 2500. : 270.))
+        c=distantRelief(c,distanceToScene*(1.-.75*aerialView*smoothstep(.12,.82,-dot(ray,radial))));
     float waterDepth=0.;
-    if(radius>0. && (surface.a>.25 || altitude<0.))c=ocean(c,ray,distanceToScene,surface.a,waterDepth);
-    if(radius<=0.||altitude>swell(eye.xz)){
+    if(airless==0 && radius>0. && (surface.a>.25 || altitude<swell(eye.xz)))c=ocean(c,ray,distanceToScene,surface.a,waterDepth);
+    if(airless==0 && (radius<=0. || altitude>swell(eye.xz))){
         if(peakCount>0) c=ridgeClouds(c,ray,waterDepth>0. ? min(distanceToScene,waterDepth) : distanceToScene);
         float storm=weather.x,fog=weather.y;
         float airPath=waterDepth>0. ? min(distanceToScene,waterDepth) : distanceToScene;
-        if(radius>0.&&dot(ray,radial)<-.02)airPath=min(airPath,altitude/(-dot(ray,radial)));
+        // Ocean and scene depth already clip the ray. A plane through
+        // sea level cuts the sky in two on a curved world. Bound the
+        // weather column at the outer shell instead, including rays
+        // below horizontal which miss the entire planet.
+        float mu=dot(ray,radial);
+        float dip=0.;
+        float rainRange=3140.;
+        if(radius>0.){
+            float ratio=radius/(radius+max(altitude,0.));
+            dip=sqrt(max(0.,1.-ratio*ratio));
+            float ceiling=clamp(.14*radius,65.,780.);
+            float headroom=max(ceiling-altitude,.16*ceiling);
+            float top=altitude+headroom;
+            airPath=min(airPath,seaShell(top,mu));
+            // Stay inside the forecast grid. Extending the last cell
+            // indefinitely draws columns of weather on the sky.
+            rainRange=min(3140.,.44/frontMap.x);
+        }
+        float elevation=(mu+dip)/(1.+dip);
         // Look through the air between the observer and the far slope.
         // The storm behind a ridge cannot obscure it. A distant front
         // can still veil the mountains before rain reaches the observer.
         float depthRain=.006*storm*storm*min(airPath,1750.);
         if(frontMap.y>=0. && airPath>45.) {
-            float reach=min(airPath,3140.);
+            float reach=min(airPath,rainRange);
             float wet=0.;
             for(int i=0;i<5;++i) {
                 float t=(float(i)+.5)*reach*.2;
                 vec4 cell=textureLod(weatherCells,.5+(eye.xz+t*ray.xz)*frontMap.x,0.);
                 float rain=mix(cell.r,cell.b,frontMap.y);
-                wet+=rain*rain*(1.-smoothstep(300.,750.,t*dot(ray,radial)));
+                float rise=t*mu;
+                if(radius>0.)rise+=.5*t*t*(1.-mu*mu)/(radius+altitude);
+                wet+=rain*rain*(1.-smoothstep(300.,750.,rise));
             }
             float integrated=wet*reach*.2;
             // A short local segment keeps the nearby shower in sync with
             // the drops. Further out, visibility follows the storm cells.
             float rainPath=.004*min(airPath,330.)*storm*storm+.00078*integrated;
-            depthRain=mix(depthRain,rainPath,smoothstep(45.,270.,airPath));
-            storm=max(storm,.73*smoothstep(60.,1130.,integrated));
+            float sampled=smoothstep(45.,min(270.,rainRange),airPath);
+            depthRain=mix(depthRain,rainPath,sampled);
+            storm=max(storm,sampled*.73*smoothstep(.02,.36,integrated/rainRange));
         }
-        if(distanceToScene>cameraFar-2. && waterDepth==0.)
-            depthRain=min(depthRain,.93*(1.-smoothstep(-.02,.77,dot(ray,radial))));
+        bool skyRay=distanceToScene>cameraFar-2. && waterDepth==0.;
+        // At grazing incidence the water reflects this same line of sky.
+        // Unify the last scatter so a rain bank cannot step in brightness
+        // between the last water pixel and the first pixel above it.
+        float limb=smoothstep(12.,36.,waterDepth)*smoothstep(-.002-.036*dip,0.,elevation);
+        if(skyRay || limb>0.){
+            float cap=.93*(1.-smoothstep(-.02,.77,elevation));
+            depthRain=mix(depthRain,min(depthRain,cap),skyRay ? 1. : limb);
+            if(limb>0.) c=mix(c,textureLod(skyAir,uv,0.).rgb,.83*limb);
+        }
         float f=1.-exp(-depthRain-airPath*.019*fog);
         vec3 air=mix(vec3(.72,.785,.816),vec3(.327,.393,.48),storm);
         // Preserve the relief in the underside of the storm clouds.
-        float clearing=smoothstep(0.,.42,dot(radial,ray))*storm;
+        float clearing=smoothstep(0.,.42,elevation)*storm;
         c=mix(c,air*(.22+.78*climate.x),f*(.94-.38*clearing));
         if(hasDust!=0 && airPath>0.) {
             vec4 sand=dustFront(ray,airPath,c,storm);
@@ -501,7 +627,7 @@ void main(){
             c+=climate.z*vec3(.68,.79,1.)*(.2+.7*f+1.8*splash+1.3*corona*f);
         }
     }
-    if(radius>0. && basinAir<1.) {
+    if(airless==0 && radius>0. && basinAir<1.) {
         vec3 original=c;
         // Split the daylight palette between warm sun and violet skylight.
         // Soft highlight scatter samples the resolved scene, before UI.

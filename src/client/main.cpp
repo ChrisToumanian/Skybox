@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "skew.hpp"
 #include "basin.hpp"
 #include "venue.hpp"
 #include "car_entry.hpp"
@@ -9,6 +10,7 @@
 #include "avatar_motion.hpp"
 #include "wildlife_view.hpp"
 #include "seating.hpp"
+#include "ocean.hpp"
 #include "doors.hpp"
 #include "visuals.hpp"
 #include "sound.hpp"
@@ -240,6 +242,82 @@ class Game {
         regionReady = objectsDirty = false;
     }
     View view;
+    std::optional<SkewCamera> skew;
+    // The detached camera may visit other seeded landscapes without moving
+    // the avatar or mutating its network simulation until a landing is chosen.
+    std::optional<Planet> visiting;
+    double gasDive=-1.;
+    const Planet& cameraPlanet() const {return visiting ? *visiting : planet;}
+    bool slewing() const { return skew && ui.scene() && !ui.menu(); }
+    std::optional<Vec> landingPoint() const {
+        if (!slewing() || !ui.canTeleport || (legacyHello && visiting) || gasDive>=0.) return {};
+        const auto& p=cameraPlanet();
+        constexpr double range=152.4;
+        if(skew->eye.length()>p.radius+p.altitudeLimit()+range) return {};
+        const auto point=pickSurface(p,{},skew->eye,skew->viewAxes().z*-1.,range);
+        if(!point.valid || (point.point-skew->eye).length()>range ||
+           (p.ocean && point.point.length()<p.radius-.1)) return {};
+        return unit(point.point);
+    }
+    void landCamera(double x,double y) {
+        if(!net) return;
+        if(visiting) net->sendLine("ORBIT",visiting->systemSeed,visiting->bodyIndex,x,y);
+        else net->sendLine("TELEPORT",x,y);
+    }
+    void flyCamera(double dt) {
+        if(!slewing()) return;
+        const auto& p=cameraPlanet();
+        const double time=view.seconds;
+        auto down=[&](int key){ return skew->held[ui.physical(key)]; };
+        // Cancel the spinning surface frame in deep space so a world
+        // remains in the sights on a long flight. No horizon correction.
+        if(gasDive<0. && skew->attitude && p.dayMinutes>0. && p.bodyIndex!=1) {
+            const auto band=orbitBand(p);
+            const auto frame=skew->viewAxes();
+            const double amount=smooth(band.end,band.end+p.radius,skew->eye.length()-p.radius);
+            const double a=.4*solarRad*std::min(dt,.2)*amount/p.dayMinutes;
+            auto spin=[&](Vec v){return Vec{cos(a)*v.x-sin(a)*v.z,v.y,sin(a)*v.x+cos(a)*v.z};};
+            skew->eye=spin(skew->eye);
+            skew->axes=orient(unit(skew->eye),spin(skew->axes.x));
+            skew->setViewAxes({spin(frame.x),spin(frame.y),spin(frame.z)});
+        }
+        if (gasDive<0.)
+            skew->move(p,time,dt,down('W')-down('S'),down('D')-down('A'),
+                       down(VK_SPACE)-down(VK_CONTROL),down(VK_SHIFT),down('E')-down('Q'));
+        const auto sys=solarSystem(p,time);
+        const auto& gas=sys.giant;
+        if(gasDive>=0.) {
+            const double diveTime=std::max(0.,now()-gasDive);
+            const Vec back=unit(gas.center)*-1.;
+            skew->eye=(gas.center+back*(gas.radius*gasDiveRange(diveTime)))*p.radius;
+            skew->axes=northFrame(unit(skew->eye));
+            Vec x=unit(cross({0.,1.,0.},back));
+            skew->setViewAxes({x,cross(back,x),back});
+        }
+        const Vec eye=skew->eye/p.radius;
+        if ((eye-gas.center).length()<=gas.radius*gasRespawn) {
+            if(net && !legacyHello) net->sendLine("ORBIT",p.bodyIndex ? p.systemSeed : p.seed,gas.index);
+            toggleSkew();
+            return;
+        }
+        // Enter a neighbouring sphere's frame well above its cloud shell.
+        // Rotation is transferred with the eye, including any accumulated roll.
+        for(int i=0;i<=sys.count;++i) {
+            const auto& body=sys.other(i);
+            if(body.kind==2 || (eye-body.center).length()>body.radius*3.6) continue;
+            const Frame camera=skew->viewAxes();
+            const auto target=body.index==planet.bodyIndex ? planet : bodyPlanet(planet,body.index);
+            skew->eye=body.axes.local(eye-body.center)*p.radius;
+            skew->axes=northFrame(unit(skew->eye));
+            skew->setViewAxes({body.axes.local(camera.x),body.axes.local(camera.y),body.axes.local(camera.z)});
+            if(body.index==planet.bodyIndex) visiting.reset();
+            else visiting=target;
+            Body anchor{skew->axes,skew->axes.y*target.radius};
+            renderer->reset(target,anchor,visiting ? emptySurface : blocks);
+            break;
+        }
+    }
+    const Blocks emptySurface{};
     WildlifeView wildlife;
     bool wildCapable=false,analogCapable=false,adminCapable=false;
     bool terrainCapable=false;
@@ -531,6 +609,7 @@ class Game {
     }
     void releaseControls() {
         std::fill_n(keys, 256, false);
+        if (skew) skew->held.fill(false);
         keyTurn = {};
         middleWalk = {};
         win.capture(false);
@@ -560,7 +639,7 @@ class Game {
     void syncCursor() {
         ui.firstPerson = zoomSteps == 0;
         if (testing) return;
-        bool lock = !headset && ui.firstPerson && ui.page == Page::Play && !ui.menu() && !ui.chatting &&
+        bool lock = !headset && (slewing() || (ui.firstPerson && ui.page == Page::Play && !ui.menu() && !ui.chatting)) &&
                     GetForegroundWindow() == win.hwnd;
         if (win.captured == lock) return;
         win.capture(lock);
@@ -574,6 +653,23 @@ class Game {
     void play() {
         clearInput();
         ui.page = ui.toolsOpen ? Page::Build : Page::Play;
+        syncCursor();
+    }
+    void toggleSkew() {
+        if (skew) {
+            skew.reset();
+            gasDive=-1.;
+            if(visiting) {
+                visiting.reset();
+                renderer->reset(planet,view.body,blocks);
+            }
+        } else {
+            if (!ui.admin || !ui.inWorld || headset || arrivingRegion) return;
+            director.selected=0;
+            skew.emplace(view.pivot(),view.body.axes,view.yaw,view.pitch);
+        }
+        resetStorm();
+        releaseControls();
         syncCursor();
     }
     ProfileSlot profileSlot;
@@ -741,6 +837,7 @@ class Game {
         return true;
     }
     void menu(const std::string& problem = "") {
+        skew.reset(); visiting.reset(); gasDive=-1.;
         clearInput();
         sound.microphone({},false);
         sound.silenceVoices();
@@ -847,7 +944,8 @@ class Game {
         const auto address = host + ":" + port;
         return validAddress(address) ? address : "127.0.0.1:25565";
     }
-    void connect(bool retry = false) {
+    bool legacyHello=false;
+    void connect(bool retry = false,bool legacy=false) {
         if (connecting.valid())
             return;
         clearInput();
@@ -857,6 +955,7 @@ class Game {
         ui.message.clear();
         ui.page = Page::Connecting;
         welcome = false;
+        legacyHello=legacy;
         connecting = std::async(std::launch::async, [address = ui.address, retry]() {
             auto channel = std::make_unique<Channel>();
             auto colon = address.find(':');
@@ -947,9 +1046,28 @@ class Game {
         std::istringstream data(line);
         std::string key;
         data >> key;
+        if (key=="SYSTEM") {
+            Planet home;
+            int index=0;
+            if (!(data>>home.seed>>home.radius>>index>>home.allBiomes>>home.ocean) ||
+                home.radius<minPlanetRadius || home.radius>maxPlanetRadius || index<0) return false;
+            const auto spec=systemSpec(home);
+            if(index>=spec.count || spec.bodies[index].kind==2) return false;
+            const auto target=bodyPlanet(home,index);
+            planet.systemSeed=target.systemSeed;
+            planet.homeRadius=target.homeRadius;
+            planet.bodyIndex=index;
+            planet.allBiomes=target.allBiomes;
+            planet.biomeMask=target.biomeMask;
+            planet.lunar=target.lunar;
+            planet.ocean=target.ocean;
+            return true;
+        }
         if ((key == "WELCOME" || key == "WELCOME_BASIN" || key == "WELCOME_RELIEF" ||
-             key == "WELCOME_RELIEF2" || key == "WELCOME_RELIEF3") && !welcome) {
-            planet.weathered = key == "WELCOME_RELIEF3";
+             key == "WELCOME_RELIEF2" || key == "WELCOME_RELIEF3" || key == "WELCOME_RANGES2" || key == "WELCOME_RANGES3") && !welcome) {
+            planet.legacyRanges = key == "WELCOME_RELIEF3";
+            planet.oldGroupedRanges = key == "WELCOME_RANGES2";
+            planet.weathered = planet.legacyRanges || planet.oldGroupedRanges || key == "WELCOME_RANGES3";
             planet.regional = key == "WELCOME_BASIN";
             planet.earlyRelief = key == "WELCOME_RELIEF";
             planet.basin = planet.regional || planet.earlyRelief || planet.weathered || key == "WELCOME_RELIEF2";
@@ -957,9 +1075,9 @@ class Game {
             int version;
             if (!(data >> version >> planet.seed >> planet.radius >> planet.walk >> planet.sprint >>
                   foot >> east) || !readTools(data) ||
-                version != protocol || !(planet.radius >= 4000 && planet.radius <= 500000) ||
+                version != protocol || !(planet.radius >= minPlanetRadius && planet.radius <= maxPlanetRadius) ||
                 !(planet.walk >= .5 && planet.sprint >= planet.walk && planet.sprint <= 20) ||
-                !(fabs(foot.length() - planet.radius) < 500) || fabs(east.length() - 1) > .001 ||
+                !(fabs(foot.length() - planet.radius) < planet.altitudeLimit()) || fabs(east.length() - 1) > .001 ||
                 fabs(dot(east, unit(foot))) > .001)
                 return false;
             view = {};
@@ -992,7 +1110,7 @@ class Game {
         } else if (key == "TPPIN" && ui.travelCapable) {
             Vec point;
             std::string label;
-            if (!(data >> point) || !(fabs(point.length()-planet.radius)<500) ||
+            if (!(data >> point) || !(fabs(point.length()-planet.radius)<planet.altitudeLimit()) ||
                 !std::getline(data >> std::ws,label)) return false;
             label=travelName(label);
             if (label.empty() || !_stricmp(label.c_str(),"Spawn")) return false;
@@ -1006,7 +1124,7 @@ class Game {
             renderer->ui.cached.clear();
         } else if (key == "SPAWN" && ui.spawnCapable) {
             Vec homePoint;
-            if (!(data >> homePoint) || !(fabs(homePoint.length()-planet.radius)<500)) return false;
+            if (!(data >> homePoint) || !(fabs(homePoint.length()-planet.radius)<planet.altitudeLimit())) return false;
             ui.setHome(homePoint,true);
         } else if (key == "ENV") {
             if (!(data >> planet.hour >> planet.dayMinutes >> planet.weather) ||
@@ -1026,26 +1144,40 @@ class Game {
                     for (auto& f : view.fronts)
                         if (!(data >> f.started) || !(f.started>=0 && f.started<1e9)) return false;
             }
-            renderer->environment(planet);
+            if(visiting) { visiting->dayMinutes=planet.dayMinutes; visiting->hour=planet.hour; }
+            renderer->environment(cameraPlanet());
             resetStorm();
             auto& d = ui.world;
             if (!d.weatherChanged) d.weather = weatherChoice(planet,view.fronts,view.body.foot,now()-epoch);
             if (!d.changed && !d.sliding)
                 d.minute = localMinute();
         } else if (key == "PLANET" || key == "PLANET_BASIN" || key == "PLANET_RELIEF" ||
-                   key == "PLANET_RELIEF2" || key == "PLANET_RELIEF3") {
-            planet.weathered = key == "PLANET_RELIEF3";
+                   key == "PLANET_RELIEF2" || key == "PLANET_RELIEF3" || key == "PLANET_RANGES2" || key == "PLANET_RANGES3") {
+            planet.legacyRanges = key == "PLANET_RELIEF3";
+            planet.oldGroupedRanges = key == "PLANET_RANGES2";
+            planet.weathered = planet.legacyRanges || planet.oldGroupedRanges || key == "PLANET_RANGES3";
             planet.regional = key == "PLANET_BASIN";
             planet.earlyRelief = key == "PLANET_RELIEF";
             planet.basin = planet.regional || planet.earlyRelief || planet.weathered || key == "PLANET_RELIEF2";
             Vec foot, east;
-            if (!(data >> transition >> planet.seed >> foot >> east >> planet.continents >> std::quoted(ui.worldName)) || !transition || !visuals.open(ui.worldName) ||
-                !(fabs(foot.length() - planet.radius) < 500 && fabs(east.length() - 1) < .001 &&
-                  fabs(dot(unit(foot), east)) < .001))
+            if (!(data >> transition >> planet.seed >> foot >> east >> planet.continents >> std::quoted(ui.worldName)) || !transition)
                 return false;
             planet.climate=false;
             if (data>>std::ws && !data.eof() && !(data>>planet.climate)) return false;
+            // Older servers only sent a new seed. Read the new radius before
+            // validating the arrival, since its altitude is relative to that planet.
+            if (data>>std::ws && !data.eof()) {
+                int radius;
+                if (!(data >> radius) || radius < minPlanetRadius || radius > maxPlanetRadius) return false;
+                planet.radius = radius;
+            }
+            if (!(fabs(foot.length() - planet.radius) < planet.altitudeLimit() && fabs(east.length() - 1) < .001 &&
+                  fabs(dot(unit(foot), east)) < .001) || !visuals.open(ui.worldName))
+                return false;
             if (planet.basin && !(planet.ocean && planet.continents && planet.climate)) return false;
+            skew.reset();
+            visiting.reset();
+            gasDive=-1.;
             renderer->newGarden();
             planet.terrain.reset();
             ui.terrainReady=false;
@@ -1107,7 +1239,7 @@ class Game {
             ui.hasModel = !renderer->model.empty();
             if (!ui.available(ui.material)) ui.attached = ui.tool = false;
             ui.scroll = std::min(ui.scroll, ui.overflow());
-            renderer->reloadModels(planet, blocks);
+            renderer->reloadModels(cameraPlanet(),visiting ? emptySurface : blocks);
             renderer->ui.cached.clear();
         } else if (key == "WORLD" && ui.page == Page::Connecting) {
             double seconds;
@@ -1289,6 +1421,7 @@ class Game {
                 message(enabled ? "Flying" : "Flight off", 1.35);
             }
             ui.admin = allowed;
+            if (skew && !ui.admin) toggleSkew();
             if (!ui.canTeleport) ui.targetMap = false;
             if (!allowed) {
                 if (ui.environment()) panel(Page::Paused);
@@ -1317,7 +1450,7 @@ class Game {
             Visitor other;
             if (!(data >> other.id >> other.foot >> other.forward >> other.stride >> other.name) ||
                 !validName(other.name) || !other.id ||
-                !(fabs(other.foot.length() - planet.radius) < 500 &&
+                !(fabs(other.foot.length() - planet.radius) < planet.altitudeLimit() &&
                   fabs(other.forward.length() - 1) < .01 && fabs(other.stride) < 7))
                 return false;
             data >> std::ws;
@@ -1373,11 +1506,12 @@ class Game {
             arrivingRegion.emplace();
             regionReady = false;
         } else if (key == "ARRIVE" && arrivingRegion) {
+            if (skew) toggleSkew();
             Vec foot, east;
             std::string name;
             if (!(data >> foot >> east) || !std::getline(data >> std::ws,name) ||
                 (name=travelName(name)).empty() ||
-                !(fabs(foot.length() - planet.radius) < 500 && fabs(east.length() - 1) < .001 &&
+                !(fabs(foot.length() - planet.radius) < planet.altitudeLimit() && fabs(east.length() - 1) < .001 &&
                   fabs(dot(unit(foot), east)) < .001))
                 return false;
             resetStorm();
@@ -1586,7 +1720,7 @@ class Game {
             Vec foot, east;
             uint32_t ack;
             if (!(data >> ack >> foot >> east) || ack > sequence ||
-                !(fabs(foot.length() - planet.radius) < 500) || fabs(east.length() - 1) > .001 ||
+                !(fabs(foot.length() - planet.radius) < planet.altitudeLimit()) || fabs(east.length() - 1) > .001 ||
                 fabs(dot(east, unit(foot))) > .001)
                 return false;
             Vec velocity;
@@ -1675,7 +1809,8 @@ class Game {
             connecting.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             try {
                 net = connecting.get();
-                net->sendLine("HELLO", protocol, ui.player);
+                if(legacyHello) net->sendLine("HELLO",protocol,ui.player);
+                else net->sendLine("HELLO", protocol, ui.player.empty() ? "-" : ui.player, "SYSTEM");
                 packetTime = pingTime = now();
             } catch (const std::exception& e) {
                 menu(e.what());
@@ -1686,6 +1821,10 @@ class Game {
             return;
         sendWorldChanges();
         if (!net->pump() || now() - packetTime > 12) {
+            if(!legacyHello && !welcome && ui.page==Page::Connecting && net->in.empty()) {
+                net.reset();
+                return connect(false,true);
+            }
             menu("Connection lost. Check that the server is running.");
             return;
         }
@@ -1839,7 +1978,8 @@ class Game {
         }
         view.seconds = now() - epoch;
         view.self.clock = view.seconds;
-        pad=gamepad.poll(!testing && boatId && ui.page==Page::Play && !ui.chatting && !ui.menu() &&
+        if(skew) flyCamera(dt);
+        pad=gamepad.poll(!skew && !testing && boatId && ui.page==Page::Play && !ui.chatting && !ui.menu() &&
                           !carEntry.active(view.seconds) && GetForegroundWindow()==win.hwnd);
         if (presenting && boatId) {
             pad.lookX=pad.lookY=0.;
@@ -1869,14 +2009,21 @@ class Game {
             }
         }
         view.self.useLight(ui.flash,dt);
+        // The orbital pass skips local weather updates. Fade out its last
+        // rain and wind and avoid queuing thunder from distant regions.
+        const bool inOrbit=planet.lunar || visiting || (skew && skew->eye.length()-planet.radius>=orbitBand(planet).end);
         if (ui.inWorld) {
             pruneForecasts(view.fronts,view.seconds);
-            updateStorm();
+            if (inOrbit) {
+                if (lastStorm>=0.) resetStorm();
+            } else updateStorm();
         }
-        bool audible = ui.page == Page::Play || ui.buildMode();
+        const bool audible=!inOrbit && (ui.page==Page::Play || ui.buildMode());
         bool submerged = planet.ocean && view.body.eye().length() < planet.radius;
         const Vec ear=weatherEye.value_or(view.eye());
-        const bool earUnderwater=planet.ocean && ear.length()<planet.radius;
+        const double level=ear.length()-planet.radius;
+        const bool earUnderwater=planet.ocean && (level < -ocean::crestLimit ||
+            (level < ocean::crestLimit && level < ocean::Sea(planet,view.seconds).height(ear,sample(planet,unit(ear)))));
         const double dust = audible && !earUnderwater ? renderer->localDust() : 0.;
         const double rain = audible && !earUnderwater ? renderer->localRain() : 0.;
         if (!closedCabin && (dust>.01 || rain>.01) && view.seconds>=nextWindCheck) {
@@ -2088,6 +2235,7 @@ class Game {
         double effort = afloat ? smooth(.46,2.68,view.body.velocity.length()) : (onFoot && moving ? 1. : 0.);
         walking = mix(walking, effort, 1-std::exp(-15*dt));
         updateCamera(dt);
+        if (skew) return;
         if (ui.sculpting()) {
             updateBrush();
             return;
@@ -2111,17 +2259,24 @@ class Game {
         view.fade = std::clamp(view.fade + dt * (active ? 6. : -4.7), 0., 1.);
     }
     void draw(const fs::path* scenePhoto=nullptr) {
+        ui.slewing=skew.has_value();
+        ui.canLand=landingPoint().has_value();
         if (ui.mapOpen()) {
             if (ui.floatingMap && now()>=mapMarkerAt) {
                 mapMarkerAt=now()+.20;
                 updateMapMarker();
             }
             ui.solarMinute = int(hourAt(planet,view.seconds)*60) % 1440;
-            ui.climate=planet.weather;
-            ui.localWeather=cartography::radar::at(planet,view.fronts,view.body.foot,view.seconds).band;
+            ui.climate=cameraPlanet().lunar ? 1 : cameraPlanet().weather;
+            const auto& focus=cameraPlanet();
+            ui.mapAirless=focus.lunar;
+            ui.remoteMap=visiting.has_value();
+            ui.mapTitle=focus.bodyIndex ? systemSpec(focus).bodies[focus.bodyIndex].name(focus.bodyIndex) : ui.worldName;
+            ui.localWeather=visiting ? cartography::radar::at(focus,{},unit(skew->eye)*focus.radius,view.seconds).band :
+                cartography::radar::at(planet,view.fronts,skew ? unit(skew->eye)*focus.radius : view.body.foot,view.seconds).band;
             if (ui.radar) {
                 ui.weatherSecond=view.seconds;
-                ui.radarFronts=view.fronts;
+                ui.radarFronts=visiting || planet.lunar ? Forecasts{} : view.fronts;
             }
         }
         if (ui.environment() && !pendingEnvironment) {
@@ -2223,6 +2378,39 @@ class Game {
                 shown.cameraOffset=driverEye(*car,shown.self.vehicleSeat)-shown.pivot();
             }
         }
+        // Move the whole water frame together, including empty boats. The
+        // poses vector restores mean-sea transforms after both eyes draw.
+        if (planet.ocean && !shown.studio) {
+            const ocean::Sea sea(planet,shown.seconds);
+            const Vec listener=skew ? skew->eye : shown.eye();
+            for (auto& boat:blocks) {
+                if (!canoe(boat.finish/2) || boat.id==renderer->editing.id) continue;
+                double fade=1.-smooth(68.,122.,(boat.center-listener).length());
+                if (fade<=0.) continue;
+                if (std::none_of(poses.begin(),poses.end(),[&](const auto& pose){return pose.first==&boat;}))
+                    poses.emplace_back(&boat,boat);
+                boat=sea.floatHull(boat,planet,fade);
+            }
+            auto buoy=[&](Visitor& who) {
+                if (who.bench && who.seatId) {
+                    if (auto* boat=hull(blocks,who.seatId); boat && canoe(boat->finish/2)) {
+                        who.foot=boat->center;
+                        seatRider(who,*boat);
+                    }
+                } else if (who.swim>.001 || who.air>.001) {
+                    double fade=1.-smooth(68.,122.,(who.foot-listener).length());
+                    if (fade<=0.) return;
+                    const auto up=unit(who.foot);
+                    // Remain in the wave frame through a surface jump.
+                    if (who.swim<=.001 && sample(planet,up).height> -1.12) return;
+                    who.foot=who.foot+up*(fade*sea.swimmer(who.foot,planet));
+                }
+            };
+            const Vec start=shown.self.foot;
+            buoy(shown.self);
+            shown.body.foot=shown.body.foot+(shown.self.foot-start);
+            for (auto& other:shown.visitors) buoy(other);
+        }
         show::danceClock(shown.self,blocks);
         for(auto& other:shown.visitors) show::danceClock(other,blocks);
         preparePanels(&shown);
@@ -2238,8 +2426,37 @@ class Game {
             director.play(shown,blocks);
             if (director.selected) shown.cockpit=false;
         }
-        weatherCamera(shown);
-        renderer->draw(shown, blocks, win.w, win.h, ui, scenePhoto);
+        // Only the presentation copy leaves the player. Detached controls
+        // never touch character prediction, streaming requests or voice.
+        if (skew) {
+            shown.skew=true;
+            shown.viewAxes=skew->viewAxes();
+            shown.cockpit=false;
+            shown.cameraOffset={};
+            shown.body={skew->axes,skew->eye-skew->axes.y*1.68};
+            shown.yaw=skew->yaw;
+            shown.pitch=skew->pitch;
+            shown.lens=1.;
+        }
+        if(visiting) {
+            shown.remoteCamera=true;
+            shown.visitors.clear();
+            shown.fronts.clear();
+            shown.wildlife=nullptr;
+            shown.flashes.clear();
+            shown.self={};
+            if(ui.mapOpen()) {
+                UiState mapUI=ui;
+                mapUI.travelPins.clear();
+                mapUI.settlements.clear();
+                mapUI.sharedSpawn=false;
+                mapUI.travelCapable=false;
+                renderer->draw(shown,emptySurface,win.w,win.h,mapUI,scenePhoto);
+            } else renderer->draw(shown,emptySurface,win.w,win.h,ui,scenePhoto);
+        } else {
+            weatherCamera(shown);
+            renderer->draw(shown,blocks,win.w,win.h,ui,scenePhoto);
+        }
         for (auto& pose:poses) *pose.first=pose.second;
     }
     // Build-only picking, previews and edits.
@@ -2415,8 +2632,26 @@ class Game {
         if (presenting && (!ui.vrPointer || ui.hover!=None)) return 0;
         const Vec ray=ui.firstPerson && !presenting ? axes.forward(view.yaw,view.pitch) : cursorRay();
         Vec local=axes.local(ray);
-        const Hit contact=aim(aimCamera(),atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),
-                              planet,blocks,cell,zoom+vehicleReach+12.);
+        // Hit-test the visible deck, then express the contact in the
+        // host's water-relative frame for its independent reach check.
+        Body from=aimCamera();
+        std::vector<std::pair<Block*,Block>> floats;
+        if (planet.ocean) {
+            const ocean::Sea sea(planet,view.seconds);
+            if (view.self.swim>.001)
+                from.foot=from.foot+axes.y*sea.swimmer(view.body.foot,planet);
+            for(auto& boat:blocks) if(canoe(boat.finish/2) && boat.withinReach(from.eye(),zoom+vehicleReach+15.)) {
+                floats.emplace_back(&boat,boat);
+                boat=sea.floatHull(boat,planet);
+            }
+        }
+        Hit contact=aim(from,atan2(local.x,-local.z),asin(std::clamp(local.y,-1.,1.)),
+                        planet,blocks,cell,zoom+vehicleReach+12.);
+        for (const auto& [deck,still]:floats) {
+            if (deck->id==contact.target)
+                contact.point=still.center+still.axes.world(deck->axes.local(contact.point-deck->center));
+            *deck=still;
+        }
         uint32_t id=contact.target;
         if (!id) return 0;
         auto it=std::find_if(blocks.begin(),blocks.end(),[&](const Block& b){return b.id==id;});
@@ -2510,6 +2745,11 @@ class Game {
         return abs(x-GET_X_LPARAM(objectDown))<=3 && abs(y-GET_Y_LPARAM(objectDown))<=3;
     }
     void updateHandCursor() {
+        if (skew) {
+            handHover=nullptr;
+            ui.crosshairAction=CursorGlyph::Count;
+            return;
+        }
         CursorGlyph glyph=CursorGlyph::Count;
         const bool blocked=presenting && (!ui.vrPointer || ui.space.target!=Pane::None ||
             ui.space.drag!=Pane::None || ui.vrTyping || carried.id);
@@ -2626,7 +2866,7 @@ class Game {
         // VR may be submitting a frame when a controller clicks Save.
         // Switch only between frames, with no acquired eye images.
         pendingVR=apply && vrModeEdited && ui.draftVR!=bool(headset);
-        if (pendingVR) return;
+        if (pendingVR) { if(skew) toggleSkew(); return; }
         bool rejoin = apply && ui.inWorld && ui.player != ui.draft;
         const bool floating=ui.floatingSettings;
         if (floating && ui.page==Page::Edit) saveEdit();
@@ -2832,7 +3072,10 @@ class Game {
         pointer(ui.mx,ui.my);
     }
     void openWorld() {
-        if (!ui.admin || ui.page != Page::Paused) return;
+        const bool fromSettings = ui.settingsOpen();
+        if (!ui.admin || !ui.inWorld || (ui.page != Page::Paused && !fromSettings)) return;
+        ui.floatingSettings = false;
+        ui.naming = false;
         panel(Page::Environment);
         ui.world.typing = ui.world.naming = ui.selectAll = false;
         if (!ui.world.waiting) ui.world.confirm = false;
@@ -2840,17 +3083,25 @@ class Game {
             auto& d = ui.world;
             d = {};
             d.name = ui.worldName;
-            d.seed = planet.seed;
-            d.input = std::to_string(planet.seed);
+            d.systemEnabled=!legacyHello;
+            d.bodyIndex=planet.bodyIndex;
+            d.weatherMask=climateProfile(planet).modes;
+            d.solar=d.bodyIndex!=0;
+            d.seed=planet.bodyIndex ? planet.systemSeed : planet.seed;
+            d.currentRadius=int(planet.bodyIndex ? planet.homeRadius : planet.radius);
+            d.radius=std::min(d.currentRadius,maxNewRadius);
+            d.allBiomes=d.currentAll=planet.allBiomes;
+            d.input=std::to_string(d.seed);
             d.minute = localMinute();
             d.weather = weatherChoice(planet,view.fronts,view.body.foot,now()-epoch);
         }
+        ui.world.fromSettings = fromSettings;
         syncCursor();
         pointer(ui.mx,ui.my);
     }
     double mapMarkerAt=0.;
     void updateMapMarker() {
-        const Vec n=view.body.axes.y;
+        const Vec n=skew ? unit(skew->eye) : view.body.axes.y;
         ui.playerX=.5+atan2(n.z,n.x)/6.283185307179586;
         ui.playerY=acos(std::clamp(n.y,-1.,1.))/3.141592653589793;
     }
@@ -2878,10 +3129,10 @@ class Game {
             ui.hover=hitButton(win.w,win.h,ui.mx,ui.my,ui);
         }
         if (page==Page::Map) {
-            renderer->ui.prepareMap(planet);
-            if (net) net->sendLine("SURVEY");
+            renderer->ui.prepareMap(cameraPlanet());
+            if (net && !visiting) net->sendLine("SURVEY");
             // Show the whole planet when there are shared destinations.
-            ui.mapZoom=(!ui.travelPins.empty() || (ui.sharedSpawn && ui.travelCapable))
+            ui.mapZoom=(skew || !ui.travelPins.empty() || (ui.sharedSpawn && ui.travelCapable))
                 ? 1. : std::clamp(planet.radius / 3400., 2., 128.);
             centerMap();
         }
@@ -2890,7 +3141,7 @@ class Game {
         if (id==MapClose) return closeMap();
         if (id==Teleport && ui.targetMap && ui.canTeleport && net) {
             if (ui.page==Page::Edit) saveEdit();
-            net->sendLine("TELEPORT",ui.targetX,ui.targetY);
+            landCamera(ui.targetX,ui.targetY);
             return closeMap();
         }
         if (id==MapView) {
@@ -2901,12 +3152,13 @@ class Game {
             ui.panning=true;
             if (!testing && !vrDispatch) SetCapture(win.hwnd);
         }
-        if (id==Radar) {
+        if (id==Radar && !ui.mapAirless) {
             ui.radar=!ui.radar;
             saveViewAt=now()+.5;
         }
     }
     void mouseMotion(int dx, int dy) {
+        if (slewing()) return skew->look(dx,dy);
         // Track the gesture even while another button or first person owns
         // the camera. Each raw delta is applied to the view exactly once.
         middleWalk.motion(dx,dy);
@@ -2941,7 +3193,7 @@ class Game {
         if (scrolling)
             scrollList(ui, win.w, win.h, y);
         if (ui.environment() && ui.world.sliding)
-            changeTime(ui, win.w, win.h, x);
+            changeWorldSlider(ui, win.w, win.h, x);
         if (ui.graphicsSlider!=None)
             changeVegetation(ui,win.w,win.h,x);
         if (ui.panning) {
@@ -3067,7 +3319,9 @@ class Game {
             d.changed = d.weatherChanged = false;
             pendingEnvironment = true;
         } else if (d.waiting && !d.sent) {
-            if (d.confirm) net->sendLine("REGENERATE", d.seed, d.input, std::quoted(d.name));
+            if (d.confirm && legacyHello) net->sendLine("REGENERATE",d.seed,d.input,std::quoted(d.name),d.currentRadius,d.radius);
+            else if (d.confirm) net->sendLine("REGENERATE", d.seed, d.input, std::quoted(d.name),
+                                         d.currentRadius, d.radius, int(d.currentAll), int(d.allBiomes));
             else net->sendLine("SETSPAWN");
             d.sent = true;
         }
@@ -3078,7 +3332,10 @@ class Game {
             if (d.waiting) return;
             if (d.confirm && ui.admin)
                 d.confirm = false;
-            else
+            else if (d.fromSettings && ui.admin) {
+                ui.floatingSettings = presenting;
+                panel(presenting ? Page::Play : Page::Settings);
+            } else
                 panel(Page::Paused);
             d.typing = d.naming = d.sliding = ui.selectAll = false;
             return;
@@ -3090,26 +3347,52 @@ class Game {
             return;
         }
         d.naming=false;
+        d.sizing = id == CircumferenceBar || id == DefaultCircumference;
         d.typing = ui.selectAll = id == SeedInput;
         if (d.typing) std::fill_n(keys,256,false);
         d.status.clear();
-        if (id == SetSpawn) {
+        if (!d.systemEnabled && (id==SolarTab || id==AllBiomes)) {
+            d.status="Update the server to use solar systems.";
+        } else if (id==WorldTab || id==SolarTab) {
+            d.solar=id==SolarTab;
+        } else if(id==AllBiomes) {
+            d.allBiomes=!d.allBiomes;
+        } else if(id>=BodyTravel && id<BodyTravel+7 && d.solar) {
+            const int dest=id-BodyTravel;
+            const auto system=systemSpec(planet);
+            if(dest>=system.count || dest==planet.bodyIndex) return;
+            if(system.bodies[dest].kind==2) {
+                if(headset) { d.status="Use desktop mode for a gas giant descent."; return; }
+                if(skew) toggleSkew();
+                play();
+                toggleSkew();
+                if(skew) gasDive=now();
+                return;
+            }
+            d.waiting=d.sent=true;
+            d.status="Travelling to "+system.bodies[dest].name(dest)+"...";
+            net->sendLine("ORBIT",d.seed,dest);
+        } else if (id == SetSpawn) {
             d.waiting = true;
-        } else if (id == TimeBar) {
+        } else if (id == DefaultCircumference) {
+            d.radius = defaultPlanetRadius;
+        } else if (id == TimeBar || id == CircumferenceBar) {
             d.sliding = true;
             if (!testing && !vrDispatch) SetCapture(win.hwnd);
-            changeTime(ui, win.w, win.h, ui.mx);
+            changeWorldSlider(ui, win.w, win.h, ui.mx);
         } else if (id >= TimePreset && id < TimePreset + 4) {
             d.minute = presetMinutes[id - TimePreset];
             d.changed = true;
         } else if (id >= WeatherChoice && id < WeatherChoice + 6) {
+            if(!(d.weatherMask&(1<<(id-WeatherChoice)))) return;
             d.weather = id - WeatherChoice;
             d.weatherChanged = true;
         } else if (id == RandomSeed) {
             d.input = std::to_string(hash32(GetTickCount() ^ d.seed));
         } else if (id == SwitchSeed) {
-            if (!d.valid())
-                d.status = "Enter a different seed from 0 to 4294967295.";
+            if(planet.bodyIndex) d.status="Return home to regenerate the system.";
+            else if (!d.valid())
+                d.status = "Change the size or enter a new seed from 0 to 4294967295.";
             else
                 d.confirm = true;
         } else if (id == WorldConfirm && d.confirm && d.valid()) {
@@ -3143,8 +3426,12 @@ class Game {
         }
         if (!d.typing) {
             if (key == VK_LEFT || key == VK_RIGHT) {
-                d.minute = (d.minute + (key == VK_LEFT ? 1439 : 1)) % 1440;
-                d.changed = true;
+                if (d.sizing)
+                    stepWorldSize(d, key == VK_LEFT ? -1 : 1);
+                else {
+                    d.minute = (d.minute + (key == VK_LEFT ? 1439 : 1)) % 1440;
+                    d.changed = true;
+                }
                 d.status.clear();
             }
             return;
@@ -3198,6 +3485,7 @@ class Game {
         ui.editing = false;
     }
     void settingsButton(int id) {
+        if (id == OpenWorld) return openWorld();
         if (id==GeneralTab || id==GraphicsTab) {
             ui.graphicsPage=id==GraphicsTab;
             ui.audioPage=ui.keyPage=ui.vrPage=ui.controllerPage=false;
@@ -3567,6 +3855,10 @@ class Game {
             const auto original=text;
             CharLowerBuffW(text.data(),DWORD(text.size()));
             if (text == L"/quit") quit = true;
+            else if (text == L"/fly") {
+                if (ui.canFly && net) net->sendLine("FLY");
+                else chatLine(L"",L"Flight isn't enabled for you on this server.");
+            }
             else if (text==L"/dance" || text==L"/cheer" || text==L"/bounce") {
                 int style=text==L"/dance" ? 1 : text==L"/cheer" ? 2 : 3;
                 dance(view.self.dance==style ? 0 : style);
@@ -3575,6 +3867,20 @@ class Game {
             else if (text == L"/sleep") rest(2);
             else if (text == L"/kneel") rest(3);
             else if (text == L"/disconnect") menu();
+            else if (text==L"/orbit" || text.rfind(L"/orbit ",0)==0) {
+                if (!ui.canTeleport || legacyHello) return chatLine(L"",L"System travel unavailable.");
+                const auto sys=systemSpec(planet);
+                if (text.size()==8 && text[7]>=L'0' && text[7]<L'0'+sys.count) {
+                    int slot=int(text[7]-L'0');
+                    if(sys.bodies[slot].kind==2) return chatLine(L"",L"Gas giant. No landing surface.");
+                    if(net) net->sendLine("ORBIT",sys.bodies[0].seed,slot);
+                    return;
+                }
+                std::string list;
+                for (int i=0;i<sys.count;++i) if(sys.bodies[i].kind!=2)
+                    list+="  "+std::to_string(i)+" "+sys.bodies[i].name(i);
+                chatLine(L"",L"/orbit <number>"+std::wstring(list.begin(),list.end()));
+            }
             else if (text == L"/admin" || text.rfind(L"/admin ",0) == 0) {
                 if (!ui.admin)
                     chatLine(L"",L"Administrator access required.",true);
@@ -3637,6 +3943,7 @@ class Game {
                 chatLine(L"", L"/help   Show commands       /clear   Clear chat\n"
                               L"/showplayers   Check nearby avatar updates\n"
                               L"/zoom 1-16   Optical zoom      /zoom reset   Normal view\n"
+                              L"/fly   Toggle character flight with permission\n"
                               L"Shift+F2   Save a desktop photo without the interface\n"
                               L"/sit   Sit down      /kneel   Kneel      /sleep   Lie down\n"
                               L"/dance   /cheer   /bounce   Move to stop\n"
@@ -3687,6 +3994,14 @@ class Game {
         }
     }
     void keyDown(int key) {
+        if (slewing() && key!=VK_F11) {
+            if (ui.logical(key)=='Y') toggleSkew();
+            else if (key==VK_ESCAPE) panel(Page::Paused);
+            else if (ui.logical(key)=='M') panel(Page::Map);
+            else if (key==VK_F2) snap=Photo::Scene;
+            else if (key==ui.physical('V')) toggleMic();
+            return;
+        }
         if (ui.floatingSettings && !ui.chatting && ui.edit.dimension<0) {
             if (key==VK_ESCAPE) return settings(false);
             if (ui.vrTyping && (key==VK_BACK || key==VK_DELETE)) {
@@ -3773,10 +4088,8 @@ class Game {
             saveViewAt=now()+.5;
             return;
         }
-        if (key == 'Y' && ui.canFly && (ui.page == Page::Play || ui.page == Page::Build)) {
-            net->sendLine("FLY");
-            return;
-        }
+        if (key == 'Y' && (ui.page == Page::Play || ui.page == Page::Build))
+            return toggleSkew();
         if (boatId && (key=='P' || key=='E' || key==VK_TAB || key=='Y') && ui.scene()) return;
         if (ui.scene() && (key == 'P' || key == 'E')) {
             togglePanel(key == 'P');
@@ -4005,6 +4318,12 @@ class Game {
         if (!testing && GetCapture() != win.hwnd) SetCapture(win.hwnd);
     }
     LRESULT dispatch(UINT msg, WPARAM wp, LPARAM lp) {
+        if (slewing() && msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) {
+            if (msg==WM_LBUTTONDOWN) if(auto hit=landingPoint())
+                landCamera(.5+atan2(hit->z,hit->x)/6.283185307179586,
+                           acos(std::clamp(hit->y,-1.,1.))/3.141592653589793);
+            return 0;
+        }
         switch (msg) {
         case WM_CLOSE:
             quit = true;
@@ -4040,6 +4359,10 @@ class Game {
             break;
         case WM_KEYUP:
             if (wp < 256) {
+                if (skew) {
+                    skew->held[wp]=false;
+                    return 0;
+                }
                 keys[wp] = false;
                 if (wp==ui.physical('S')) braking=false;
                 if (wp==VK_SHIFT) {
@@ -4052,7 +4375,11 @@ class Game {
             break;
         case WM_KEYDOWN:
             if (wp < 256) {
-                if (!ui.chatting && (!ui.worldInput() || wp == VK_CONTROL)) keys[wp] = true;
+                // A held key must not transfer to the other pose on Y.
+                if (!(lp & (1 << 30))) {
+                    if (slewing()) skew->held[wp]=true;
+                    else if (!ui.chatting && (!ui.worldInput() || wp == VK_CONTROL)) keys[wp] = true;
+                }
                 if (!(lp & (1 << 30)) || wp == VK_BACK)
                     keyDown(int(wp));
             }
@@ -4119,7 +4446,7 @@ class Game {
                 // player's latitude on the way back in unless they panned away.
                 const double margin=.5/ui.mapZoom;
                 if (ui.mapY==std::clamp(ui.playerY,margin,1.-margin)) ui.mapY=ui.playerY;
-                ui.mapZoom = std::clamp(ui.mapZoom*std::pow(1.5,GET_WHEEL_DELTA_WPARAM(wp)/double(WHEEL_DELTA)),1.,256.);
+                ui.mapZoom = std::clamp(ui.mapZoom*std::pow(1.5,GET_WHEEL_DELTA_WPARAM(wp)/double(WHEEL_DELTA)),1.,cameraPlanet().largeWorld() ? 32768. : 256.);
                 panMap(ui, win.w, win.h, 0, 0);
                 return 0;
             }
@@ -4243,7 +4570,7 @@ class Game {
             if (ui.mapTarget() && ui.panning && !ui.mapDragged) {
                 pointer(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
                 if (!ui.mapDragged && ui.hover==MapView) {
-                    const int pin=ui.travelCapable ? travelPinAt(ui,win.w,win.h,ui.mx,ui.my) : -2;
+                    const int pin=!visiting && ui.travelCapable ? travelPinAt(ui,win.w,win.h,ui.mx,ui.my) : -2;
                     if (pin!=-2 && net &&
                         pin==travelPinAt(ui,win.w,win.h,ui.mapDownX,ui.mapDownY)) {
                         if (ui.page==Page::Edit) saveEdit();
@@ -6319,7 +6646,40 @@ class Game {
             }
             waitFor([&]() { return pending.empty(); });
         };
-        keyDown('Y');
+        updateCamera(1.);
+        const auto startEye=view.eye();
+        const double startYaw=view.yaw, startPitch=view.pitch;
+        const bool adminBefore=ui.admin;
+        ui.admin=false;
+        keyDown(ui.physical('Y'));
+        if (skew) throw std::runtime_error("Non-admin detached the camera");
+        ui.admin=adminBefore;
+        keyDown(ui.physical('Y'));
+        if (!skew) throw std::runtime_error("Admin failed to detach camera");
+        const Vec startCamera=skew->eye;
+        mouseMotion(200,-70);
+        dispatch(WM_KEYDOWN,ui.physical('W'),0);
+        dispatch(WM_KEYDOWN,ui.physical(VK_SPACE),0);
+        dispatch(WM_KEYDOWN,ui.physical(VK_SHIFT),0);
+        advance(20);
+        if (!skew || (skew->eye-startCamera).length()<2. || skew->yaw==startYaw ||
+            skew->pitch==startPitch || view.yaw!=startYaw || view.pitch!=startPitch ||
+            (view.eye()-startEye).length()>.01 || ui.flying)
+            throw std::runtime_error("Detached keyboard/mouse leaked to player");
+        keyDown(ui.physical('Y'));
+        dispatch(WM_KEYDOWN,ui.physical('W'),LPARAM(1)<<30);
+        if (skew || keys[ui.physical('W')] || (view.eye()-startEye).length()>.01)
+            throw std::runtime_error("Detached camera failed to restore player");
+        dispatch(WM_KEYUP,ui.physical('W'),0);
+        dispatch(WM_KEYUP,ui.physical(VK_SHIFT),0);
+        dispatch(WM_KEYUP,ui.physical(VK_SPACE),0);
+        report << "PASS: admin Skew controls and exact return" << std::endl;
+        auto toggleFlight=[&] {
+            keyDown(VK_RETURN);
+            for (char c:std::string("/fly")) character(c);
+            keyDown(VK_RETURN);
+        };
+        toggleFlight();
         waitFor([&]() { return ui.flying; });
         double startHeight = view.body.foot.length();
         keys[VK_SPACE] = true;
@@ -6335,7 +6695,7 @@ class Game {
         keys[VK_SHIFT] = false;
         if (view.body.foot.length() > elevated - 2.8)
             throw std::runtime_error("Shift descent");
-        keyDown('Y');
+        toggleFlight();
         waitFor([&]() { return !ui.flying; });
         advance(34);
         if (fabs(view.body.foot.length() - startHeight) > .01)
@@ -7119,6 +7479,7 @@ class Game {
             if (Region(i)==Region::Forest) {
                 localSky(14.5);
                 renderer->environment(planet);
+            if(visiting) { visiting->dayMinutes=planet.dayMinutes; visiting->hour=planet.hour; }
                 for (int j=0;j<6;j++) {
                     view.yaw=j*1.0472;
                     view.pitch=.025;
@@ -7530,6 +7891,7 @@ class Game {
             view.pitch=-.18;
             localSky(7.);
             renderer->environment(planet);
+            if(visiting) { visiting->dayMinutes=planet.dayMinutes; visiting->hour=planet.hour; }
             capture("bridge-dawn");
             // Warm pier lights mark the far bank and the long span at dusk.
             for (double z : {-1.,-10.,-21.,-31.}) {

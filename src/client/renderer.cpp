@@ -1,8 +1,11 @@
 #include "renderer.hpp"
+#include "orbit.hpp"
+#include <thread>
 #include "basin.hpp"
 #include "doors.hpp"
 #include "forms.hpp"
 #include "ground_cover.hpp"
+#include "ocean.hpp"
 #include "plants.hpp"
 #include "textures.hpp"
 #include "wheels.hpp"
@@ -57,6 +60,7 @@ Renderer::Renderer() {
     glGenTextures(2, screen);
     bolt.init("bolt.vert","bolt.frag");
     finish.init("screen.vert", "finish.frag");
+    orbit.init("screen.vert","orbit.frag");
     edges.init("screen.vert", "edges.frag");
     sky.init("screen.vert", "sky.frag");
     scene.init("scene.vert", "scene.frag");
@@ -104,7 +108,7 @@ Renderer::Renderer() {
     }
     glGenTextures(1,&riverMap);
     texture(4,riverMap);
-    glTexImage2D(GL_TEXTURE_2D,0,0x8229,RiverMask::size,RiverMask::size,0,GL_RED,GL_UNSIGNED_BYTE,nullptr);
+    glTexImage2D(GL_TEXTURE_2D,0,0x822B,RiverMask::size,RiverMask::size,0,0x8227,GL_UNSIGNED_BYTE,nullptr);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,clampEdge);
@@ -119,12 +123,19 @@ Renderer::Renderer() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 }
 Renderer::~Renderer() {
+    if (stopGlobe) stopGlobe->store(true);
+    if(stopAtlas) stopAtlas->store(true);
+    glDeleteTextures(1,&solarAtlas);
+    glDeleteTextures(1,&orbitMap);
+    for (auto& tile:region) glDeleteTextures(1,&tile.texture);
     DeleteQueries(GLsizei(occlusionQueries.size()),occlusionQueries.data());
     DeleteFramebuffers(1, &target);
     DeleteFramebuffers(1, &eyeTarget);
     DeleteFramebuffers(1, &glowTarget);
     DeleteFramebuffers(1, &resolveTarget);
     glDeleteTextures(1,&resolved);
+    DeleteFramebuffers(1,&skyAirTarget);
+    glDeleteTextures(1,&skyAir);
     glDeleteTextures(1,&glow);
     glDeleteTextures(2, screen);
     DeleteVertexArrays(1, &emptyVAO);
@@ -181,6 +192,16 @@ static std::vector<CabinFootprint> cabinFootprints(const Blocks& blocks,Vec focu
 void Renderer::reset(const Planet& p, const Body& body, const Blocks& blocks) {
     if (job.valid())
         job.get();
+    if (stopGlobe) stopGlobe->store(true);
+    const auto before=systemSpec(planet).bodies[0], after=systemSpec(p).bodies[0];
+    if(before.seed!=after.seed || before.radius!=after.radius || planet.allBiomes!=p.allBiomes) {
+        if(stopAtlas) stopAtlas->store(true);
+        solarPixels.clear();
+        atlasWidth=0;
+    }
+    globeWidth=0;
+    terrainFallback=0.;
+    for (auto& tile:region) tile.ready=false;
     planet = p;
     editing = {};
     modelNormals = smoothModel(model);
@@ -263,8 +284,13 @@ void Renderer::accept(Landscape&& result, const Blocks& blocks) {
     lastCenter = result.center;
     riverRegion=result.rivers.region;
     texture(4,riverMap);
-    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,RiverMask::size,RiverMask::size,GL_RED,GL_UNSIGNED_BYTE,
-                    result.rivers.values.data());
+    std::array<uint8_t,2*RiverMask::size*RiverMask::size> waterMask;
+    for (size_t i=0;i<result.rivers.values.size();++i) {
+        waterMask[2*i]=result.rivers.values[i];
+        waterMask[2*i+1]=result.rivers.shelf[i];
+    }
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,RiverMask::size,RiverMask::size,0x8227,GL_UNSIGNED_BYTE,
+                    waterMask.data());
     patches[active]={std::move(result.plantPatches),std::move(result.cardPatches)};
     handover=movingRing && !refreshLandscape ? clock : -1.;
     stats.cards=result.cards.size();
@@ -799,6 +825,7 @@ void Renderer::changed(const Blocks& blocks, int refreshedSlot) {
     dirty = true;
 }
 void Renderer::lighting(const Program& p) {
+    p.set("airless",int(planet.lunar));
     p.set("lightX", lightX);
     p.set("lightY", lightY);
     p.set("sun", sun);
@@ -845,6 +872,11 @@ void Renderer::lighting(const Program& p) {
         }
         if(p.id==scene.id) {
             p.set("worldOrigin",chart.origin);
+            // Keep fractional metres before converting to GPU floats. The
+            // grain volume repeats every 256 samples (1000 m per unit).
+            p.set("strataOrigin",planet.largeWorld() ?
+                  Vec{remainder(chart.origin.x,256000.),remainder(chart.origin.y,256000.),
+                      remainder(chart.origin.z,256000.)} : chart.origin);
             p.set("worldX",chart.axes.x);
             p.set("worldY",chart.axes.y);
             p.set("worldZ",chart.axes.z);
@@ -852,16 +884,15 @@ void Renderer::lighting(const Program& p) {
         }
     }
     if (p.id==finish.id || p.id==particles.id) {
-        // Anchor waves to world space. Split the phase on the CPU so a
-        // floating-origin change cannot rotate or restart the sea.
-        auto wave=[&](const char* uniform,Vec axis) {
-            Vec dir=chart.axes.local(axis);
-            const Vec waterOrigin=unit(chart.origin)*planet.radius;
-            p.set(uniform,Vec{dir.x,dir.z,remainder(dot(waterOrigin,axis),6.283185307179586)});
-        };
-        wave("windA",{.74,.31,-.19});
-        wave("windB",{-.39,1.06,.62});
-        wave("windC",{.91,.43,1.79});
+        const ocean::Sea sea(planet,clock);
+        const Vec origin=chart.axes.y*planet.radius;
+        p.set("windA",sea.a.local(chart.axes,origin));
+        p.set("windB",sea.b.local(chart.axes,origin));
+        p.set("windC",sea.c.local(chart.axes,origin));
+        p.set("windY",Vec{dot(chart.axes.y,sea.a.k),dot(chart.axes.y,sea.b.k),dot(chart.axes.y,sea.c.k)});
+        p.set("seaEnergy",sea.energy);
+        p.set("riverMap",4);
+        p.set("riverRegion",riverRegion);
     }
 }
 // Cache the same weather seen by travellers ahead of the camera. The two
@@ -930,11 +961,14 @@ void Renderer::projectForecast(const View& v) {
         forecastMode=planet.weather;
         forecastTime=start;
     }
-    Vec origin=chart.toLocal(v.body.foot)/radius;
+    // Forecast cells lie on the surface. Project the eye back to the
+    // ground before entering the tangent chart, even when far above it.
+    Vec origin=chart.toLocal(unit(v.eye())*planet.radius)/radius;
     sky.set("forecastGrid",Vec{origin.x,origin.z,1./(forecastSpacing*forecastSize)});
     sky.set("forecastMix",(clock-start)/forecastInterval);
 }
 void Renderer::project(const Program& p, const View& v, double aspect) {
+    p.set("cameraFar",planet.cameraFar());
     Vec eye=v.eye();
     Frame frame=v.body.axes;
     // In stereo the tracked hands and both eyes share the predicted,
@@ -957,6 +991,7 @@ void Renderer::project(const Program& p, const View& v, double aspect) {
         const Vec front=frame.forward(v.yaw,v.pitch);
         const Vec right=frame.world({cos(v.yaw),0,sin(v.yaw)});
         projected={eye,{right,cross(right,front),front*-1.}};
+        if(v.viewAxes) projected.axes=*v.viewAxes;
     }
     const Vec front=chart.axes.local(projected.axes.z*-1.);
     const Vec right=chart.axes.local(projected.axes.x);
@@ -1010,6 +1045,292 @@ static void lightning(Mesh& mesh, const Chart& chart, Vec eye, const Strike& str
         channel(root-frame.y*drop+scatter(drop*1.95),root,32,.52,energy*.43);
     }
 }
+// Build an equirectangular albedo + elevation atlas from the same height
+// sampler used for walking. No server requests, plant generation or disk
+// cache while travelling through space. Pole rows run from south to north.
+// Keep the central view resolved through the terrain handoff on both
+// compact moons and large planets. The same span drives sampling and UVs.
+static double regionSpan(const Planet& p) {
+    return std::clamp(1.8*orbitBand(p).end/p.radius,.0625,.16);
+}
+static constexpr int regionPixels=512;
+static std::vector<uint8_t> sampleGlobe(const Planet& p,int w,const std::atomic_bool& stop,
+                                        const std::optional<Frame>& local) {
+    const int h=local ? w : w/2;
+    const double span=regionSpan(p);
+    constexpr double pi=3.141592653589793;
+    std::vector<uint8_t> pixels(w*h*4);
+    std::vector<Vec> columns(w);
+    for (int x=0;x<w;++x) {
+        const double lon=((x+.5)/w-.5)*(2.*pi);
+        columns[x]={cos(lon),0.,sin(lon)};
+    }
+    auto channel=[](double v){return uint8_t(std::clamp(v,0.,255.));};
+    const int count=std::clamp(int(std::thread::hardware_concurrency()/4),1,3);
+    auto stripe=[&](int first) {
+        for (int y=first;y<h && !stop.load(std::memory_order_relaxed);y+=count) {
+            const double lat=((y+.5)/h-.5)*pi;
+            const double scale=cos(lat);
+            const Vec north{0.,sin(lat),0.};
+            for (int x=0;x<w;++x) {
+                Vec n=columns[x]*scale+north;
+                if (local) {
+                    double u=((x+.5)/w-.5)*span, v=((y+.5)/h-.5)*span;
+                    n=local->world({u,sqrt(1.-u*u-v*v),v});
+                }
+                const Sample s=sample(p,n);
+                const double elevation=s.height;
+                auto* texel=&pixels[(y*w+x)*4];
+                Vec paint;
+                if (elevation<=0.) {
+                    paint=Vec{14,46,96}+Vec{23,92,63}*(1.-smooth(0.,49.,-elevation));
+                    texel[3]=0;
+                } else {
+                    if (p.lunar) paint=groundCover::lunarTint(s);
+                    else if (s.latitude>=0.) {
+                        const auto land=groundCover::surfaceAt<true>(s);
+                        paint=land.color*.82;
+                        paint=paint+(Vec{217,229,245}-paint)*land.snow;
+                    } else {
+                        paint=Vec{190,146,99}+Vec{-140,-47,-37}*smooth(.25,.7,s.moisture);
+                        paint=paint+(Vec{217,229,245}-paint)*groundCover::snow(s);
+                    }
+                    texel[3]=channel(32.+223.*sqrt(std::clamp(elevation/(p.largeWorld()?9200.:395.),0.,1.)));
+                }
+                texel[0]=channel(paint.x);
+                texel[1]=channel(paint.y);
+                texel[2]=channel(paint.z);
+            }
+        }
+    };
+    std::array<std::future<void>,2> jobs;
+    for (int i=1;i<count;++i) jobs[i-1]=std::async(std::launch::async,stripe,i);
+    stripe(0);
+    for (auto& j:jobs) if(j.valid()) j.get();
+    if (local && !stop.load()) {
+        // A regional pixel can cover hundreds of metres of mixed shoreline.
+        // Filter fractional coverage before shading so isolated samples of
+        // surf or dry sand don't turn into a field of freestanding islands.
+        const auto source=pixels;
+        constexpr int weight[]={1,4,7,9,7,4,1};
+        for(int y=3;y<h-3;++y) for(int x=3;x<w-3;++x) {
+            const auto* at=source.data()+(y*w+x)*4;
+            if(at[3]>68) continue;
+            int wet=0,dry=0,land[4]{},sea[4]{};
+            for(int j=-3;j<=3;++j) for(int i=-3;i<=3;++i) {
+                auto sample=at+(j*w+i)*4;
+                int k=weight[i+3]*weight[j+3];
+                (sample[3] ? dry : wet)+=k;
+                auto* total=sample[3]?land:sea;
+                for(int m=0;m<4;++m) total[m]+=k*sample[m];
+            }
+            if(!wet || !dry) continue;
+            auto* out=pixels.data()+(y*w+x)*4;
+            double coverage=smooth(.38,.63,double(dry)/(dry+wet));
+            for(int m=0;m<4;++m)
+                out[m]=channel(mix(double(sea[m])/wet,double(land[m])/dry,coverage));
+        }
+    }
+    return pixels;
+}
+
+void Renderer::prepareGlobe(Vec eye) {
+    // Reuse the destination's exact sky texture during a survey handoff.
+    // This also avoids exposing an empty sky while high detail is pending.
+    if (!globeWidth && (atlasWidth || eye.length()-planet.radius>orbitBand(planet).start)) {
+        const int mapWidth=atlasWidth ? atlasWidth : 128;
+        const auto offset=size_t(planet.bodyIndex)*mapWidth*mapWidth*2;
+        std::vector<uint8_t> fallback;
+        if (!atlasWidth) fallback=sampleGlobe(planet,mapWidth,std::atomic_bool(false),{});
+        if (!orbitMap) glGenTextures(1,&orbitMap);
+        texture(0,orbitMap);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,mapWidth,mapWidth/2,0,GL_RGBA,GL_UNSIGNED_BYTE,
+                     atlasWidth ? solarPixels.data()+offset : fallback.data());
+        GenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+        globeWidth=mapWidth;
+    }
+    tileBlend=std::min(1.,tileBlend+frameSeconds*2.5);
+    constexpr int detail=2048;
+    if (globeJob.valid()) {
+        if (globeJob.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+        auto pixels=globeJob.get();
+        if (!stopGlobe->load()) {
+            if (surveying) {
+                std::swap(region[0],region[1]);
+                region[0].axes=*surveying;
+                region[0].ready=true;
+                tileBlend=0.;
+            } else globeWidth=int(sqrt(double(pixels.size()/2)));
+            auto& id=surveying ? region[0].texture : orbitMap;
+            if (!id) glGenTextures(1,&id);
+            texture(0,id);
+            const int w=surveying ? regionPixels : globeWidth;
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,surveying ? w : w/2,0,GL_RGBA,
+                         GL_UNSIGNED_BYTE,pixels.data());
+            GenerateMipmap(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,surveying ? clampEdge : GL_REPEAT);
+        }
+        surveying.reset();
+    }
+    int resolution=globeWidth ? detail : 384;
+    // The small local tile can be ready long before the full globe.
+    // Prioritize one when approaching, then let the atlas catch up before
+    // scheduling the next tile. Keep two overlapping tiles for panning.
+    const double span=regionSpan(planet);
+    const bool close=planet.radius>=18000. && eye.length()<planet.radius*(1.+std::max(.12,span));
+    const bool moved=!region[0].ready ||
+        (tileBlend>=1. && (region[0].axes.y-unit(eye)).length()>=span*.22);
+    if (close && moved && globeWidth>=384 && (!region[0].ready || globeWidth>=detail)) {
+        surveying=northFrame(unit(eye));
+        resolution=regionPixels;
+    } else if (globeWidth>=detail) return;
+    stopGlobe=std::make_shared<std::atomic_bool>(false);
+    globeJob=std::async(std::launch::async,[p=planet,resolution,stop=stopGlobe,local=surveying]{
+        return sampleGlobe(p,resolution,*stop,local);
+    });
+}
+
+// Bake each system on a background worker. A 1 px neutral placeholder
+// makes the orbital shader fall back to seeded colours until the job finishes.
+void Renderer::prepareSolar() {
+    if (atlasWidth==1024) return;
+    if (solarJob.valid()) {
+        if(solarJob.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+        auto data=solarJob.get();
+        if(!stopAtlas->load() && !data.empty()) {
+            texture(0,solarAtlas);
+            solarPixels=std::move(data);
+            atlasWidth=int(std::sqrt(double(solarPixels.size()/14)));
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,atlasWidth,7*atlasWidth/2,0,GL_RGBA,GL_UNSIGNED_BYTE,solarPixels.data());
+            glTexParameteri(GL_TEXTURE_2D,0x813D,5); // GL_TEXTURE_MAX_LEVEL
+            GenerateMipmap(GL_TEXTURE_2D);
+            if(atlasWidth==1024) return;
+        }
+    }
+    if(!solarAtlas) glGenTextures(1,&solarAtlas);
+    texture(0,solarAtlas);
+    unsigned blank=0;
+    if (!atlasWidth) glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,&blank);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+    stopAtlas=std::make_shared<std::atomic_bool>(false);
+    solarJob=std::async(std::launch::async,[p=planet,stop=stopAtlas,width=atlasWidth ? 1024 : 128] {
+        const auto system=systemSpec(p);
+        const size_t stride=width*width*2;
+        std::vector<uint8_t> data(7*stride);
+        for(int row=0;row<system.count && !stop->load();++row) {
+            if(system.bodies[row].kind==2) continue;
+            auto target=bodyPlanet(p,row);
+            auto pixels=sampleGlobe(target,width,*stop,{});
+            std::copy(pixels.begin(),pixels.end(),data.begin()+stride*row);
+        }
+        return data;
+    });
+}
+void Renderer::bindSolar(const Program& program,Vec origin,Frame frame) {
+    const auto system=solarSystem(planet,clock);
+    const auto spec=systemSpec(planet);
+    auto direction=[&](Vec position) {return frame.local(position-origin);};
+    program.set("orbitSun",direction(system.sun.center));
+    program.set("celestialX",frame.local(system.celestial.x));
+    program.set("celestialY",frame.local(system.celestial.y));
+    program.set("celestialZ",frame.local(system.celestial.z));
+    program.set("orbitSizes",Vec{system.sun.radius,system.moon.radius,system.giant.radius});
+    program.set("solarCount",system.count+1);
+    program.set("activeClimate",climateProfile(planet).clouds());
+    program.set("solarPaired",int(planet.bodyIndex<=1));
+    program.set("activeInfo",Vec{1.,double(planet.lunar),planet.seed/4294967296.});
+    texture(5,solarAtlas);
+    program.set("solarAtlas",5);
+    double gasDepth=0.;
+    for(int i=0;i<=system.count;++i) {
+        const auto& body=system.other(i);
+        const auto& b=spec.bodies[body.index];
+        auto vector=[&](std::string key,Vec xyz) {
+            program.set((key+"["+char('0'+i)+"]").c_str(),xyz);
+        };
+        program.set(("solarRow["+std::to_string(i)+"]").c_str(),body.index);
+        vector("solarCenter",direction(body.center));
+        vector("solarInfo",{body.radius,double(b.kind),b.seed/4294967296.});
+        vector("solarTint",b.tint);
+        vector("solarClimate",climateProfile(b.seed,b.biomes,b.kind==1).clouds());
+        vector("solarX",frame.local(body.axes.x));
+        vector("solarY",frame.local(body.axes.y));
+        vector("solarZ",frame.local(body.axes.z));
+        if(b.kind==2) gasDepth=gasCloudDepth((body.center-origin).length()/body.radius);
+    }
+    program.set("gasDepth",gasDepth);
+}
+void Renderer::drawOrbit(const View& v,double aspect,double blend) {
+    orbit.use();
+    const auto band=orbitBand(planet);
+    orbit.set("flightBand",Vec{band.start/planet.radius,band.end/planet.radius,blend});
+    const Vec origin=projected.offset/planet.radius;
+    // Subtract the camera before converting to shader floats. In particular
+    // don't reconstruct a small moon from two large absolute coordinates.
+    orbit.set("orbitHome",origin*-1.);
+    bindSolar(orbit,origin,{});
+    orbit.set("phase",clock);
+    orbit.set("orbitBlend",blend);
+    // Keep the cloud column tied to the rain front through the ascent
+    // even after the near-camera precipitation particles have faded.
+    Vec column{};
+    if (blend<1. && !planet.lunar) column=weatherAt(planet,v.fronts,projected.offset,clock);
+    orbit.set("flightWeather",column);
+    const double cover=blend<1. && !planet.lunar ? cloudCover(planet,v.fronts,projected.offset,clock) : 0.;
+    orbit.set("flightCover",cover);
+    orbit.set("orbitReach",(planet.largeWorld()?98000.:4096.)/planet.radius);
+    texture(2,skyAir);
+    orbit.set("orbitSkyAir",2);
+    // Only the mixed pass has a current landscape depth buffer.
+    texture(6,blend<1. ? screen[1] : 0);
+    orbit.set("surfaceDepth",6);
+    orbit.set("cameraFar",planet.cameraFar());
+    orbit.set("inverseRadius",1./planet.radius);
+    orbit.set("terrainFallback",terrainFallback);
+    // An airless world's mean surface sits well above the nominal
+    // radius. Match that limb while close, then converge on the same
+    // reference sphere as the system atlas before switching frames.
+    const double relief=planet.lunar ? lunarRelief(planet)*.57/planet.radius : 0.;
+    const double altitude=origin.length()-1.;
+    orbit.set("surfaceRadius",1.+std::min(relief,.95*std::max(0.,altitude))*(1.-smooth(.7,2.,altitude)));
+    orbit.set("reliefScale",(planet.largeWorld()?9200.:395.)/planet.radius);
+    orbit.set("front",projected.axes.z*-1.);
+    orbit.set("rightDir",projected.axes.x);
+    orbit.set("upDir",projected.axes.y);
+    orbit.set("principal",lensEye ? lensEye->projection() : Vec{});
+    orbit.set("scale",lensEye ? (lensEye->top-lensEye->bottom)*.5 : viewScale*v.lens);
+    orbit.set("aspect",lensEye ? (lensEye->right-lensEye->left)/(lensEye->top-lensEye->bottom) : aspect);
+    for (int i=0;i<2;++i) {
+        const auto& tile=region[i];
+        texture(i+3,tile.ready ? tile.texture : orbitMap);
+        orbit.set(i?"oldRegion":"newRegion",i+3);
+        orbit.set(i?"oldNorth":"newNorth",tile.ready ? tile.axes.y : Vec{});
+        orbit.set(i?"oldEast":"newEast",tile.axes.x/regionSpan(planet));
+    }
+    orbit.set("regionMix",smooth(0.,1.,tileBlend));
+    texture(1,noiseMap);
+    texture(0,orbitMap);
+    orbit.set("grain",1);
+    orbit.set("orbitMap",0);
+    glDisable(GL_DEPTH_TEST);
+    if (blend<1.) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    } else glDisable(GL_BLEND);
+    BindVertexArray(emptyVAO);
+    glDrawArrays(GL_TRIANGLES,0,3);
+}
+
 void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiState& state,
                     const fs::path* scenePhoto) {
     const double dt = v.seconds-clock;
@@ -1017,6 +1338,23 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     clock = v.seconds;
     const double aspect = double(w) / h;
     stats.drawn = stats.deferred = 0;
+    const auto band=orbitBand(planet);
+    const double altitude=v.eye().length()-planet.radius;
+    const bool globe=planet.ocean && !v.studio && (v.skew || altitude>band.start*.65);
+    if (wasSkew && !v.skew) {
+        // Y can span a hemisphere in one frame. Do not draw a partial
+        // remote upload or apply its floating origin to the player.
+        const double radius=std::min(planet.radius*.075,300.);
+        auto remote=[&](Vec point){
+            return (unit(point)-unit(v.body.foot)).length()*planet.radius>radius;
+        };
+        if (remote(chart.toWorld(lastCenter)) || ((incoming || job.valid()) && remote(landscapeFocus)))
+            reset(planet,v.body,blocks);
+    }
+    wasSkew=v.skew;
+    if(!v.studio) prepareSolar();
+    if (globe) prepareGlobe(v.eye());
+    double space=globe && globeWidth ? smooth(band.start,band.end,altitude) : 0.;
     // Keep parked traffic in the ordinary static batches. Only a change of
     // occupants migrates geometry between those batches and the dynamic pass.
     bool migrated=false;
@@ -1063,9 +1401,71 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         });
         incoming.reset();
     }
+    // Anchor the streaming chart to the sub-camera surface in Skew.
+    // A vertical ascent should not repeatedly rebuild identical ground.
+    const Vec focusPoint=v.skew ? unit(v.eye())*planet.radius : v.body.foot;
+    const Vec focusLocal = chart.toLocal(focusPoint);
+    if (altitude<band.end*3. && state.page!=Page::Connecting && !job.valid() && !incoming &&
+        (refreshLandscape || (focusLocal - lastCenter).length() > 9.)) {
+        movingRing=!refreshLandscape && (focusLocal-lastCenter).length()<32.;
+        landscapeFocus = focusPoint;
+        refreshLandscape = false;
+        if (refreshCards) {
+            stagedCards=plants::packAtlas(planet.foliageRules,true);
+            refreshCards=false;
+        }
+        rebasing = focusLocal.length() > std::min(850., planet.radius * .072);
+        movingRing=movingRing && !rebasing;
+        Chart next = rebasing ? Chart{v.body.axes, focusPoint} : chart;
+        // Ordinary movement reuses the large stationary mesh. If the
+        // floating origin or a brush changes, prepare a matching snapshot
+        // off the render thread and swap both surfaces on the same frame.
+        bool detail=basinMeshActive(planet,next) && (rebasing || !sameElevation(basinEdits,planet.terrain));
+        pendingVegetation=vegetation;
+        pendingVegetation.cabins=cabinFootprints(blocks,landscapeFocus);
+        job = std::async(std::launch::async,
+            [p=planet, next, focus=rebasing ? Vec{} : focusLocal, removals=cleared,detail,settings=pendingVegetation,cache=stream] {
+                auto result=buildLandscape(p, next, focus, *removals,settings,cache.get());
+                if(detail) {
+                    result.basinDetail=basinMesh(p,next);
+                    result.basinEdits=p.terrain;
+                }
+                return result;
+            });
+    }
+    // A rapid crossing can outrun the local mesh, even below the cloud
+    // deck. Fill only the missing ground from the globe while retaining
+    // the camera's own sky and weather, then blend in the arriving chart.
+    if (v.skew && globeWidth && altitude>0.) {
+        const double gap=(unit(chart.toWorld(lastCenter))-unit(v.eye())).length()*planet.radius;
+        const double reach=std::min(planet.radius*.33,planet.cameraFar()*.45);
+        terrainFallback=std::max(smooth(.56*reach,reach,gap),terrainFallback-6.*frameSeconds);
+    } else terrainFallback=0.;
+    if (v.skew && space>=1. && !v.stereo) {
+        const Vec front=v.body.axes.forward(v.yaw,v.pitch);
+        const Vec right=v.body.axes.world({cos(v.yaw),0,sin(v.yaw)});
+        projected={v.eye(),{right,cross(right,front),front*-1.}};
+        if(v.viewAxes) projected.axes=*v.viewAxes;
+        BindFramebuffer(framebuffer,0);
+        glViewport(0,0,w,h);
+        drawOrbit(v,aspect,1.);
+        if (scenePhoto) ui.screenshot(w,h,*scenePhoto);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+        ActiveTexture(texture0);
+        ui.draw(w,h,state,blocks);
+        overlay.use();
+        overlay.set("atlas",0);
+        overlay.set("stereo",0);
+        overlay.set("pointerState",Vec{-2,0,0});
+        BindVertexArray(emptyVAO);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        glDisable(GL_BLEND);
+        return;
+    }
     // Boat poses are replicated separately from the static build catalogue.
     // A moving hull never invalidates a neighbouring house or an entire dock.
-    const Vec solar=sunlight(hour);
+    const Vec solar=unit(solarSystem(planet,clock).sun.center);
     std::vector<Instance> afloat;
     for (const auto& item : blocks) {
         if (!canoe(item.finish/2) && !(automobile(item.finish/2) && inMotion(item.id))) continue;
@@ -1185,9 +1585,16 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         boats.upload(hulls);
         boatCache.swap(afloat);
     }
-    double elevation = dot(solar,unit(v.body.foot));
+    // All atmospheric passes follow the detached eye. A high mountain
+    // viewpoint should retain its local haze until we leave the ground.
+    const Vec observer=unit(v.eye());
+    const auto localClimate=planet.continents && planet.ocean ? sample(planet,observer) : Sample{};
+    const double clearance=altitude-std::max(0.,localClimate.height);
+    const double aerialView=v.skew ? smooth(.16*band.start,band.start,clearance) : 0.;
+    double elevation = dot(solar,observer);
     double daylight = smooth(-.22,.07,elevation), noon = smooth(.13,.63,elevation);
-    weather = weatherAt(planet,v.fronts,v.body.foot,clock);
+    weather = planet.lunar ? Vec{} : weatherAt(planet,v.fronts,observer,clock);
+    if (globe) weather=weather*(1.-smooth(.90*band.start,band.start+.24*(band.end-band.start),altitude));
     double rain = weather.x, flash = 0;
     Mesh channels;
     Vec impact;
@@ -1202,7 +1609,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         }
         lightning(channels,chart,v.eye(),strike,pulse*1.65/(1.+distance/1550.));
     }
-    float alpineAir = planet.ocean ? float(smooth(.60,.81,fabs(unit(v.body.foot).y))) : 0.f;
+    float alpineAir = planet.ocean ? float(smooth(.60,.81,fabs(observer.y))) : 0.f;
     // Low polar sun still produces a broad, cool skylight at midday.
     noon = mix(noon,smooth(.045,.36,elevation),alpineAir);
     air = {daylight, noon, .56*flash};
@@ -1213,34 +1620,6 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     lightY = cross(lightX, sun);
     double interval = std::clamp(planet.dayMinutes / 280., .05, .18);
     Vec center = chart.toLocal(v.body.foot);
-    if (state.page!=Page::Connecting && !job.valid() && !incoming &&
-        (refreshLandscape || (center - lastCenter).length() > 9.)) {
-        movingRing=!refreshLandscape && (center-lastCenter).length()<32.;
-        landscapeFocus = v.body.foot;
-        refreshLandscape = false;
-        if (refreshCards) {
-            stagedCards=plants::packAtlas(planet.foliageRules,true);
-            refreshCards=false;
-        }
-        rebasing = center.length() > std::min(850., planet.radius * .072);
-        movingRing=movingRing && !rebasing;
-        Chart next = rebasing ? Chart{v.body.axes, v.body.foot} : chart;
-        // Ordinary movement reuses the large stationary mesh. If the
-        // floating origin or a brush changes, prepare a matching snapshot
-        // off the render thread and swap both surfaces on the same frame.
-        bool detail=basinMeshActive(planet,next) && (rebasing || !sameElevation(basinEdits,planet.terrain));
-        pendingVegetation=vegetation;
-        pendingVegetation.cabins=cabinFootprints(blocks,landscapeFocus);
-        job = std::async(std::launch::async,
-            [p=planet, next, focus=rebasing ? Vec{} : center, removals=cleared,detail,settings=pendingVegetation,cache=stream] {
-                auto result=buildLandscape(p, next, focus, *removals,settings,cache.get());
-                if(detail) {
-                    result.basinDetail=basinMesh(p,next);
-                    result.basinEdits=p.terrain;
-                }
-                return result;
-            });
-    }
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -1342,7 +1721,9 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         drawObjects({shadowFocus,{},{1,.117,0},{0,.047,1},0,40.});
         dirty = false;
     }
-    const bool thirdPerson = !v.cockpit && v.cameraOffset.length2() > 0;
+    const double eyeToPlayer=(v.eye()-v.self.foot).length2();
+    const bool thirdPerson = !v.remoteCamera && !v.cockpit && (v.skew ? eyeToPlayer>4. && eyeToPlayer<220.*220. :
+                                                        v.cameraOffset.length2()>0.);
     double mobileSpan=v.self.driving ? std::max(1.24,4.2*v.self.vehicleScale) :
         drivers.empty() ? 1.24*std::max(1.,v.self.vehicleScale) : 12.;
     const bool mobileShadow=thirdPerson || !drivers.empty();
@@ -1350,7 +1731,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     std::array<AnimalFootprint,6> pads{};
     int padCount=0;
     bool castWild=false;
-    const bool wildlife = v.wildlife && !v.wildlife->animals.empty() && !v.studio;
+    const bool wildlife = !planet.lunar && v.wildlife && !v.wildlife->animals.empty() && !v.studio;
     const show::Stage concert(blocks,v.eye());
     const bool drawPeople = v.self.ownEyes || !concert.bears.empty() || wildlife || mobileShadow || v.self.drawLight>0. || (planet.avatars && !v.visitors.empty());
     // Keep the local beam plus the two nearest lamps, independently of how
@@ -1382,7 +1763,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             auto light=traveler(avatars,chart,*rider,distant,&lips,wheel!=drivers.end()?wheel->second.steer:0.);
             // Follow the chest's idle cycle, just after maximum inhalation.
             const double age=fmod(clock+who.id*.827,6.28318530718/1.59)-1.20;
-            if (v.studio || !planet.ocean || distant || who.enclosed || who.swim>.05 ||
+            if (v.studio || planet.lunar || !planet.ocean || distant || who.enclosed || who.swim>.05 ||
                 age<0. || age>1.35 || puffCount==breath.size()) return light;
             const Vec mouth=chart.toWorld(lips.mouth);
             const double range=(mouth-v.eye()).length2();
@@ -1534,28 +1915,56 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
     sky.use();
     project(sky, v, aspect);
-    double rotation = hour*solarRad;
-    sky.set("celestialX",chart.axes.local({cos(rotation),0,sin(rotation)}));
-    sky.set("celestialY",chart.axes.local({0,1,0}));
-    sky.set("celestialZ",chart.axes.local({-sin(rotation),0,cos(rotation)}));
+    const Vec optical= lensEye ? projected.offset : v.eye();
+    const double seaRatio=std::min(1.,planet.radius/std::max(1.,optical.length()));
+    sky.set("skyUp",chart.axes.local(unit(optical)));
+    bindSolar(sky,optical/planet.radius,chart.axes);
+    sky.set("flightBand",Vec{band.start/planet.radius,band.end/planet.radius,space});
+    sky.set("horizonDip",planet.ocean ? std::sqrt(1.-seaRatio*seaRatio) : 0.);
     sky.set("planetDir",chart.axes.local(eveningPlanet(hour,clock)));
-    auto meteor=meteorAt(planet,unit(v.body.foot),clock);
+    auto meteor=meteorAt(planet,observer,clock);
     sky.set("meteorHead",chart.axes.local(meteor.head));
     sky.set("meteorTrail",chart.axes.local(meteor.trail));
     sky.set("meteorPower",meteor.energy);
-    Vec airMass=unit(v.body.foot)*(planet.radius/4900.)+Vec{.0023*clock,.0003*clock,.00066*clock};
+    Vec airMass=observer*(planet.radius/4900.)+Vec{.0023*clock,.0003*clock,.00066*clock};
     sky.set("convection",smooth(-.46,.35,noise(airMass,planet.seed+774)));
     texture(0, noiseMap);
     projectForecast(v);
     sky.set("baseRain",weather.x);
-    const auto localClimate=planet.continents && planet.ocean ? sample(planet,unit(v.body.foot)) : Sample{};
     const double sandAir=localClimate.dune;
     const double humidAir=smooth(.39,.68,localClimate.heat)*smooth(.51,.78,localClimate.moisture);
     sky.set("sandAir",sandAir);
-    sky.set("coverage",cloudCover(planet,v.fronts,v.body.foot,clock));
+    sky.set("coverage",cloudCover(planet,v.fronts,observer,clock));
     sky.set("grain", 0);
     texture(4, cloudMap);
     sky.set("cloudMap", 4);
+    // Sample the unobstructed sky for terrain and water. A small, unoccluded
+    // view per eye shares the projection, sunlight, cloud field and clock.
+    // No depth buffer, readback or full-resolution overdraw.
+    if (planet.ocean && !v.studio && !planet.lunar) {
+        constexpr int airW=256, airH=144;
+        if (!skyAirTarget) {
+            GenFramebuffers(1,&skyAirTarget);
+            BindFramebuffer(framebuffer,skyAirTarget);
+            glGenTextures(1,&skyAir);
+            texture(8,skyAir);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,airW,airH,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,clampEdge);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,clampEdge);
+            FramebufferTexture2D(framebuffer,0x8CE0,GL_TEXTURE_2D,skyAir,0);
+            if (CheckFramebufferStatus(framebuffer)!=0x8CD5)
+                throw std::runtime_error("Unable to create sky lighting target");
+        } else BindFramebuffer(framebuffer,skyAirTarget);
+        glViewport(0,0,airW,airH);
+        sky.set("diffuseOnly",1);
+        BindVertexArray(emptyVAO);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        sky.set("diffuseOnly",0);
+        BindFramebuffer(framebuffer,target);
+        glViewport(0,0,rw,rh);
+    }
     glEnable(GL_DEPTH_TEST);
     occlusion.use();
     project(occlusion,v,aspect);
@@ -1599,7 +2008,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     scene.set("sandAir",sandAir);
     scene.set("humidAir",humidAir);
     scene.set("snowFraction",snowFraction);
-    scene.set("eyeHeight",v.eye().length()-planet.radius);
+    scene.set("eyeHeight",optical.length()-planet.radius);
+    scene.set("aerialView",aerialView);
     // Linearize longitude and northing in the current tangent chart. Use
     // doubles for the planet-scale offset, retaining mm detail on the GPU.
     Vec radial=unit(chart.origin);
@@ -1762,6 +2172,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         // Only uncovered pixels need cloud integration. Keep the background
         // at the depth clear value for fog, glass and the later resolve.
         sky.use();
+        // Opaque terrain temporarily shared the paired planet's unit.
+        texture(5,solarAtlas);
         texture(1,forecastMap);
         const double clearZ=reversedZ() ? 0. : 1.;
         glDepthMask(GL_FALSE);
@@ -1773,6 +2185,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         glDepthFunc(reversedZ() ? GL_GREATER : GL_LESS);
         glDepthMask(GL_TRUE);
         texture(1,nearCascade.maps[nearCascade.current].depth);
+        texture(5,groundMap);
         scene.use();
     }
     glEnable(GL_BLEND);
@@ -1818,7 +2231,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
         preview.draw();
         glDepthFunc(reversedZ() ? GL_GREATER : GL_LESS);
     }
-    if (planet.ocean && !v.studio) {
+    if (planet.ocean && !v.studio && !planet.lunar) {
         BindFramebuffer(framebuffer,glowTarget);
         glViewport(0,0,std::max(1,rw/4),std::max(1,rh/4));
         glDisable(GL_DEPTH_TEST);
@@ -1863,22 +2276,20 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     texture(3,glow);
     finish.set("glow",3);
     texture(4,riverMap);
-    finish.set("riverMap",4);
-    finish.set("riverRegion",riverRegion);
     finish.set("aa", state.aa);
     finish.set("supersample",supersample ? 1 : 0);
     project(finish, v, aspect);
     if (v.studio) finish.set("radius",0.);
     texture(2, noiseMap);
     finish.set("grain", 2);
-    const Vec optical= lensEye ? projected.offset : v.eye();
     finish.set("altitude", optical.length() - planet.radius);
+    finish.set("aerialView",aerialView);
     finish.set("radial", chart.axes.local(unit(optical)));
     // Rank the condensation sites independently of the view direction.
     // Feather the last plume out as another becomes more prominent.
     struct Plume { double amount=0.; const RidgeSite* site=nullptr; };
     std::array<Plume,9> banks{};
-    if(!v.studio && planet.ocean && (planet.weather!=1 || !v.fronts.empty())) {
+    if(!v.studio && !planet.lunar && planet.ocean && (planet.weather!=1 || !v.fronts.empty())) {
         for(const auto& ridge:ridges) {
             const double moisture=cloudCover(planet,v.fronts,ridge.peak,clock);
             if(moisture<.31) continue;
@@ -1915,6 +2326,8 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     finish.set("weatherCells",6);
     texture(7,dustMap);
     finish.set("dustCells",7);
+    texture(8,skyAir);
+    finish.set("skyAir",8);
     finish.set("hasDust",dustNearby && !v.studio ? 1 : 0);
     if(dustNearby) {
         finish.set("dustOrigin",optical);
@@ -1967,10 +2380,14 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // when the pixel behind it is sky. Compare against resolved scene
     // depth after aerial perspective, then blend at output resolution.
     double level = optical.length() - planet.radius;
+    double immersion=level;
+    if(planet.ocean && std::abs(level)<3.5)
+        immersion-=ocean::Sea(planet,clock).height(optical,sample(planet,unit(optical)));
     const bool sand=weather.z>.01 && (!planet.ocean || level>0.) && !v.insideCabin();
-    if (!v.studio && (sand || rain > .01 || sprayCount || puffCount || (planet.ocean && level < .25))) {
+    if (!planet.lunar && !v.studio && (sand || rain > .01 || sprayCount || puffCount || (planet.ocean && immersion < .25))) {
         particles.use();
         project(particles, v, aspect);
+        texture(4,riverMap);
         texture(6, shelter.depth);
         particles.set("shelter", 6);
         particles.set("pixelScale", (lensEye ? lensEye->top-lensEye->bottom : 2.*viewScale*v.lens)/h);
@@ -1991,12 +2408,12 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
             particles.set("sandLift",level-sample(planet,unit(optical)).height);
             glDrawArrays(GL_TRIANGLES,0,6*10800);
         }
-        if (rain > .01 && (!planet.ocean || level > -.25)) {
+        if (rain > .01 && (!planet.ocean || immersion > -.25)) {
             particles.set("snowFraction", snowFraction);
             particles.set("water", 0);
             glDrawArrays(GL_TRIANGLES, 0, 6 * 33400);
         }
-        if (planet.ocean && level < .25) {
+        if (planet.ocean && immersion < .25) {
             particles.set("water", 1);
             glDrawArrays(GL_TRIANGLES, 0, 6 * 5940);
         }
@@ -2033,12 +2450,14 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
     // Particles and bolts still project in camera space despite their manual
     // depth tests. Restore the default clip volume for UI and the next frame.
     cameraDepth(false);
+    if (space>0. || terrainFallback>0.) drawOrbit(v,aspect,space);
+    glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     ActiveTexture(texture0);
     // Read the same frame before drawing names and menus. The player still
     // sees the normal interface and we do not need another scene pass.
     if (scenePhoto && !lensEye) ui.screenshot(w,h,*scenePhoto);
-    const bool desktopTags = !lensEye && ((state.showTags && !v.visitors.empty()) ||
+    const bool desktopTags = !v.skew && !lensEye && ((state.showTags && !v.visitors.empty()) ||
                                          !state.speech.empty() || !ui.bubbles.empty());
     if (state.page == Page::Play && planet.avatars && (desktopTags || !state.speaking.empty()))
     {

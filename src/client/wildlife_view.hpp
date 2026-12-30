@@ -77,7 +77,7 @@ struct WildlifeView {
         }
         Animal a;
         if (key!="WILD" || !(in>>a.type>>a.coat>>a.from>>a.to>>a.start>>a.duration>>a.size>>a.yaw) ||
-            !(id && a.type<models.size() && a.coat<=0xffffff && a.from.length2()<1.e12 &&
+            !(id && a.type<models.size() && a.coat<=0xffffff && a.from.length()<planet.radius+planet.altitudeLimit() &&
               (a.to-a.from).length2()<64.*64. && a.start>=0. && a.duration>=0. && a.duration<=12. &&
               a.size>.1 && a.size<4 && fabs(a.yaw)<100. && animals.size()<512)) return false;
         const int kind=models[a.type].kind;

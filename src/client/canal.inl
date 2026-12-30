@@ -14,7 +14,7 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
         int slot,kind;
         Vec half;
         if(!(plan>>slot>>kind>>half) || slot<tv || slot>=materialCount ||
-            (kind<19 || kind>show::Camera) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
+            (kind<18 || kind>show::Camera) || !(half.x>=.01 && half.y>=.01 && half.z>=.01 &&
             half.x<=6 && half.y<=6 && half.z<=6)) throw std::runtime_error("Invalid canal model");
         auto& asset=assets[slot];
         asset.kind=kind;
@@ -32,6 +32,22 @@ if (std::ifstream plan{folder/(cityPlan ? "city.plan" : "canal.plan")}; plan) {
     // An optional surveyed site for island builds. The file gives the
     // outward normal, local east and floor datum above sea level, in metres.
     const bool island=fs::exists(folder/"lagoon.site");
+    // A land build can supply the same OWT1 brush strokes as the installed
+    // relief world. Apply them before checking the site and walking routes.
+    if (std::ifstream ground{folder/"relief3.terrain"}; ground) {
+        planet.climate=planet.basin=planet.weathered=true;
+        std::string tag;
+        if (!island || !(ground>>tag) || tag!="OWT1")
+            throw std::runtime_error("Expected surveyed site and OWT1 header");
+        while (ground>>tag) {
+            int tool;
+            TerrainEdit edit;
+            if (tag!="TERRAIN" || !(ground>>tool>>edit.center>>edit.radius>>edit.level))
+                throw std::runtime_error("Bad gallery brush record");
+            edit.tool=TerrainTool(tool);
+            if (!applyTerrain(planet,edit)) throw std::runtime_error("Invalid gallery brush");
+        }
+    }
     double datum=cityPlan ? 5. : 0.;
     if (std::ifstream coordinates{folder/"lagoon.site"}; coordinates) {
         Vec up,east;

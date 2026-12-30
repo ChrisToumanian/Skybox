@@ -9,7 +9,7 @@ void shoreDeposits(inout vec3 soil,inout vec3 beach,inout float wet,inout float 
 
     // Exposed tongues of sand alternate with dark sheltered inlets.
     // Measure both fields on the planet, across terrain chart changes.
-    vec3 p=worldOrigin+worldX*pos.x+worldY*pos.y+worldZ*pos.z;
+    vec3 p=strataOrigin+mat3(worldX,worldY,worldZ)*pos;
     float cove=strata(.013*p+cloudSeed*71.);
     float shoal=strata(.081*p+1.8*cove);
     float shelter=smoothstep(.23,.74,.59*cove+.41*shoal+.13*erosion.x);

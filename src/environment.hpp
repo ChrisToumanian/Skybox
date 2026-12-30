@@ -27,6 +27,7 @@ struct Meteor {
     double energy=0.;
 };
 inline Meteor meteorAt(const Planet& p,Vec up,double seconds) {
+    if (p.lunar) return {};
     // One shared, sub-second event in each 26 s window. Neighboring
     // observers see the same streak, even if they turn during its flight.
     auto window=uint32_t(std::max(0.,floor(seconds/26.)));
@@ -93,6 +94,7 @@ inline int regionAt(const Planet& p, const Forecasts& fronts, Vec at, double sec
     return -1;
 }
 inline int weatherChoice(const Planet& p, const Forecasts& fronts, Vec at, double seconds) {
+    if (p.lunar) return 1;
     int i = regionAt(p,fronts,at,seconds);
     return i<0 ? p.weather : fronts[i].kind;
 }
@@ -104,10 +106,42 @@ inline void setWeather(const Planet& p, Forecasts& fronts, Vec at, int kind, dou
     if (fronts.size()>=forecastLimit) fronts.erase(fronts.begin());
     fronts.push_back({unit(at),kind,seconds});
 }
+// Weather ordinals match the ENV protocol. The mask controls both
+// automatic fronts and the weather buttons a visitor sees on this body.
+struct Atmosphere {
+    int modes=63;
+    double humidity=0., speed=1., wind=0.;
+    bool allows(int mode) const { return mode>=0 && mode<6 && (modes&(1<<mode)); }
+    Vec clouds() const {return {humidity,speed,wind};}
+};
+inline Atmosphere climateProfile(uint32_t seed,int biomes,bool lunar) {
+    if(lunar) return {2,0.,0.,0.};
+    if(!biomes) return {};
+    auto has=[&](Habitat h){return (biomes&(1<<int(h)))!=0;};
+    auto roll=[&](unsigned salt){return hash32(seed+salt*0x9e3779b9u)/4294967296.;};
+    using H=Habitat;
+    const bool desert=has(H::Desert)||has(H::ColdDesert)||has(H::Dunes);
+    const bool wet=has(H::Rainforest)||has(H::Jungle)||has(H::CloudForest)||has(H::Mangrove);
+    const bool damp=wet||has(H::Island)||has(H::Forest)||has(H::Taiga)||has(H::Coast);
+    const bool cold=has(H::Snow)||has(H::Polar)||has(H::Tundra)||has(H::Alpine);
+    const bool rain=damp||cold||has(H::Meadow)||roll(29)>(desert?.77:.22);
+    const bool thunder=rain && (wet || roll(30)>(cold?.71:.33));
+    const bool fog=damp || cold || roll(31)>.66;
+    int modes=3|(rain?4:0)|(thunder?8:0)|(fog?16:0)|(desert?32:0);
+    const double humidity=(wet?.13:damp?.05:!rain?-.26:desert?-.12:-.04)+.09*(roll(32)-.5);
+    return {modes,humidity,.59+1.07*roll(33),6.283185307*roll(34)};
+}
+inline Atmosphere climateProfile(const Planet& p) {return climateProfile(p.seed,p.biomeMask,p.lunar);}
 inline double pressure(const Planet& p,Vec at,double seconds) {
     double span=std::clamp(p.radius*.15,2100.,16000.);
-    Vec field=unit(at)*(p.radius/span)+Vec{seconds*.0011,0,seconds*.0016};
-    return .84*noise(field,p.seed+1029)+.25*noise(field*2.8,p.seed+432);
+    const auto climate=climateProfile(p);
+    Vec drift{.0011,0,.0016};
+    if(p.biomeMask) {
+        span=std::min(span,p.radius*.21);
+        drift={.0019*cos(climate.wind),.0003,.0019*sin(climate.wind)};
+    }
+    Vec field=unit(at)*(p.radius/span)+drift*(seconds*climate.speed);
+    return climate.humidity+.84*noise(field,p.seed+1029)+.25*noise(field*2.8,p.seed+432);
 }
 // Dry grass and exposed alpine rock can both have low moisture. Only
 // lift dust where a desert actually dominates the blended ground cover.
@@ -143,6 +177,7 @@ struct DustSource {
     }
 };
 inline double cloudCover(const Planet& p,const Forecasts& fronts,Vec at,double seconds) {
+    if (p.lunar) return 0.;
     double field=pressure(p,at,seconds);
     double cirrus=noise(unit(at)*(p.radius/3900)+Vec{0,seconds*.0015,0},p.seed+237);
     auto cover=[&](int mode) {
@@ -157,17 +192,21 @@ inline double cloudCover(const Planet& p,const Forecasts& fronts,Vec at,double s
     return result;
 }
 inline Vec weatherAt(const Planet& p,const Forecasts& fronts,Vec at,double seconds,DustSource& dust) {
+    if (p.lunar) return {};
+    const auto climate=climateProfile(p);
     auto conditions = [&](int kind) -> Vec {
+        if(!climate.allows(kind)) kind=0;
         if (kind) return {kind==2 ? .65 : kind==3 ? 1. : 0.,kind==4 ? 1. : 0.,kind==5 ? 1. : 0.};
         double field = pressure(p,at,seconds);
         // Wind carries a distinct rain edge along the pressure boundary,
         // with thunder confined to the cores behind it. The radar, local
         // rain, lightning and the projected cloud shelf use this same field.
         double storm = smooth(.25,.435,field)*(.59+.41*smooth(.37,.63,field));
-        double dry=storm>0. ? dust.at(p,at) : 0.;
+        double dry=storm>0. && climate.allows(5) ? dust.at(p,at) : 0.;
         // Sand lifts gradually. A sharp rain boundary would make even a
         // weak passing front obscure the entire desert.
-        return {storm*(1.-dry),smooth(.37,.69,-field),dry*smooth(.25,.63,field)};
+        const double rain=climate.allows(3) ? storm : climate.allows(2) ? std::min(.72,storm) : 0.;
+        return {rain*(1.-dry),climate.allows(4) ? smooth(.37,.69,-field) : 0.,dry*smooth(.25,.63,field)};
     };
     Vec result = conditions(p.weather);
     for (const auto& front : fronts) {
@@ -199,6 +238,7 @@ struct Strike {
 // cell has a new location and onset in each 42 second storm interval.
 inline std::vector<Strike> strikes(const Planet& p, const Forecasts& fronts, Vec listener, double now) {
     std::vector<Strike> result;
+    if(!climateProfile(p).allows(3)) return result;
     int epoch = int(now/42.);
     for (int period = std::max(0,epoch-1); period<=epoch+1; ++period) {
         scenery::scatterCells(p,unit(listener),580.,1300.,period+500,

@@ -20,7 +20,7 @@ inline constexpr KeySet defaultKeys = {'E', VK_TAB, 'F', VK_SPACE, 'R', 'M', 'V'
                                        'S', 'A', 'D', VK_SHIFT, VK_CONTROL, 'P', 'Y'};
 inline constexpr const char* actions[] = {"Backpack", "Play / Build", "Accessory", "Jump / Rise",
                                           "Finish", "Map", "Microphone", "Forward",
-                                          "Back", "Left", "Right", "Sprint", "Dive", "Player gear", "Fly"};
+                                          "Back", "Left", "Right", "Sprint", "Dive", "Player gear", "Skew (admin)"};
 inline bool bindable(int code) {
     return (code >= 'A' && code <= 'Z') || code == VK_SPACE || code == VK_CONTROL || code == VK_SHIFT ||
            code == VK_TAB;
@@ -43,14 +43,18 @@ inline std::string keyName(int code) {
 inline constexpr int presetMinutes[] = {390, 720, 1110, 1320};
 struct WorldControls {
     uint32_t seed = 0;
-    int minute = 0, weather = 0;
+    int radius = defaultPlanetRadius, currentRadius = defaultPlanetRadius;
+    bool solar=false, allBiomes=true, currentAll=true, systemEnabled=true;
+    int bodyIndex=0;
+    bool sizing = false, fromSettings = false;
+    int minute = 0, weather = 0, weatherMask=63;
     bool weatherChanged = false, sent = false;
     bool changed = false, sliding = false, typing = false, confirm = false, waiting = false;
     bool naming = false;
     std::string input, status, name;
     bool valid() const {
         return !input.empty() && input.size() <= 10 && input.find_first_not_of("0123456789") == std::string::npos &&
-               std::stoull(input) <= UINT32_MAX && std::stoull(input) != seed;
+               std::stoull(input) <= UINT32_MAX && (std::stoull(input) != seed || radius != currentRadius || allBiomes != currentAll);
     }
 };
 enum Button {
@@ -103,10 +107,11 @@ enum Button {
     Item = 260,
     Teleport = 210,
     WorldBack, TimeBar, SeedInput, RandomSeed, SwitchSeed, WorldCancel, WorldConfirm,
-    TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn,
+    TimePreset = 220, WeatherChoice = 224, WorldNameInput = 230, SetSpawn, CircumferenceBar, DefaultCircumference,
     ActionSlot = 240,
     TerrainButton = 250,
     GridToggle = TerrainButton + int(TerrainTool::Clear) + 1, MapClose,
+    WorldTab=7860, SolarTab, AllBiomes, BodyTravel,
     GeneralTab=7900, GraphicsTab, GroundDensityBar, TreeVisibilityBar,
     AudioTab=8000, MicSelect, SpeakerSelect, MicToggle, AudioUp, AudioDown, AudioRow,
     VrKey = 10000
@@ -209,7 +214,8 @@ struct UiState {
         return Quick::Empty;
     }
     int barSlots() const { return inVehicle ? vehicleActions() : actionCount; }
-    bool firstPerson = false;
+    bool firstPerson = false, slewing=false, canLand=false, mapAirless=false, remoteMap=false;
+    std::string mapTitle;
     CursorGlyph crosshairAction = CursorGlyph::Count;
     bool buildMode() const { return page == Page::Build || page == Page::Edit; }
     bool scene() const { return page == Page::Play || buildMode(); }
@@ -411,7 +417,8 @@ inline bool accepts(int id, int item) {
 void chooseMapSpot(UiState&, int w, int h);
 // -2 is empty map space, -1 is spawn, other results index travelPins.
 int travelPinAt(const UiState&, int w, int h, int x, int y);
-void changeTime(UiState&, int w, int h, int x);
+void stepWorldSize(WorldControls&, int direction);
+void changeWorldSlider(UiState&, int w, int h, int x);
 void changeVegetation(UiState&, int w, int h, int x);
 bool overDock(const UiState&, int w, int h, int x, int y);
 void scrollList(UiState&, int w, int h, int y);

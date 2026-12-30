@@ -6,14 +6,14 @@ uniform float plantBlend;
 in vec3 pos,norm,mat,uv;
 in vec3 erosion;
 in vec3 sandBounce;
-in float river,groundContact;
+in float river,groundContact,bedHeight;
 in vec4 groundTint;
 uniform vec3 sandU,sandV;
 uniform float sandAir,humidAir;
 flat in vec4 coating;
 out vec4 color;
 uniform vec3 climate,weather,tileColor;
-uniform float phase,radius,alpineAir,eyeHeight,cityCover;
+uniform float phase,radius,alpineAir,eyeHeight,cityCover,aerialView;
 float snowCover=0.;
 uniform int lampCount,beamCount,thirdPerson,mobileCars;
 uniform float mobileSpan;
@@ -28,10 +28,11 @@ uniform sampler2DArray screenFrames;
 uniform int screenFrame;
 uniform vec3 screenLight;
 uniform vec3 eye,sun,lightX,lightY,center;
+uniform int airless;
 uniform int highBasin,reliefWorld,detailPass,broadShadows;
 uniform float cloudSeed;
 uniform vec3 basinOrigin,eastB,upB,southB;
-uniform vec3 worldOrigin,worldX,worldY,worldZ;
+uniform vec3 worldOrigin,strataOrigin,worldX,worldY,worldZ;
 uniform float propAlpha;
 uniform sampler2D grain,groundMap,rockMap;
 uniform sampler2DArray mossMap;
@@ -339,8 +340,8 @@ void winterGround(){
                     *(1.-smoothstep(1.,4.,uv.x));
     if(snowSupply<=0. && (distantShore<=0. || uv.y>=.146)) return;
     mat3 axes=mat3(worldX,worldY,worldZ);
-    vec3 world=worldOrigin+axes*pos;
-    vec3 radial=normalize(world), bed=axes*normalize(norm);
+    vec3 world=strataOrigin+axes*pos;
+    vec3 radial=normalize(worldOrigin+axes*pos), bed=axes*normalize(norm);
     // The mesh snow mask tapers to zero on submerged vertices. Interpolating
     // that mask across a coarse triangle exposes a wide, dark bank. Restore
     // the polar fraction from visitHabitats on the dry side of the actual
@@ -374,7 +375,7 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
     float cliff=smoothstep(.033,.32,steep+mat.z*.12);
     // Intersect two fields of nearly vertical joints. Displace the strata
     // only slightly across a fracture, keeping entire beds legible.
-    vec2 wall=pos.xz+vec2(.041,-.07)*uv.x+vec2(wav,rough)*vec2(1.65,.65);
+    vec2 wall=pos.xz+vec2(.041,-.07)*bedHeight+vec2(wav,rough)*vec2(1.65,.65);
     float plates=noise(wall*.055);
     float flutes=noise(wall*.171+plates*1.38);
     float slots=noise(wall*.382+flutes*.42);
@@ -386,7 +387,7 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
     float ledge=cliff*(.99+.51*rough);
     // Broad fluting remains visible from the valley. A second, offset
     // exposure breaks up the beds with finer weathering near the camera.
-    vec3 rockPos=vec3(pos.x+.023*uv.x,uv.x,pos.z-.059*uv.x);
+    vec3 rockPos=vec3(pos.x+.023*bedHeight,bedHeight,pos.z-.059*bedHeight);
     // Use the undeformed position for mip filtering. Long steep faces
     // otherwise average away fracture highlights at grazing angles.
     vec4 facets=outcrop(n,rockPos,.0158,ledge*1.8);
@@ -396,13 +397,13 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
     // on the sides of the channels even when the cliff is in shadow.
     float tooth=abs(flutes+.18*slots-.57);
     float reliefFace=smoothstep(.01,.26,tooth)-.48;
-    float crag=clamp(.24*flute+.29*reliefFace+rib-.14*groove-.164*(facets.a-.17),-.63,.63);
+    float crag=clamp(.24*flute+.29*reliefFace+.77*rib-.14*groove-.164*(facets.a-.17),-.63,.63);
     vec3 fracture=vec3(flute,0.,plates-.5);
     n=normalize(n+(fracture-n*dot(n,fracture))*ledge*.9);
     // Depositional beds have unequal thicknesses. Thin iron seams cross the
     // larger beds at a shallow angle and soften in the distance.
     float strike=pos.x*.022-pos.z*.014;
-    float level=uv.x+3.5*noise(pos.xz*.006)+.65*wav+.32*rough+strike+1.75*plates+.46*flute;
+    float level=bedHeight+3.5*noise(pos.xz*.006)+.65*wav+.32*rough+strike+1.75*plates+.46*flute;
     float band=level*.158+noise(vec2(level*.057,4.3))*.83;
     float id=floor(band),f=fract(band);
     float pigment=noise(vec2(id*17.43,22.1));
@@ -428,7 +429,7 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
     float silt=1.-smoothstep(.032,.061+margin,abs(f-.23-.16*lens)/(lens+.24));
     red=mix(red,vec3(.988,.797,.61),.52*silt*smoothstep(.34,.71,lens));
     // A projecting lip above a darker, recessed bedding plane.
-    float bench=fract((uv.x+strike+2.1*wav+.34*fracturing)*.228);
+    float bench=fract((bedHeight+strike+2.1*wav+.34*fracturing)*.228);
     float definition=(1.-smoothstep(.05,.33,width))*smoothstep(.11,.58,1.-n.y);
     float lip=smoothstep(.24,.4,bench)*(1.-smoothstep(.4,.51,bench));
     float recess=smoothstep(.49,.58,bench)*(1.-smoothstep(.58,.69,bench));
@@ -451,7 +452,7 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
     // Iron-stained vertical joints cut across the resistant shelves.
     float cutFace=smoothstep(.34,.81,steep)*(1.-smoothstep(.057,.23,splitWidth));
     red*=1.+cutFace*(.24*reliefFace-.26*groove+.13*flute);
-    red*=1.+(.19+.47*cliff)*crag-.16*groove;
+    red*=1.+(.15+.37*cliff)*crag-.13*groove;
     red*=vec3(.96,.987,1.066)*(1.-.114*cliff);
     red=mix(red,vec3(.594,.379,.313),.14*cliff);
     red=mix(red,sand,.22*erosion.y);
@@ -475,7 +476,7 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
         float height=uv.x+9.*(wav-.5)+4.*(rough-.5);
         // Parallel cleavage in the rock leaves narrow snow ribbons down
         // couloirs. Vary their strike and break them at cross fractures.
-        vec2 dip=pos.xz+vec2(.17,-.09)*uv.x+vec2(wav,rough)*vec2(2.9,.76);
+        vec2 dip=pos.xz+vec2(.17,-.09)*bedHeight+vec2(wav,rough)*vec2(2.9,.76);
         float riblets=noise(.68*dip+2.4*flutes)-.5;
         float blade=smoothstep(.37,.56,plates+.52*flute+.27*riblets)-.5;
         float reliefIce=cliff*(.46*blade+.71*riblets+.78*flute);
@@ -510,7 +511,7 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
         float striae=smoothstep(.26,.68,facets.b+.18*(grain.b-.51));
         vec3 slate=mix(vec3(.265,.287,.321),vec3(.45,.424,.383),wav);
         slate=mix(slate,mix(vec3(.144,.167,.193),vec3(.401,.39,.365),striae),.82*cliff);
-        slate*=.89+.21*rough+(.25+.65*cliff)*crag-.22*groove+.51*reliefIce;
+        slate*=.89+.21*rough+(.21+.48*cliff)*crag-.16*groove+.51*reliefIce;
         slate*=1.+bladeEdge*(.49*fang-.19*groove);
         vec3 ribDir=vec3(.74,.17,.41);
         n=normalize(n+cold*bladeEdge*(ribDir-n*dot(ribDir,n))*fang*.68);
@@ -669,7 +670,7 @@ vec3 sandstone(inout vec3 n,float dist,out vec3 deposit){
         float growth=.51*rough+.31*wav+.18*slots+.28*mineral+.13*erosion.x+.11*cleft;
         growth+=.17*erosion.z-.14*(1.-ledge)-.11*groove;
         forestFloor(albedo,n,dist,damp*smoothstep(.24,1.63,uv.x)*(.41+.59*ledge),
-                    growth,smoothstep(.64,.91,bedNormal.y),uv.x);
+                    growth,smoothstep(.64,.91,bedNormal.y),bedHeight);
     }
     // Leave wind-polished sand and powder to their own relief. Loose
     // aggregate collects in drainages and thins beneath the turf.
@@ -801,6 +802,50 @@ vec3 standColor(vec3 rgb,float d,float key,float snow){
     return mix(rgb,vec3(value),.25+.12*smoothstep(112.,600.,d))*gain;
 }
 vec3 surfaceAir(vec3 rgb,vec3 v,float d,vec3 ray,bool city,float rain,float stand,float duneCover);
+// Project the dust and exposed breccia in planet space. The close tiles
+// repeat on whole cycles across a 256 m origin wrap, even at the poles.
+float lunarGrain(sampler2D tile,vec3 coord,vec3 weights,inout vec3 bump,float amount) {
+    vec3 x=texture(tile,coord.zy).rgb-.5;
+    vec3 y=texture(tile,coord.xz).rgb-.5;
+    vec3 z=texture(tile,coord.xy).rgb-.5;
+    bump+=amount*(vec3(0.,x.g,x.r)*weights.x+vec3(y.r,0.,y.g)*weights.y+vec3(z.r,z.g,0.)*weights.z);
+    return dot(vec3(x.b,y.b,z.b),weights);
+}
+
+vec3 lunarSoil(inout vec3 n,float d) {
+    mat3 axes=mat3(worldX,worldY,worldZ);
+    vec3 p=strataOrigin+axes*pos;
+    float mare=strata(p*.037+cloudSeed*19.)-.5;
+    float stone=(strata(p*.357+mare)-.5)*(1.-smoothstep(240.,730.,d));
+    // Shear and warp the finer dust octaves in body coordinates. Integer
+    // transforms keep both the noise and its gradient continuous on rebase.
+    vec3 dust=groundOrigin+axes*pos;
+    vec3 folded=dust+vec3(.93,-.44,.63)*stone+vec3(.49,-.91,-.67)*mare;
+    vec3 shear=folded+vec3(folded.z,-folded.x,folded.y);
+    float ash=(strata(shear+cloudSeed*37.)-.5)*(1.-smoothstep(65.,270.,d));
+    float rays=(strata(shear.yzx*3.+vec3(ash,-ash,.4*ash))-.5)*(1.-smoothstep(25.,106.,d));
+    float variation=.91+.275*mare+.29*stone+.206*ash+.135*rays;
+    if(d<140.) {
+        vec3 normal=axes*n;
+        vec3 weights=normal*normal;
+        weights*=weights;
+        weights/=dot(weights,vec3(1.));
+        float fractured=smoothstep(-.22,.41,stone+.7*mat.y-.18*mat.z);
+        vec3 bump=vec3(0.);
+        // These pitches close on the same 256 m floating-origin wrap,
+        // but do not line up with one another at the scale of a footprint.
+        dust=folded+vec3(.1,-.14,.12)*ash;
+        float chip=lunarGrain(rockMap,dust*.453125,weights,bump,.27+.39*fractured);
+        float grit=lunarGrain(groundMap,shear*1.12109375,weights,bump,.24);
+        float strataChip=lunarGrain(rockMap,shear*.11328125+vec3(.5,.3,.7),weights,bump,.28);
+        chip=mix(chip,strataChip,.49+.36*stone);
+        float fade=1.-smoothstep(65.,140.,d);
+        n=normalize(n+transpose(axes)*(bump-normal*dot(bump,normal))*fade);
+        variation+=fade*((.14+.21*fractured)*chip+.105*grit);
+    }
+    return groundTint.rgb*variation;
+}
+
 void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
     // Fractional terrain material encodes the dune weight.
     float duneCover=clamp(4.*mat.x,0.,1.);
@@ -1003,7 +1048,8 @@ void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
     }else if(mat.x<.5){
         vec3 soft=n;
         vec3 deposit=vec3(0.);
-        if(duneCover<.999) {
+        if(airless!=0) albedo=lunarSoil(n,d);
+        else if(duneCover<.999) {
             // Keep triangle derivatives out of snow retention and the cold
             // rock blend. A single flat normal here imprints every diagonal.
             float exposed=radius>0. ? smoothstep(.302,.414,uv.y) : 1.;
@@ -1011,7 +1057,7 @@ void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
             n=normalize(mix(n,face,exposed*(.032+.431*smoothstep(.03,.45,1.-n.y))));
             albedo=sandstone(n,d,deposit);
         } else albedo=vec3(0.);
-        if(duneCover>.001) {
+        if(airless==0 && duneCover>.001) {
             vec3 sand=blownSand(soft,d);
             float cover=smoothstep(.01,.99,duneCover);
             n=normalize(mix(n,soft,cover));
@@ -1024,14 +1070,15 @@ void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
             vec2 delta=(pos.xz-bootRegion.xy)*bootRegion.z;
             float fade=1.-smoothstep(.34,.48,length(delta));
             float soil=1.-smoothstep(.10,.41,1.-norm.y+.32*mat.z);
-            if(radius>0.) soil=max(.80*snowCover,soil*(1.-smoothstep(.33,.57,uv.z))*smoothstep(.03,.15,uv.x));
+            if(airless!=0) soil=1.-smoothstep(.09,.4,1.-norm.y);
+            else if(radius>0.) soil=max(.80*snowCover,soil*(1.-smoothstep(.33,.57,uv.z))*smoothstep(.03,.15,uv.x));
             float depth=textureLod(tireMap,.5+delta,0.).g*fade*mix(soil,1.,duneCover);
             deposit.x*=1.-.79*depth;
             n=reliefNormal(n,-.006*(1.-snowCover)*depth);
             float lip=powderRim(n,.5+delta,1,snowCover*depth);
             albedo*=1.+.084*lip-depth*mix(vec3(.19,.21,.24),vec3(.362,.302,.207),snowCover);
         }
-        if(d<36.) {
+        if(airless==0 && d<36.) {
             float coverage=scanSurface(albedo,n,ray,pixelX,pixelY,d,deposit,duneCover,soilShadow);
             deposit.x*=1.-coverage;
             if(d<18. && deposit.x>.035)
@@ -1687,10 +1734,10 @@ void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
         light*=1.-rain*(.53+.34*climate.y);
     }
     // Keep the light crossing a grove continuous with its open meadow.
-    if(broadShadows!=0 && !city && (mat.x<.5 || vegetation)){
+    if(airless==0 && broadShadows!=0 && !city && (mat.x<.5 || vegetation)){
         if(mat.x<18.) light*=cloudLight();
         else if(stand>0.) light*=mix(1.,cloudLight(),stand);
-    }else if(reliefWorld!=0 && !city && mat.x<.5 && d>24.){
+    }else if(airless==0 && reliefWorld!=0 && !city && mat.x<.5 && d>24.){
         float openBand=layer(.0036*pos.xz+cloudSeed*167.+vec2(.004,.001)*phase);
         float keyLight=smoothstep(.26,.64,openBand);
         float oblique=1.-climate.y;
@@ -2083,7 +2130,15 @@ void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
         else if(mat.x<1.5 || vegetation) rgb*=1.-rain*vec3(.144,.109,.086);
     }
     if(shoreFilm>0.) film=max(film,shoreGlaze(rgb,n,ray,light,canopy,rain));
-    if((mat.x<.5 || vegetation) && climate.x<1.)
+    if(airless!=0 && mat.x>=0. && mat.x<.5){
+        // Direct light and a faint neutral bounce, with the same opposition
+        // brightening as the distant airless globe. No blue atmospheric fill.
+        vec3 radial=normalize(worldOrigin+mat3(worldX,worldY,worldZ)*pos);
+        float openSun=smoothstep(-.03,.018,dot(radial,mat3(worldX,worldY,worldZ)*sun));
+        float opposition=pow(max(0.,dot(sun,-ray)),26.);
+        float direct=openSun*light*smoothstep(0.,.11,nl)*(.18+.84*sqrt(max(0.,nl))+.17*opposition);
+        rgb=albedo*(vec3(.073,.078,.091)+vec3(1.,.996,.98)*direct);
+    }else if((mat.x<.5 || vegetation) && climate.x<1.)
         rgb=mix(landscapeNight(rgb,nl),rgb,climate.x);
     if(d<26.){
         for(int i=0;i<lampCount;++i){
@@ -2159,7 +2214,7 @@ void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
     }
     if(headCount>0) rgb+=roadLight(pos,n,albedo,ray,film);
     rgb+=emission;
-    if(reliefWorld!=0 && mat.x<.5 && !city){
+    if(airless==0 && reliefWorld!=0 && mat.x<.5 && !city){
         float highlands=smoothstep(54.,172.,uv.x);
         float sideLight=(1.-climate.y)*climate.x*(1.-rain);
         float faceLight=smoothstep(.14,.78,nl)*light;
@@ -2193,6 +2248,7 @@ void shadeScene(vec3 pixelX,vec3 pixelY,vec4 reliefLayer){
     color=vec4(rgb,hull ? 0. : complexion ? .52 : traveler ? .72 : mat.x<.5 ? .90 : castStone ? .98 : 1.);
 }
 vec3 surfaceAir(vec3 rgb,vec3 v,float d,vec3 ray,bool city,float rain,float stand,float duneCover){
+    if(airless!=0) return rgb;
     float facing=clamp(dot(ray,sun),0.,1.);
     vec3 air=mix(vec3(.687,.515,.625),vec3(1.,.657,.394),pow(facing,4.));
     air=mix(air,vec3(.77,.856,.94),climate.y);
@@ -2287,11 +2343,35 @@ vec3 surfaceAir(vec3 rgb,vec3 v,float d,vec3 ray,bool city,float rain,float stan
         air=mix(air,mix(vec3(.695,.705,.748),vec3(.59,.688,.817),climate.y),
                 upland*.81*climate.x*(1.-rain));
     }
+    // Earth-scale mountains need thin air above the valley layer. Keep
+    // nearby mist, dust and precipitation but let clear ridges recede in steps.
+    bool wide=radius>500000.;
+    if(wide && landscape){
+        float thin=smoothstep(120.,2400.,relative);
+        float haze=mix(.000083,.0000285,thin);
+        float extinction=haze+.00038*weather.x+.00020*humidAir*(1.-.9*thin);
+        // Integrate the first few hundred metres once. Cross-fading
+        // two fog factors made a far ridge clearer than a nearer one.
+        float nearby=mix(.080,.036,thin)*(1.-exp(-.004*d));
+        fog=1.-exp(-d*extinction-nearby);
+    }
+    // The low layer is shallow seen from above. Retain the grazing
+    // path and storm extinction instead of treating altitude as ground run.
+    float overhead=0.;
+    if(aerialView>0.){
+        vec3 down=-normalize(worldOrigin+mat3(worldX,worldY,worldZ)*eye);
+        float vertical=dot(mat3(worldX,worldY,worldZ)*ray,down);
+        overhead=aerialView*smoothstep(.12,.82,vertical)*(1.-max(weather.x,weather.y));
+        fog*=1.-.72*overhead;
+    }
     rgb=mix(rgb,air,fog);
     float solar=climate.x*(1.-rain*(.64+.34*climate.y))*(1.-.68*upland);
     rgb+=solar*vec3(.24,.142,.067)*(1.-.74*sandAir)*pow(facing,10.)*(.05+.95*smoothstep(9.,400.,d));
     rgb+=solar*vec3(.21,.136,.073)*pow(facing,115.)*smoothstep(7.,190.,d);
-    return mix(rgb,air,smoothstep(2200.,3600.,d));
+    // On large worlds the resolve pass fades distant terrain into the
+    // current sky along this sightline, before shared weather and grading.
+    if(wide) return rgb;
+    return mix(rgb,air,smoothstep(2200.,3600.,d)*(1.-overhead));
 }
 #include "basin.glsl"
 void main(){
@@ -2351,9 +2431,9 @@ void main(){
     }
     float weight=0.;
     vec4 distant=vec4(0.);
-    if(reliefWorld!=0 && broadShadows!=0 && highBasin==0 && mat.x>=0. && mat.x<.5 && groundTint.r>0.)
+    if(airless==0 && reliefWorld!=0 && broadShadows!=0 && highBasin==0 && mat.x>=0. && mat.x<.5 && groundTint.r>0.)
         winterGround();
-    if(reliefWorld!=0 && mat.x<.5 && reliefGround(weight,distant)) {
+    if(airless==0 && reliefWorld!=0 && mat.x<.5 && reliefGround(weight,distant)) {
         if(highBasin!=0 && (mat.x< -1. || weight>=1.)) {
             color=distant;
             return;

@@ -158,16 +158,16 @@ def update_admin(username, grant):
 
 
 def world(name_only=False, permissions_only=False, *, content=None):
-    schema = dict(seed=(int, 0, 4294967295), radius_m=(int, 4000, 500000),
+    schema = dict(seed=(int, 0, 4294967295), radius_m=(int, 500, 6378137),
                   port=(int, 1, 65535), bind=(str, 0, 0), max_players=(int, 1, 64),
                   walk_mps=(float, .5, 12), sprint_mps=(float, 1, 20))
     schema.update(world_name=(str,0,0), ocean=(bool,0,1), day_minutes=(float,0,1440), start_hour=(float,0,24),
                   weather=(int,0,5), avatars=(bool,0,1),
                   allow_flight=(bool,0,1), allow_teleport=(bool,0,1), climate=(bool,0,1), basin=(bool,0,1),
-                  weathered=(bool,0,1))
+                  weathered=(bool,0,1), all_biomes=(bool,0,1))
     config = settings(root.parent / "world.yaml", schema,
                       dict(world_name="", bind="0.0.0.0", ocean=False, day_minutes=45, start_hour=6.75, weather=0, avatars=True,
-                           allow_flight=False, allow_teleport=True, climate=False, basin=False, weathered=False), content)
+                           allow_flight=False, allow_teleport=True, climate=False, basin=False, weathered=False, all_biomes=True), content)
     if config["walk_mps"] > config["sprint_mps"]:
         raise ValueError("sprint_mps must be at least walk_mps")
     if name_only:
@@ -215,18 +215,36 @@ def set_teleport(enabled):
         return "failed"
 
 
-def save_seed(previous, seed, old_name, name):
-    """Persist a name and seed together, retaining comments and unrelated options."""
+def save_seed(previous, seed, old_name, name, previous_radius=None, radius=None, previous_all=None, all_biomes=None):
+    """Persist a name, seed and radius together, retaining comments and unrelated options."""
     path = root.parent / "world.yaml"
     temporary = None
     try:
         raw = path.read_bytes()
         text = raw.decode("utf-8-sig")
-        pattern = re.compile(r"""(?m)^([ \t]*seed[ \t]*:[ \t]*["']?)(\d+)(["']?[ \t]*(?:#[^\r\n]*)?\r?)$""")
+        numeric_option = r"""(?m)^([ \t]*{}[ \t]*:[ \t]*["']?)(\d+)(["']?[ \t]*(?:#[^\r\n]*)?\r?)$"""
+        pattern = re.compile(numeric_option.format('seed'))
         matches = list(pattern.finditer(text))
         if len(matches) != 1 or int(matches[0][2]) != previous:
             return "changed"
         updated = pattern.sub(lambda match: match[1] + str(seed) + match[3], text)
+        if previous_radius is not None:
+            pattern = re.compile(numeric_option.format('radius_m'))
+            matches = list(pattern.finditer(text))
+            if len(matches) != 1 or int(matches[0][2]) != previous_radius:
+                return "changed"
+            if radius != previous_radius:
+                updated = pattern.sub(lambda m: m[1] + str(radius) + m[3], updated)
+        if previous_all is not None:
+            if int(world(content=text).split()[-1]) != previous_all:
+                return "changed"
+            if previous_all != all_biomes:
+                option = re.compile(r"(?m)^([ \t]*all_biomes[ \t]*:)[^#\r\n]*((?:#[^\r\n]*)?\r?)$")
+                line = "all_biomes: " + ("true" if all_biomes else "false")
+                if option.search(updated):
+                    updated = option.sub(lambda m: line + (" " if "#" in m[2] else "") + m[2], updated)
+                else:
+                    updated = line + ("\r\n" if "\r\n" in text else "\n") + updated
         if name != old_name:
             if world(True) != old_name:
                 return "changed"

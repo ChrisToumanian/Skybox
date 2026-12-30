@@ -6,15 +6,25 @@
 #include <iostream>
 namespace skybox {
 inline std::string worldName(const Planet& p) {
-    const char* suffix = p.basin ? (p.regional ? "-basin" : p.earlyRelief ? "-relief" :
+    const bool ranges=p.largeWorld() && p.climate && p.basin && !p.regional && !p.earlyRelief;
+    const char* suffix = ranges ? (p.basinRanges() ? "-ranges3" : p.groupedRanges() ? "-ranges2" : p.weathered ? "-ranges1" : "-ranges") :
+                         p.basin ? (p.regional ? "-basin" : p.earlyRelief ? "-relief" :
                                     p.weathered ? "-relief3" : "-relief2") :
                          !p.ocean ? "" : p.climate ? "-climate" :
                          p.continents ? "-continents" : "-coast";
-    return std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + suffix;
+    // Preserve the exact old home keys. An orbit slot is local to a particular
+    // system, even when another system happens to generate the same child size.
+    std::string key=p.allBiomes ? "" : "regional-";
+    if (p.bodyIndex)
+        key+="system-"+std::to_string(p.systemSeed)+"-"+std::to_string(int(p.homeRadius))+
+             "-body-"+std::to_string(p.bodyIndex)+"-";
+    return key+std::to_string(p.seed) + "-" + std::to_string(int(p.radius)) + suffix;
 }
 // Select legacy geography per save, including when switching back to a
 // visited seed. Existing structures and character positions stay anchored.
 inline Planet savedTerrain(Planet p) {
+    if (p.bodyIndex || !p.allBiomes) return p;
+    p.oldGroupedRanges=p.legacyRanges=false;
     p.continents = true;
     const bool newRelief=p.basin && p.climate;
     const bool weathered=newRelief && p.weathered;
@@ -44,6 +54,14 @@ inline Planet savedTerrain(Planet p) {
     if (exists(p)) return p;
     p.weathered=true;
     if (exists(p)) return p;
+    if (p.largeWorld()) {
+        p.oldGroupedRanges=true;
+        if (exists(p)) return p;
+        p.oldGroupedRanges=false;
+        p.legacyRanges=true;
+        if (exists(p)) return p;
+        p.legacyRanges=false;
+    }
     p.weathered=weathered;
     p.basin=newRelief;
     p.climate=requested;
@@ -84,7 +102,7 @@ public:
                   teleports.size()<maxTravelPins && !teleports.count(name)
                 : (kind == 'P' || kind == 'L' || kind == 'S') && validName(name);
             if (!valid || !(in >> foot >> east) ||
-                !(fabs(foot.length() - p.radius) < 500) || !(fabs(east.length() - 1) < .001) ||
+                !(fabs(foot.length() - p.radius) < p.altitudeLimit()) || !(fabs(east.length() - 1) < .001) ||
                 fabs(dot(unit(foot), east)) > .001)
                 throw std::runtime_error("Invalid location in " + path.string());
             Body site{orient(unit(foot),east),foot};

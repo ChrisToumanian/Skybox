@@ -20,7 +20,7 @@ bool shaped(const Planet&, Vec up, double radius);
 inline constexpr double reach = 11.;
 template<class Visit>
 void nearby(const Planet& p, Vec direction, double range, Visit visit) {
-    if (!p.weathered) return;
+    if (p.lunar || !p.weathered) return;
     scenery::scatterCells(p, direction, 88., range, 13,
         [&](Vec up, double, double patch, double rank, scenery::Random rng) {
             if (rank > .58 || patch < -.48) return;
@@ -185,7 +185,7 @@ void intersect(Vec a, Vec b, Vec c, Vec origin, Vec dir, Hit hit) {
 }
 
 inline bool ray(const Planet& p, Vec origin, Vec dir, double& nearest, Vec& normal) {
-    if (!p.weathered || !(nearest > 0.)) return false;
+    if (p.lunar || !p.weathered || !(nearest > 0.)) return false;
     bool found = false;
     // Enclose the edit ray on the reference sphere, including the margin
     // for radial projection from below sea level on the smallest planet.
@@ -212,7 +212,7 @@ inline bool ray(const Planet& p, Vec origin, Vec dir, double& nearest, Vec& norm
 // Both bounds are absolute radii, independent of the player's altitude.
 template<class Visit>
 void intervals(const Planet& p, Vec foot, double width, Visit visit) {
-    if (!p.weathered) return;
+    if (p.lunar || !p.weathered) return;
     const Vec up = unit(foot);
     nearby(p, up, reach + width, [&](const Formation& f) {
         const Vec dir = f.axes.local(up);

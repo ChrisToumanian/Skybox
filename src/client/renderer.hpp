@@ -7,6 +7,7 @@
 #include "suspension.hpp"
 #include "stage.hpp"
 #include "stereo.hpp"
+#include <atomic>
 #include <map>
 #include <optional>
 #include <tuple>
@@ -17,7 +18,9 @@ struct WildlifeView;
 struct View {
     const StereoFrame* stereo = nullptr; // valid during this draw only
     const WildlifeView* wildlife = nullptr;
-    bool cockpit = false;
+    bool cockpit = false, skew = false;
+    std::optional<Frame> viewAxes;
+    bool remoteCamera=false;
     Body body;
     double yaw = 0, pitch = -.105;
     double lens = 1.;
@@ -26,6 +29,7 @@ struct View {
     bool studioMask = false;
     Vec cameraOffset{};
     Vec pivot() const {
+        if (skew) return body.eye();
         if (self.driving) return body.foot+body.axes.y*(.08*self.vehicleScale);
         if (self.vehicleScale>0. && self.bench)
             return body.foot+self.seat+body.axes.y*(.876*self.vehicleScale);
@@ -55,11 +59,34 @@ struct StreamStats {
 class Renderer {
     std::map<uint32_t,show::Stage::Pose> dancePoses;
     gl::Program sky, scene, depth, overlay, finish, tags, particles, bolt;
+    gl::Program orbit;
+    GLuint orbitMap=0, solarAtlas=0;
+    int atlasWidth=0;
+    std::vector<uint8_t> solarPixels;
+    std::shared_ptr<std::atomic_bool> stopAtlas;
+    std::future<std::vector<uint8_t>> solarJob;
+    void prepareSolar();
+    void bindSolar(const gl::Program&, Vec origin, Frame frame);
+    int globeWidth=0;
+    bool wasSkew=false;
+    double terrainFallback=0.;
+    struct Tile {
+        Frame axes;
+        GLuint texture=0;
+        bool ready=false;
+    } region[2];
+    std::optional<Frame> surveying;
+    double tileBlend=0.;
+    std::shared_ptr<std::atomic_bool> stopGlobe;
+    std::future<std::vector<uint8_t>> globeJob;
+    void prepareGlobe(Vec eye);
+    void drawOrbit(const View&,double aspect,double blend);
     GLuint target = 0, screen[2]{};
     GLuint eyeTarget = 0;
     gl::Program irradiance, edges;
     GLuint glow=0,glowTarget=0;
     GLuint resolved=0,resolveTarget=0;
+    GLuint skyAir=0,skyAirTarget=0;
     int resolveWidth=0,resolveHeight=0;
     const StereoEye* lensEye = nullptr;
     TrackedPose projected;
@@ -207,6 +234,7 @@ public:
         refreshLandscape=refreshCards=true;
     }
     void updateTerrain(const Planet& p, Vec center) {
+        if(p.bodyIndex!=planet.bodyIndex) return;
         planet.terrain=p.terrain;
         dustSources.clear();
         // The outermost mesh corners are just under 6 km away. A pending

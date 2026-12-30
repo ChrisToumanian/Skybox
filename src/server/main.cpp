@@ -4,6 +4,7 @@
 #include "environment.hpp"
 #include "console.hpp"
 #include "journal.hpp"
+#include "solar.hpp"
 #include "stream.hpp"
 #include "terrain.hpp"
 #include "voice.hpp"
@@ -130,6 +131,9 @@ struct BuildUndo {
 };
 struct Peer {
     Channel net;
+    bool systemCapable=false;
+    int pendingOrbit=-1;
+    std::optional<std::pair<double,double>> landing;
     bool watchesWild = false, watchesFish = false, watchesBiomes = false;
     Vec wildCenter{};
     double wildNext=0.;
@@ -239,13 +243,17 @@ struct WorldState {
         planet.terrain.reset();
         save.read(blocks, nextObject);
         journal.load(planet);
-        for (int i = 0; i < int(std::size(locations)); ++i) {
+        if (planet.lunar) {
+            planet.weather=1;
+            planet.foliageRules.clear();
+        }
+        if (!planet.bodyIndex && planet.allBiomes) for (int i = 0; i < int(std::size(locations)); ++i) {
             // Preserve older maps and any existing user bookmark named Dunes.
             if (Region(i) == Region::Dunes && (!planet.ocean || !planet.continents || journal.landmarks.count(locations[i])))
                 continue;
             atlas[locations[i]] = destination(planet, Region(i));
         }
-        if (basin::available(planet) && !journal.landmarks.count("Basin"))
+        if (!planet.bodyIndex && planet.allBiomes && basin::available(planet) && !journal.landmarks.count("Basin"))
             atlas["Basin"] = basin::lookout(planet);
         terrain.load(planet,blocks,save.terrainCheckpoint);
         regions.rebuild(blocks);
@@ -284,12 +292,34 @@ class Server {
     AssetHost& cfg;
     WorldState world{cfg.planet};
     Console& console;
+    Server& root;
+    // The root owns the only listener, asset catalog, admission list and
+    // clock. Simulation, saves and player interest are local to each body.
+    std::map<int,std::unique_ptr<Server>> satellites;
+    template<class F> void eachWorld(F apply) {
+        apply(root);
+        for (auto& child:root.satellites) apply(*child.second);
+    }
+    size_t population() {
+        size_t n=0;
+        eachWorld([&](Server& s){ n+=s.players.size(); });
+        return n;
+    }
+    const Peer* activeName(const std::string& label) {
+        const Peer* found=nullptr;
+        eachWorld([&](Server& s) {
+            for (auto& peer:s.players)
+                if (peer.ready && _stricmp(peer.label.c_str(),label.c_str())==0)
+                    found=&peer;
+        });
+        return found;
+    }
     Channel listener;
     uint32_t nextPlayer = 1;
     std::mt19937 entropy{std::random_device{}()};
     std::list<Peer> players;
     Clock::time_point startTime = Clock::now();
-    double seconds() const { return std::chrono::duration<double>(Clock::now() - startTime).count(); }
+    double seconds() const { return std::chrono::duration<double>(Clock::now() - root.startTime).count(); }
     void travel(Peer& p, const std::string& name, bool mark) {
         if (Clock::now() - p.lastTravel < std::chrono::milliseconds(500)) {
             p.net.sendLine("NOTE", "Please wait a moment before traveling again.");
@@ -610,6 +640,20 @@ class Server {
         p.checkFloor=true;
         p.pushed=true;
     }
+    std::optional<Body> mapSite(double x,double y) const {
+        constexpr double pi = 3.141592653589793;
+        double lon = (x - .5) * 2 * pi, theta = y * pi;
+        Vec up{sin(theta) * cos(lon), cos(theta), sin(theta) * sin(lon)};
+        const auto& planet = world.planet;
+        double level = walkRadius(planet, up);
+        if (planet.ocean)
+            level = std::max(level, planet.radius);
+        Body site{northFrame(up), up * level};
+        for (int n = 0; n < 48 && world.blocked(site.foot); ++n)
+            site.foot = site.foot + up * .25;
+        if (world.blocked(site.foot)) return {};
+        return site;
+    }
     void arrive(Peer& p, Body site, const std::string& name) {
         sendVehicle(p,true);
         p.flattenStroke.reset();
@@ -630,8 +674,8 @@ class Server {
     std::array<std::string, materialCount> catalog, payloads, thumbnails;
     std::string grabbable;
     void sendIcon(Peer& p, int slot) {
-        p.net.sendLine("ICON",slot,thumbnails[slot].size());
-        p.net.out += thumbnails[slot];
+        p.net.sendLine("ICON",slot,root.thumbnails[slot].size());
+        p.net.out += root.thumbnails[slot];
     }
     std::string lastTriangles;
     void sendModel(Peer& p) {
@@ -659,11 +703,14 @@ class Server {
         while (std::getline(diagnostics,text)) console.log(text);
         if (update.empty()) return;
         if (cfg.critters!=oldWild || cfg.growth!=oldGrowth) {
-            wildlife.reset(cfg.critters);
-            for (auto& p:players) if (p.ready && p.watchesWild) wildlife.subscribe(p);
+            eachWorld([&](Server& s) {
+                if (s.world.planet.lunar) return;
+                s.wildlife.reset(cfg.critters);
+                for (auto& p:s.players) if (p.ready && p.watchesWild) s.wildlife.subscribe(p);
+            });
         }
         if (cfg.growth!=oldGrowth) {
-            auto& rules=world.planet.foliageRules;
+            auto& rules=cfg.planet.foliageRules;
             rules.clear();
             std::istringstream data(cfg.growth);
             for (std::string line; std::getline(data,line) && rules.size()<materialCount;) {
@@ -673,25 +720,33 @@ class Server {
                 row>>r.silhouette;
                 if (r.assignLayer(rules.size())) rules.push_back(std::move(r));
             }
-            cfg.planet.foliageRules=rules;
-            for (auto& p:players) if (p.ready && p.watchesWild) sendGrowth(p);
+
+            eachWorld([&](Server& s) {
+                if (s.world.planet.lunar) return;
+                s.world.planet.foliageRules=rules;
+                for (auto& p:s.players) if (p.ready && p.watchesWild) s.sendGrowth(p);
+            });
         }
         for (int slot=0; slot<materialCount; ++slot) {
             auto icon=cfg.payload(slot,true);
             if (icon==thumbnails[slot]) continue;
             thumbnails[slot]=std::move(icon);
-            for (auto& peer : players)
-                if (peer.ready && peer.previewSlot>slot) sendIcon(peer,slot);
+            eachWorld([&](Server& s) {
+                for (auto& peer : s.players)
+                    if (peer.ready && peer.previewSlot>slot) sendIcon(peer,slot);
+            });
         }
         auto tris = std::move(lastTriangles);
         lastTriangles = cfg.triangles;
         if (oldTool != cfg.tool || oldPalette != cfg.palette || tris != cfg.triangles) {
-            for (auto& peer : players) {
-                if (!peer.ready) continue;
-                peer.net.sendLine("TOOLS", cfg.palette, cfg.tool);
-                sendModel(peer);
-                peer.net.sendLine("TOOLS_READY");
-            }
+            eachWorld([&](Server& s) {
+                for (auto& peer : s.players) {
+                    if (!peer.ready) continue;
+                    peer.net.sendLine("TOOLS", cfg.palette, cfg.tool);
+                    sendModel(peer);
+                    peer.net.sendLine("TOOLS_READY");
+                }
+            });
         }
         std::istringstream rows(update);
         std::string row;
@@ -699,9 +754,11 @@ class Server {
         auto previous=grabbable;
         grabbable=row.size()>7 ? row.substr(7) : "";
         if (grabbable!=previous)
-            for (auto& peer:players)
-                if (peer.ready && peer.watchesMotion)
-                    peer.net.sendLine("XRGRAB",grabbable);
+            eachWorld([&](Server& s) {
+                for (auto& peer:s.players)
+                    if (peer.ready && peer.watchesMotion)
+                        peer.net.sendLine("XRGRAB",grabbable);
+            });
         while (std::getline(rows, row)) {
             std::istringstream fields(row);
             int slot;
@@ -718,25 +775,31 @@ class Server {
             a.ready = a.bytes > 0;
             a.city = RegionIndex::cityModel(a.kind,payloads[slot]);
             if (vehicle(slot))
-                for (auto& peer:players)
-                    if (peer.vehicleId) {
-                        auto* mount=hull(world.blocks,peer.vehicleId);
-                        if (mount && mount->finish/2==slot) leaveVehicle(peer);
-                    }
+                eachWorld([&](Server& s) {
+                    for (auto& peer:s.players)
+                        if (peer.vehicleId) {
+                            auto* mount=hull(s.world.blocks,peer.vehicleId);
+                            if (mount && mount->finish/2==slot) s.leaveVehicle(peer);
+                        }
+                });
             assets[slot] = a;
             catalog[slot] = row;
-            for (auto& p : players) {
-                p.offsets[slot] = 0;
-                p.requested[slot] = false;
-                if (p.ready)
-                    p.net.sendLine("ASSET", row);
-            }
+            eachWorld([&](Server& s) {
+                for (auto& p : s.players) {
+                    p.offsets[slot] = 0;
+                    p.requested[slot] = false;
+                    if (p.ready)
+                        p.net.sendLine("ASSET", row);
+                }
+            });
         }
-        // Pack changes can alter bounds, classification or visibility range.
-        ++world.revision;
-        world.regions.rebuild(world.blocks);
-        for (auto& p : players) if (p.ready)
-            p.stream.refresh(world.regions,p.net,p.body.foot);
+        eachWorld([&](Server& s) {
+            // Pack changes can alter bounds, classification or visibility range.
+            ++s.world.revision;
+            s.world.regions.rebuild(s.world.blocks);
+            for (auto& p : s.players) if (p.ready)
+                p.stream.refresh(s.world.regions,p.net,p.body.foot);
+        });
     }
     void sendVisuals(Peer& p) {
         // Bound the queue for slow connections. Control messages and positions
@@ -749,7 +812,7 @@ class Server {
             const int slot=tv+i%(materialCount-tv);
             if (!p.requested[slot] || p.stream.local[slot]!=(i<materialCount-tv)) continue;
             size_t& pos=p.offsets[slot];
-            const auto& bytes=payloads[slot];
+            const auto& bytes=root.payloads[slot];
             while (pos<bytes.size() && p.net.out.size()+header<budget) {
                 size_t room=budget-p.net.out.size()-header;
                 size_t length=std::min({size_t(32768),bytes.size()-pos,room});
@@ -763,8 +826,8 @@ class Server {
         if (p.previewSlot<0 || p.previewSlot>=materialCount) return;
         while (p.previewSlot<materialCount) {
             int slot=p.previewSlot;
-            if (!thumbnails[slot].empty()) {
-                if (p.net.out.size()+header+thumbnails[slot].size()>budget) break;
+            if (!root.thumbnails[slot].empty()) {
+                if (p.net.out.size()+header+root.thumbnails[slot].size()>budget) break;
                 sendIcon(p,slot);
             }
             ++p.previewSlot;
@@ -783,6 +846,7 @@ class Server {
         p.net.sendLine("FLIGHT", p.admin, p.flying, canFly(p), canTeleport(p));
     }
     void refreshAdmins() {
+        if (this!=&root) return root.refreshAdmins();
         bool oldFly = cfg.allowFlight, oldTeleport = cfg.allowTeleport;
         cfg.permissions();
         std::istringstream file(cfg.adminNames());
@@ -791,20 +855,22 @@ class Server {
         while (file >> name)
             if (validName(name))
                 admins.insert(name);
-        for (auto& peer : players) {
-            if (!peer.ready)
-                continue;
-            bool allowed = admins.count(peer.name) != 0;
-            if (allowed == peer.admin && oldFly == cfg.allowFlight && oldTeleport == cfg.allowTeleport)
-                continue;
-            peer.admin = allowed;
-            if (!canFly(peer) && peer.flying) {
-                peer.flying = false;
-                peer.checkFloor = true;
+        eachWorld([&](Server& s) {
+            for (auto& peer : s.players) {
+                if (!peer.ready)
+                    continue;
+                bool allowed = admins.count(peer.name) != 0;
+                if (allowed == peer.admin && oldFly == cfg.allowFlight && oldTeleport == cfg.allowTeleport)
+                    continue;
+                peer.admin = allowed;
+                if (!canFly(peer) && peer.flying) {
+                    peer.flying = false;
+                    peer.checkFloor = true;
+                }
+                permissions(peer);
+                s.announceTerrainMarks(peer);
             }
-            permissions(peer);
-            announceTerrainMarks(peer);
-        }
+        });
     }
     void presence(const Peer& p, bool joined) {
         const char* action=joined ? "joined" : "left";
@@ -813,14 +879,21 @@ class Server {
                 peer.net.sendLine("PRESENCE",p.label,action);
         console.log(p.label+" "+action+".");
     }
+    void sendSystem(Peer& p) {
+        if (!p.systemCapable) return;
+        const Planet& homePlanet=root.world.planet;
+        p.net.sendLine("SYSTEM",homePlanet.seed,int(homePlanet.radius),world.planet.bodyIndex,
+                       homePlanet.allBiomes,homePlanet.ocean);
+    }
     void join(Peer& p) {
         p.body = world.arrival(p.name, entropy());
         p.stand();
         p.ready = true;
         p.admin = admins.count(p.name) != 0;
+        sendSystem(p);
         // A new height function needs an explicit handshake. Older clients
         // reject this greeting before predicting movement on the wrong ground.
-        p.net.sendLine(world.planet.weathered ? "WELCOME_RELIEF3" : world.planet.regional ? "WELCOME_BASIN" :
+        p.net.sendLine(world.planet.basinRanges() ? "WELCOME_RANGES3" : world.planet.groupedRanges() ? "WELCOME_RANGES2" : world.planet.weathered ? "WELCOME_RELIEF3" : world.planet.regional ? "WELCOME_BASIN" :
                        world.planet.earlyRelief ? "WELCOME_RELIEF" : world.planet.basin ? "WELCOME_RELIEF2" : "WELCOME", protocol,
                        world.planet.seed, world.planet.radius, world.planet.walk, world.planet.sprint,
                        p.body.foot, p.body.axes.x, cfg.tool);
@@ -927,7 +1000,7 @@ class Server {
     void sculpt(Peer& p, TerrainTool tool, Vec point, double radius, uint32_t stroke, std::optional<Vec> camera) {
         if (!p.terrain.ready || p.vehicleId || p.last-p.action < std::chrono::milliseconds(85) ||
             (tool == TerrainTool::Clear && !p.terrain.clearCapable) ||
-            !validTerrainBrush(tool,radius) || !(fabs(point.length()-world.planet.radius) < 500.)) return;
+            !validTerrainBrush(tool,radius) || !(fabs(point.length()-world.planet.radius) < world.planet.altitudeLimit())) return;
         p.action = p.last;
         if (!cfg.enabled || !cfg.allowClear)
             return p.net.sendLine("NOTE", "Terrain editing is disabled.");
@@ -1321,8 +1394,8 @@ class Server {
         }
         p.net.sendLine("ENV", world.planet.hour, world.planet.dayMinutes, world.planet.weather, zones.str());
     }
-    void snapshot(Peer& p) {
-        if (!world.fronts.empty()) sendEnvironment(p);
+    void snapshot(Peer& p,bool transfer=false) {
+        if (transfer || !world.fronts.empty()) sendEnvironment(p);
         p.terrainMarksSent = false;
         announceTerrainMarks(p);
         for (const auto& entry : world.journal.landmarks)
@@ -1343,27 +1416,151 @@ class Server {
         if (batch) p.net.out += '\n';
         p.net.sendLine("READY");
     }
-    void switchSeed(Peer& actor, uint32_t next, const std::string& name) {
+    uint32_t nextTransition() {
+        if (!++root.transition) ++root.transition;
+        return root.transition;
+    }
+    void enterWorld(Peer& peer,const Body& site,uint32_t token,bool transfer) {
+        peer.sync = token;
+        peer.watchesSpawn = false;
+        peer.watchesTeleport = false;
+        peer.terrain = {};
+        peer.flattenStroke.reset();
+        peer.mapRevision = 0;
+        peer.seenLights.clear();
+        peer.body = site;
+        peer.stand();
+        peer.history.clear();
+        peer.watchesWild=false;
+        peer.seenWild.clear();
+        peer.vehicleMoved=false;
+        peer.checkFloor = true;
+        peer.flying = false;
+        peer.seq = 0;
+        peer.stride = peer.yaw = peer.pitch = peer.idle = 0;
+        peer.credit = 15;
+        peer.pushed=false;
+        peer.last=Clock::now();
+        peer.lastTravel=transfer ? peer.last : Clock::time_point{};
+        sendSystem(peer);
+        peer.net.sendLine(world.planet.basinRanges() ? "PLANET_RANGES3" : world.planet.groupedRanges() ? "PLANET_RANGES2" : world.planet.weathered ? "PLANET_RELIEF3" : world.planet.regional ? "PLANET_BASIN" :
+                          world.planet.earlyRelief ? "PLANET_RELIEF" : world.planet.basin ? "PLANET_RELIEF2" : "PLANET", token, world.planet.seed,
+                          peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name), world.planet.climate, int(world.planet.radius));
+        snapshot(peer,peer.systemCapable);
+    }
+    Server(Server& host,int index)
+        : cfg(host.cfg),world(bodyPlanet(host.cfg.planet,index)),console(host.console),root(host) {
+        world.load();
+        world.planet.hour=root.world.planet.hour;
+        world.planet.dayMinutes=root.world.planet.dayMinutes;
+        if (!world.planet.lunar) wildlife.reset(cfg.critters);
+    }
+    Server& destinationServer(int index) {
+        if (!index) return root;
+        auto& children=root.satellites;
+        auto found=children.find(index);
+        if (found!=children.end()) return *found->second;
+        // Insert only once loading (including journal validation) succeeds.
+        auto child=std::unique_ptr<Server>(new Server(root,index));
+        return *children.emplace(index,std::move(child)).first->second;
+    }
+    void transferPlayers() {
+        // No splices during network reads or player iteration in a simulation.
+        // Pending input is drained by the SYNC barrier on the destination.
+        for (auto it=players.begin();it!=players.end();) {
+            auto current=it++;
+            Peer& peer=*current;
+            const int index=peer.pendingOrbit;
+            if (index<0) continue;
+            peer.pendingOrbit=-1;
+            if (!canTeleport(peer)) {
+                peer.net.sendLine("WORLD_ERROR","Permission to teleport is required.");
+                continue;
+            }
+            const bool gas=systemSpec(root.world.planet).bodies[index].kind==2;
+            Server* target=nullptr;
+            Body site;
+            try {
+                target=&destinationServer(gas ? 0 : index);
+                if (peer.landing) {
+                    auto landing=target->mapSite(peer.landing->first,peer.landing->second);
+                    if (!landing) {
+                        peer.net.sendLine("WORLD_ERROR","The arrival point is occupied.");
+                        continue;
+                    }
+                    site=*landing;
+                } else site=target->world.arrival(gas ? "" : peer.name,entropy());
+            } catch (const std::exception& e) {
+                console.log(std::string("Could not load destination: ")+e.what());
+                peer.net.sendLine("WORLD_ERROR","Could not load this destination.");
+                continue;
+            }
+            leaveVehicle(peer);
+            world.journal.remember(peer.name,peer.body);
+            if (!world.journal.flush() || !saveVehicles()) {
+                peer.net.sendLine("WORLD_ERROR","Could not save your current location.");
+                continue;
+            }
+            if (target!=this) {
+                presence(peer,false);
+                target->players.splice(target->players.end(),players,current);
+            }
+            peer.landing.reset();
+            target->enterWorld(peer,site,nextTransition(),true);
+            target->world.journal.remember(peer.name,site);
+            target->world.journal.flush();
+            if (target!=this) target->presence(peer,true);
+            if (gas) peer.net.sendLine("NOTE","Lost in the gas giant. Respawned at home.");
+        }
+    }
+    bool saveSystem() {
+        bool ok=true;
+        eachWorld([&](Server& s){ if (!s.savePositions()) ok=false; });
+        return ok;
+    }
+    void broadcastClock() {
+        eachWorld([&](Server& s){
+            s.world.planet.dayMinutes=world.planet.dayMinutes;
+            s.world.planet.hour=world.planet.hour;
+            for (auto& p:s.players) if (p.ready) s.sendEnvironment(p);
+        });
+    }
+    void switchPlanet(Peer& actor, uint32_t next, const std::string& name, int radius, bool all) {
         auto fail = [&](const char* text) { actor.net.sendLine("WORLD_ERROR", text); };
+        if (&root!=this) return fail("Return home before regenerating the system.");
+        if (population()!=players.size()) return fail("All players must be home before regenerating.");
+        for (const auto& p:players) {
+            if (p.pendingOrbit>=0 || p.sync) return fail("Wait for travel to finish.");
+            if (!all && p.ready && !p.systemCapable) return fail("Some players need a newer client.");
+        }
         if (!validWorldName(name)) return fail("Invalid world name.");
         if (name!=cfg.name && fs::exists(home().parent_path()/"worlds"/name))
             return fail("That world name is already in use.");
-        if (next == world.planet.seed)
-            return fail("Choose a different seed.");
+        const bool same=next==world.planet.seed && radius==world.planet.radius && all==world.planet.allBiomes;
+        if (radius<minPlanetRadius || (!same && radius>maxNewRadius))
+            return fail("Choose a supported planet size.");
+        if (same && name==cfg.name)
+            return fail("Choose a different seed, size or biome setting.");
         if (Clock::now() - lastSwitch < std::chrono::seconds(2))
             return fail("Wait a moment before switching planets.");
         lastSwitch = Clock::now();
-        if (!savePositions())
+        if (!saveSystem())
             return fail("Could not save player positions.");
         // Build the complete replacement before changing the live world.
         // Never truncate a previous planet or apply late edits to a new seed.
         try {
-            auto settings = world.planet;
-            settings.seed = next;
-            settings.climate = cfg.planet.climate;
-            settings.basin = cfg.planet.basin;
-            settings.weathered = cfg.planet.weathered;
+            // Restricted-biome homes force modern terrain options. Restore
+            // the host's YAML defaults when switching back to all biomes.
+            auto settings=cfg.homeDefaults;
+            settings.foliageRules=cfg.planet.foliageRules;
+            settings.seed=next;
+            settings.radius=radius;
+            settings.allBiomes=all;
+            settings=bodyPlanet(settings,0);
             WorldState candidate(settings);
+            candidate.planet.hour=world.planet.hour;
+            candidate.planet.dayMinutes=world.planet.dayMinutes;
+            if (all && world.planet.allBiomes) candidate.planet.weather=world.planet.weather;
             candidate.load();
             std::map<uint32_t, Body> arrivals;
             for (auto& peer : players)
@@ -1371,7 +1568,7 @@ class Server {
                     arrivals[peer.id] = candidate.arrival(peer.name, entropy());
             // Windows will not rename a directory held as the working directory.
             fs::current_path(home());
-            bool saved = cfg.saveSeed(world.planet.seed,next,name);
+            bool saved = cfg.saveSeed(world.planet.seed,next,name,radius,all);
             fs::current_path(home().parent_path()/"worlds"/cfg.name);
             if (!saved)
                 return fail("Check world.yaml for changes or write errors.");
@@ -1380,37 +1577,11 @@ class Server {
             pendingParking.clear();
             coasting.clear();
             coastSteps=0;
-            cfg.planet.seed = next;
-            ++transition;
-            if (!transition)
-                ++transition;
-            for (auto& peer : players) {
-                if (!peer.ready)
-                    continue;
-                peer.sync = transition;
-                peer.watchesSpawn = false;
-                peer.watchesTeleport = false;
-                peer.terrain = {};
-                peer.flattenStroke.reset();
-                peer.mapRevision = 0;
-                peer.seenLights.clear();
-                peer.body = arrivals.at(peer.id);
-                peer.stand();
-                peer.history.clear();
-                peer.watchesWild=false;
-                peer.seenWild.clear();
-                peer.vehicleMoved=false;
-                peer.checkFloor = true;
-                peer.flying = false;
-                peer.seq = 0;
-                peer.stride = peer.yaw = peer.pitch = peer.idle = 0;
-                peer.credit = 15;
-                peer.lastTravel = {};
-                peer.net.sendLine(world.planet.weathered ? "PLANET_RELIEF3" : world.planet.regional ? "PLANET_BASIN" :
-                                  world.planet.earlyRelief ? "PLANET_RELIEF" : world.planet.basin ? "PLANET_RELIEF2" : "PLANET", transition, next,
-                                  peer.body.foot, peer.body.axes.x, world.planet.continents, std::quoted(cfg.name), world.planet.climate);
-                snapshot(peer);
-            }
+            satellites.clear();
+            cfg.planet=std::move(settings);
+            const auto token=nextTransition();
+            for (auto& peer:players) if (peer.ready)
+                enterWorld(peer,arrivals.at(peer.id),token,false);
             console.log(actor.label + " switched to seed " + std::to_string(next));
         } catch (const std::exception& e) {
             console.log(std::string("Could not load seed: ") + e.what());
@@ -1420,6 +1591,7 @@ class Server {
     // The host console is trusted, including when the list starts empty.
     // In-game calls arrive here only after administer checks live permissions.
     void adminCommand(std::istringstream& input, Peer* caller = nullptr) {
+        if (this!=&root) return root.adminCommand(input,caller);
         auto reply = [&](const std::string& text) {
             if (caller) caller->net.sendLine("NOTE", text);
             else console.log(text);
@@ -1462,10 +1634,9 @@ class Server {
             !(input >> name) || !validName(name) || input >> extra)
             return reply("Usage: /admin list, /admin set Name, /admin remove Name, /admin teleport [on|off]");
         if (grant) {
-            for (const auto& peer : players) {
-                if (!peer.ready || _stricmp(peer.label.c_str(),name.c_str())!=0) continue;
-                if (peer.name.empty()) return reply("Guests must choose a username first.");
-                if (peer.name != name) return reply("Names are case-sensitive. Use " + peer.name + ".");
+            if (const Peer* peer=activeName(name)) {
+                if (peer->name.empty()) return reply("Guests must choose a username first.");
+                if (peer->name!=name) return reply("Names are case-sensitive. Use "+peer->name+".");
             }
         }
         if (admins.count(name) == size_t(grant))
@@ -1535,9 +1706,28 @@ class Server {
             else {
                 std::string name=cfg.name;
                 input >> std::ws;
-                if (!input.eof() && (!(input >> std::quoted(name)) || input >> extra))
-                    return p.net.sendLine("WORLD_ERROR","Invalid world name.");
-                switchSeed(p, uint32_t(next),name);
+                int radius = int(world.planet.radius);
+                int all=world.planet.allBiomes;
+                if (!input.eof()) {
+                    if (!(input >> std::quoted(name)))
+                        return p.net.sendLine("WORLD_ERROR","Invalid world name.");
+                    // Seed-only clients omit both radii. Compare both parts of
+                    // the save key before applying a newer client's selection.
+                    input >> std::ws;
+                    if (!input.eof()) {
+                        int expected;
+                        if (!(input>>expected>>radius) || expected!=world.planet.radius)
+                            return p.net.sendLine("WORLD_ERROR","Invalid size or planet changed.");
+                        input>>std::ws;
+                        if (!input.eof()) {
+                            int expectedAll;
+                            if (!p.systemCapable || !(input>>expectedAll>>all) || input>>extra ||
+                                expectedAll!=int(world.planet.allBiomes) || all<0 || all>1)
+                                return p.net.sendLine("WORLD_ERROR","Invalid biome setting or planet changed.");
+                        }
+                    }
+                }
+                switchPlanet(p,uint32_t(next),name,radius,all!=0);
             }
             return;
         }
@@ -1548,6 +1738,8 @@ class Server {
             return;
         }
         auto& planet = world.planet;
+        if (weather>=0 && !climateProfile(planet).allows(weather))
+            return p.net.sendLine("WORLD_ERROR","That weather is unavailable on this world.");
         double elapsed = seconds();
         double hour = minute < 0 ? localHour(planet,elapsed,p.body.foot) : minute/60.;
         // The clock describes the sun over the prime meridian. A time entered
@@ -1560,9 +1752,9 @@ class Server {
             planet.hour = 0.;
             planet.hour = wrapHour(hour-localHour(planet,elapsed,p.body.foot));
         }
-        if (weather >= 0) setWeather(planet,world.fronts,p.body.foot,weather,elapsed);
-        for (auto& peer : players)
-            if (peer.ready) sendEnvironment(peer);
+        if (weather>=0 && !planet.lunar) setWeather(planet,world.fronts,p.body.foot,weather,elapsed);
+        if (minute>=0) broadcastClock();
+        else for (auto& peer:players) if (peer.ready) sendEnvironment(peer);
         p.net.sendLine("WORLD_OK");
         console.log(p.label + " set time to " + std::to_string(int(hour)) +
                     (int(hour*60)%60 < 10 ? ":0" : ":") + std::to_string(int(hour*60)%60) +
@@ -1599,17 +1791,18 @@ class Server {
                 return false;
             // Admission is serialized on the simulation thread. Preserve
             // exact spelling for saves and admin rights, fold it only here.
-            auto occupied = [&](const std::string& label) {
-                for (const auto& other : players)
-                    if (other.ready && _stricmp(other.label.c_str(), label.c_str()) == 0)
-                        return true;
-                return false;
-            };
             if (s >> p.name) {
-                std::string extra;
-                if (!validName(p.name) || s >> extra)
-                    return false;
-                if (occupied(p.name)) {
+                std::string capability,extra;
+                if (s>>capability) {
+                    if (capability!="SYSTEM" || s>>extra) return false;
+                    p.systemCapable=true;
+                    if (p.name=="-") p.name.clear();
+                }
+            }
+            if (!p.systemCapable && !world.planet.allBiomes) return false;
+            if (!p.name.empty()) {
+                if (!validName(p.name)) return false;
+                if (activeName(p.name)) {
                     p.net.sendLine("BUSY");
                     p.disconnectAfter = Clock::now();
                     return true;
@@ -1620,7 +1813,7 @@ class Server {
                 int number = 0;
                 do {
                     p.label = "Guest_" + std::to_string(++number);
-                } while (occupied(p.label));
+                } while (activeName(p.label));
             }
             join(p);
             return true;
@@ -1631,11 +1824,38 @@ class Server {
                 p.sync = 0;
             return true;
         }
+        if (kind=="ORBIT") {
+            int64_t seed;
+            int index;
+            std::string extra;
+            if (!p.systemCapable || !canTeleport(p))
+                p.net.sendLine("WORLD_ERROR","Permission to teleport is required.");
+            else if (!(s>>seed>>index) || seed!=root.world.planet.seed ||
+                     index<0 || index>=systemSpec(root.world.planet).count || index==world.planet.bodyIndex)
+                p.net.sendLine("WORLD_ERROR","Invalid destination or system changed.");
+            else if (p.last-p.lastTravel<std::chrono::milliseconds(500))
+                p.net.sendLine("WORLD_ERROR","Wait a moment before traveling again.");
+            else {
+                p.landing.reset();
+                if (!(s>>std::ws).eof()) {
+                    double x,y;
+                    if (!(s>>x>>y) || s>>extra || !(x>=0. && x<=1. && y>=0. && y<=1.) ||
+                        systemSpec(root.world.planet).bodies[index].kind==2) {
+                        p.net.sendLine("WORLD_ERROR","Invalid landing location.");
+                        return true;
+                    }
+                    p.landing={{x,y}};
+                }
+                p.pendingOrbit=index;
+                p.lastTravel=p.last;
+            }
+            return true;
+        }
         if (kind == "XRPOSE") {
             std::string packet, extra;
             if (!(s>>packet) || s>>extra) return true;
             if (packet=="ON") {
-                if (!p.watchesMotion && !grabbable.empty()) p.net.sendLine("XRGRAB",grabbable);
+                if (!p.watchesMotion && !root.grabbable.empty()) p.net.sendLine("XRGRAB",root.grabbable);
                 p.watchesMotion=true;
                 return true;
             }
@@ -1719,20 +1939,8 @@ class Server {
                 return true;
             }
             p.lastTravel = Clock::now();
-            constexpr double pi = 3.141592653589793;
-            double lon = (x - .5) * 2 * pi, theta = y * pi;
-            Vec up{sin(theta) * cos(lon), cos(theta), sin(theta) * sin(lon)};
-            const auto& planet = world.planet;
-            double level = walkRadius(planet, up);
-            if (planet.ocean)
-                level = std::max(level, planet.radius);
-            Body site{northFrame(up), up * level};
-            for (int n = 0; n < 48 && world.blocked(site.foot); ++n)
-                site.foot = site.foot + up * .25;
-            if (world.blocked(site.foot))
-                p.net.sendLine("NOTE", "The arrival point is occupied.");
-            else
-                arrive(p, site, "Teleported");
+            if (auto site=mapSite(x,y)) arrive(p,*site,"Teleported");
+            else p.net.sendLine("NOTE","The arrival point is occupied.");
             return true;
         }
         if (kind == "GO" || kind == "SAVE") {
@@ -1752,7 +1960,10 @@ class Server {
                 std::string capability;
                 p.watchesFish=bool(s>>capability) && capability=="FISH";
                 p.watchesBiomes=p.watchesFish && bool(s>>capability) && capability=="BIOMES";
-                wildlife.subscribe(p);
+                if (world.planet.lunar) {
+                    p.watchesWild=true;
+                    p.net.sendLine("WILD_RESET");
+                } else wildlife.subscribe(p);
                 sendGrowth(p);
             }
             return true;
@@ -2168,8 +2379,154 @@ class Server {
         return false;
     }
 
+    void stepWorld(Clock::time_point now,double steps,bool advertise,bool persist) {
+        advanceCoasting(steps);
+        if (!world.planet.lunar && !players.empty())
+            wildlife.tickNear(seconds(),world.planet,world.blocks,players,world.save.cleared);
+        if (advertise) {
+            // Send only explicit light changes on cars the observer has
+            // loaded. New arrivals also see an already moving driver's lights.
+            for (auto& observer : players) if (observer.ready) {
+                for (auto& driver : players)
+                    if (driver.vehicleId && driver.headlights>=0 && observer.stream.contains(driver.vehicleId)) {
+                        auto [it,fresh]=observer.seenLights.try_emplace(driver.vehicleId,driver.headlights);
+                        if (fresh || it->second!=driver.headlights) {
+                            it->second=driver.headlights;
+                            observer.net.sendLine("LIGHTS",driver.vehicleId,driver.headlights);
+                        }
+                    }
+                for (auto it=observer.seenLights.begin();it!=observer.seenLights.end();) {
+                    if (!observer.stream.contains(it->first)) it=observer.seenLights.erase(it);
+                    else if (std::none_of(players.begin(),players.end(),
+                             [&](const Peer& d){return d.vehicleId==it->first && d.headlights>=0;})) {
+                        observer.net.sendLine("LIGHTS",it->first,-1);
+                        it=observer.seenLights.erase(it);
+                    } else ++it;
+                }
+            }
+            for (auto& p : players)
+                if (p.seatId && !p.vehicleId && !nearbySeat(p.body.foot,world.blocks,p.seatId).id) p.stand();
+            for (auto& player : players)
+                if (world.planet.avatars && player.ready) {
+                    for (auto& other : players)
+                        if (other.ready && other.id != player.id &&
+                            (other.body.foot - player.body.foot).length2() < 180. * 180.) {
+                            std::string gear;
+                            if (player.wardrobeCapable)
+                                gear = std::to_string(visitorGear(other.outfit, other.wardrobe) |
+                                    (uint64_t(player.styleCapable ? other.look.code() : 0) << appearanceShift));
+                            else if (player.wearCapable || player.flashCapable)
+                                gear = std::to_string(player.flashCapable ? other.outfit : other.outfit&63);
+                            if (player.flashCapable) {
+                                gear += other.flash ? " 1 " : " 0 ";
+                                gear += std::to_string(other.posture);
+                                if (other.seatId) gear += " " + std::to_string(other.seatId);
+                                if (other.vehicleSeat) gear += " " + std::to_string(other.vehicleSeat);
+                                // Only standing poses need a swim flag. A flying player
+                                // or someone launching out of the water can be submerged.
+                                if (player.swimCapable && !other.posture)
+                                    gear += (!other.vehicleId && !other.flying && other.body.swimming(world.planet))
+                                        ? " 1" : " 0";
+                                if (player.swimCapable && !other.posture && other.dance)
+                                    gear += " " + std::to_string(other.dance);
+                            }
+                            player.net.sendLine("VISITOR", other.id, other.body.foot,
+                                                other.vehicleId && (!other.inCar || other.vehicleSeat) ? other.body.axes.forward(0.) :
+                                                    other.body.axes.forward(other.yaw, other.pitch), other.stride,
+                                                other.label, gear);
+                        }
+                }
+        }
+        if (persist) {
+            for (auto& player : players)
+                if (player.ready)
+                    world.journal.remember(player.name, dismountedPosition(player));
+            saveVehicles();
+            world.journal.flush();
+        }
+        players.remove_if([&](Peer& p) {
+            p.credit = std::min(30., p.credit + steps);
+            // 50 voice packets per second with up to 120 ms of network jitter.
+            p.motionCredit = std::min(3., p.motionCredit + steps * tick * 25.);
+            p.voiceCredit = std::min(6., p.voiceCredit + steps * tick * 50.);
+            bool moved = false;
+            // Use the same bounded queue while a join snapshot drains across ticks.
+            constexpr size_t snapshotLimit=8 * 1024 * 1024;
+            bool ok = p.net.pump(snapshotLimit) && now - p.last < std::chrono::seconds(p.ready ? 30 : 6);
+            std::string line;
+            // First connection to a full catalogue can enqueue over 100 FETCH
+            // requests at once. Keep the per-pass budget and service any
+            // remaining complete lines on the next pass of the server loop.
+            for (int n = 0; n < 100 && ok && !p.disconnectAfter && p.pendingOrbit<0 && p.net.line(line); ++n)
+                ok = message(p, line, moved);
+            // Clients predict active ticks. Take over gravity if input stops,
+            // including while a menu is open or another player removes a floor.
+            p.idle = moved ? 0. : std::min(12., p.idle + steps);
+            if (ok && p.ready && !p.sync && !moved && !p.flying && !p.vehicleId && !p.body.swimming(world.planet) &&
+                (p.checkFloor || p.body.jumpBuffer || p.body.velocity.length2() > 0)) {
+                while (p.idle >= 7. && p.credit >= 1.) {
+                    Vec before = p.body.foot;
+                    move(p.body, {}, world.planet, world.blocks);
+                    p.checkFloor = false;
+                    p.idle -= 1.;
+                    if ((before - p.body.foot).length2() > 1.e-16) {
+                        moved = true;
+                        p.credit -= 1.;
+                    }
+                    if (!p.body.velocity.length2())
+                        break;
+                }
+            }
+            // Finish a jump or rollover even when the driver opens a
+            // menu or misses a packet. Charge the same movement budget.
+            if (ok && p.ready && !p.sync && !moved && !p.vehicleSeat) {
+                // After a brief input gap a rolling car coasts to a stop.
+                // Keep the same budget as client movement for catch-up.
+                while (p.inCar && (p.inFlight() || p.body.velocity.length2()>0. ||
+                       wheelSlip(p.body.carMotion.pitch,p.body.carMotion.roll)>.15) &&
+                       p.idle>=(p.inFlight() ? 7. : 11.) && p.credit>=1.) {
+                    --p.idle;
+                    --p.credit;
+                    vehicleTick(p,hull(world.blocks,p.vehicleId),{});
+                    moved=true;
+                }
+            }
+            if (p.vehicleMoved && now-p.lastVehicleUpdate>=std::chrono::milliseconds(65)) sendVehicle(p);
+            if (ok && (moved || p.pushed)) {
+                if (p.inCar) {
+                    const auto& motion=p.body.carMotion;
+                    p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,
+                        p.vehicleId,p.vehicleSeat,motion.airTicks,motion.tipTicks,motion.pitch,motion.roll);
+                } else if (p.vehicleSeat)
+                    p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,p.vehicleId,p.vehicleSeat);
+                else if (p.vehicleId)
+                    p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,p.vehicleId);
+                else
+                    p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity,
+                                   p.body.jumpGrace, p.body.jumpBuffer);
+                p.pushed = false;
+            }
+            if (ok) {
+                if (p.ready) {
+                    p.terrain.pump(world.terrain,p.net);
+                    p.stream.pump(world.regions,p.net,p.body.foot);
+                }
+                if (!p.disconnectAfter) sendVisuals(p);
+                // The initial catalogue and cleared-plant IDs still share this queue.
+                ok = p.net.pump(snapshotLimit) &&
+                     !(p.disconnectAfter && now >= *p.disconnectAfter && p.net.out.empty());
+            }
+            if (!ok && p.ready) {
+                leaveVehicle(p);
+                world.journal.remember(p.name, p.body);
+                world.journal.flush();
+                presence(p,false);
+            }
+            return !ok;
+        });
+    }
 public:
-    Server(Console& output, AssetHost& config) : cfg(config), console(output) {}
+    Server(Console& output, AssetHost& config) : cfg(config), console(output),root(*this) {}
     bool start() {
         listener.listenOn(cfg.bind, cfg.port);
         refreshAdmins();
@@ -2177,13 +2534,16 @@ public:
         world.load();
         auto status = [&]() {
             std::string names;
-            for (auto& p : players)
-                if (p.ready) names += (names.empty() ? "" : ", ") + p.label;
+            eachWorld([&](Server& s) {
+                for (auto& p:s.players) if (p.ready)
+                    names+=(names.empty() ? "" : ", ")+p.label+
+                           (s.world.planet.bodyIndex ? " (body "+std::to_string(s.world.planet.bodyIndex)+")" : "");
+            });
             console.log(cfg.name + "   |   Seed " + std::to_string(world.planet.seed) + "   |   " +
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.21.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.22.0 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         status();
         bool restart = false;
         auto previous = Clock::now(), seen = previous, saved = previous, lastAdmins = previous;
@@ -2200,10 +2560,10 @@ public:
                 p.dayMinutes = cmd == "clock pause" ? 0. : normalDay;
                 p.hour = 0.;
                 p.hour = wrapHour(current-hourAt(p,t));
-                for (auto& peer : players) if (peer.ready) sendEnvironment(peer);
+                broadcastClock();
                 console.log(p.dayMinutes ? "Clock running." : "Clock paused.");
             } else if (cmd == "quit" || cmd == "restart") {
-                if (savePositions()) {
+                if (saveSystem()) {
                     restart = cmd == "restart";
                     break;
                 }
@@ -2211,20 +2571,18 @@ public:
             }
             auto now = Clock::now();
             if (now - lastAdmins > std::chrono::seconds(1)) {
-                pruneForecasts(world.fronts,seconds());
+                eachWorld([&](Server& s){ pruneForecasts(s.world.fronts,seconds()); });
                 refreshAdmins();
                 refreshAssets();
                 lastAdmins = now;
             }
             double steps = std::chrono::duration<double>(now - previous).count() / tick;
             previous = now;
-            advanceCoasting(steps);
-            wildlife.tickNear(seconds(),world.planet,world.blocks,players,world.save.cleared);
             sockaddr_in address{};
             int size = sizeof address;
             SOCKET s = accept(listener.sock, (sockaddr*)&address, &size);
             if (s != INVALID_SOCKET) {
-                if (players.size() >= size_t(cfg.maxPlayers))
+                if (population() >= size_t(cfg.maxPlayers))
                     closesocket(s);
                 else {
                     Peer& p = players.emplace_back();
@@ -2233,159 +2591,24 @@ public:
                     // Report a connection once the handshake succeeds.
                 }
             }
-            if (now - seen > std::chrono::milliseconds(112)) {
-                seen = now;
-                // Send only explicit light changes on cars the observer has
-                // loaded. New arrivals also see an already moving driver's lights.
-                for (auto& observer : players) if (observer.ready) {
-                    for (auto& driver : players)
-                        if (driver.vehicleId && driver.headlights>=0 && observer.stream.contains(driver.vehicleId)) {
-                            auto [it,fresh]=observer.seenLights.try_emplace(driver.vehicleId,driver.headlights);
-                            if (fresh || it->second!=driver.headlights) {
-                                it->second=driver.headlights;
-                                observer.net.sendLine("LIGHTS",driver.vehicleId,driver.headlights);
-                            }
-                        }
-                    for (auto it=observer.seenLights.begin();it!=observer.seenLights.end();) {
-                        if (!observer.stream.contains(it->first)) it=observer.seenLights.erase(it);
-                        else if (std::none_of(players.begin(),players.end(),
-                                 [&](const Peer& d){return d.vehicleId==it->first && d.headlights>=0;})) {
-                            observer.net.sendLine("LIGHTS",it->first,-1);
-                            it=observer.seenLights.erase(it);
-                        } else ++it;
-                    }
-                }
-                for (auto& p : players)
-                    if (p.seatId && !p.vehicleId && !nearbySeat(p.body.foot,world.blocks,p.seatId).id) p.stand();
-                for (auto& player : players)
-                    if (world.planet.avatars && player.ready) {
-                        for (auto& other : players)
-                            if (other.ready && other.id != player.id &&
-                                (other.body.foot - player.body.foot).length2() < 180. * 180.) {
-                                std::string gear;
-                                if (player.wardrobeCapable)
-                                    gear = std::to_string(visitorGear(other.outfit, other.wardrobe) |
-                                        (uint64_t(player.styleCapable ? other.look.code() : 0) << appearanceShift));
-                                else if (player.wearCapable || player.flashCapable)
-                                    gear = std::to_string(player.flashCapable ? other.outfit : other.outfit&63);
-                                if (player.flashCapable) {
-                                    gear += other.flash ? " 1 " : " 0 ";
-                                    gear += std::to_string(other.posture);
-                                    if (other.seatId) gear += " " + std::to_string(other.seatId);
-                                    if (other.vehicleSeat) gear += " " + std::to_string(other.vehicleSeat);
-                                    // Only standing poses need a swim flag. A flying player
-                                    // or someone launching out of the water can be submerged.
-                                    if (player.swimCapable && !other.posture)
-                                        gear += (!other.vehicleId && !other.flying && other.body.swimming(world.planet))
-                                            ? " 1" : " 0";
-                                    if (player.swimCapable && !other.posture && other.dance)
-                                        gear += " " + std::to_string(other.dance);
-                                }
-                                player.net.sendLine("VISITOR", other.id, other.body.foot,
-                                                    other.vehicleId && (!other.inCar || other.vehicleSeat) ? other.body.axes.forward(0.) :
-                                                        other.body.axes.forward(other.yaw, other.pitch), other.stride,
-                                                    other.label, gear);
-                            }
-                    }
-            }
-            if (now - saved > std::chrono::seconds(3)) {
-                for (auto& player : players)
-                    if (player.ready)
-                        world.journal.remember(player.name, dismountedPosition(player));
-                saveVehicles();
-                world.journal.flush();
-                saved = now;
-            }
-            players.remove_if([&](Peer& p) {
-                p.credit = std::min(30., p.credit + steps);
-                // 50 voice packets per second with up to 120 ms of network jitter.
-                p.motionCredit = std::min(3., p.motionCredit + steps * tick * 25.);
-                p.voiceCredit = std::min(6., p.voiceCredit + steps * tick * 50.);
-                bool moved = false;
-                // Use the same bounded queue while a join snapshot drains across ticks.
-                constexpr size_t snapshotLimit=8 * 1024 * 1024;
-                bool ok = p.net.pump(snapshotLimit) && now - p.last < std::chrono::seconds(p.ready ? 30 : 6);
-                std::string line;
-                // First connection to a full catalogue can enqueue over 100 FETCH
-                // requests at once. Keep the per-pass budget and service any
-                // remaining complete lines on the next pass of the server loop.
-                for (int n = 0; n < 100 && ok && !p.disconnectAfter && p.net.line(line); ++n)
-                    ok = message(p, line, moved);
-                // Clients predict active ticks. Take over gravity if input stops,
-                // including while a menu is open or another player removes a floor.
-                p.idle = moved ? 0. : std::min(12., p.idle + steps);
-                if (ok && p.ready && !p.sync && !moved && !p.flying && !p.vehicleId && !p.body.swimming(world.planet) &&
-                    (p.checkFloor || p.body.jumpBuffer || p.body.velocity.length2() > 0)) {
-                    while (p.idle >= 7. && p.credit >= 1.) {
-                        Vec before = p.body.foot;
-                        move(p.body, {}, world.planet, world.blocks);
-                        p.checkFloor = false;
-                        p.idle -= 1.;
-                        if ((before - p.body.foot).length2() > 1.e-16) {
-                            moved = true;
-                            p.credit -= 1.;
-                        }
-                        if (!p.body.velocity.length2())
-                            break;
-                    }
-                }
-                // Finish a jump or rollover even when the driver opens a
-                // menu or misses a packet. Charge the same movement budget.
-                if (ok && p.ready && !p.sync && !moved && !p.vehicleSeat) {
-                    // After a brief input gap a rolling car coasts to a stop.
-                    // Keep the same budget as client movement for catch-up.
-                    while (p.inCar && (p.inFlight() || p.body.velocity.length2()>0. ||
-                           wheelSlip(p.body.carMotion.pitch,p.body.carMotion.roll)>.15) &&
-                           p.idle>=(p.inFlight() ? 7. : 11.) && p.credit>=1.) {
-                        --p.idle;
-                        --p.credit;
-                        vehicleTick(p,hull(world.blocks,p.vehicleId),{});
-                        moved=true;
-                    }
-                }
-                if (p.vehicleMoved && now-p.lastVehicleUpdate>=std::chrono::milliseconds(65)) sendVehicle(p);
-                if (ok && (moved || p.pushed)) {
-                    if (p.inCar) {
-                        const auto& motion=p.body.carMotion;
-                        p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,
-                            p.vehicleId,p.vehicleSeat,motion.airTicks,motion.tipTicks,motion.pitch,motion.roll);
-                    } else if (p.vehicleSeat)
-                        p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,p.vehicleId,p.vehicleSeat);
-                    else if (p.vehicleId)
-                        p.net.sendLine("POSE",p.seq,p.body.foot,p.body.axes.x,p.body.velocity,0,0,p.vehicleId);
-                    else
-                        p.net.sendLine("POSE", p.seq, p.body.foot, p.body.axes.x, p.body.velocity,
-                                       p.body.jumpGrace, p.body.jumpBuffer);
-                    p.pushed = false;
-                }
-                if (ok) {
-                    if (p.ready) {
-                        p.terrain.pump(world.terrain,p.net);
-                        p.stream.pump(world.regions,p.net,p.body.foot);
-                    }
-                    if (!p.disconnectAfter) sendVisuals(p);
-                    // The initial catalogue and cleared-plant IDs still share this queue.
-                    ok = p.net.pump(snapshotLimit) &&
-                         !(p.disconnectAfter && now >= *p.disconnectAfter && p.net.out.empty());
-                }
-                if (!ok && p.ready) {
-                    leaveVehicle(p);
-                    world.journal.remember(p.name, p.body);
-                    world.journal.flush();
-                    presence(p,false);
-                }
-                return !ok;
-            });
+            const bool advertise=now-seen>std::chrono::milliseconds(112);
+            const bool persist=now-saved>std::chrono::seconds(3);
+            if (advertise) seen=now;
+            if (persist) saved=now;
+            eachWorld([&](Server& s){ s.stepWorld(now,steps,advertise,persist); });
+            eachWorld([](Server& s){ s.transferPlayers(); });
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
-        savePositions();
+        saveSystem();
         console.log(restart ? "Saved. Restarting..." : "Saved. Shutting down...");
-        for (auto& p : players)
-            if (p.ready) {
-                console.log(p.label + (restart ? " left for restart." : " left for shutdown."));
-                p.net.sendLine(restart ? "RESTART" : "SHUTDOWN");
-                p.net.pump();
-            }
+        eachWorld([&](Server& s){
+            for (auto& p : s.players)
+                if (p.ready) {
+                    console.log(p.label + (restart ? " left for restart." : " left for shutdown."));
+                    p.net.sendLine(restart ? "RESTART" : "SHUTDOWN");
+                    p.net.pump();
+                }
+        });
         return restart;
     }
 };

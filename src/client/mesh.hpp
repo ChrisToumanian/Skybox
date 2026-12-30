@@ -58,8 +58,8 @@ void landscapeRanges(const std::vector<PlantPatch>& patches, uint32_t total, Vis
 // A small water map in the same local frame as the terrain. Snapping to
 // the sample spacing keeps overlapping texels fixed as the player moves.
 struct RiverMask {
-    static constexpr int size = 32, spacing = 8;
-    std::array<uint8_t,size*size> values{};
+    static constexpr int size = 64, spacing = 4;
+    std::array<uint8_t,size*size> values{}, shelf{};
     Vec region{}; // centre x, z and reciprocal width
     void build(const Planet&, const Chart&, Vec center);
 };

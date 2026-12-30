@@ -145,7 +145,7 @@ public:
                     for (size_t i=0; i<total; ++i) {
                         uint32_t id;
                         Vec center;
-                        if (!(in >> id >> center) || !id || !(center.length() < 510000.)) invalid();
+                        if (!(in >> id >> center) || !id || !(center.length() < maxObjectDistance)) invalid();
                         if (records.size() <= checkpoint) continue;
                         auto found = byId.find(id);
                         if (found == byId.end()) invalid();

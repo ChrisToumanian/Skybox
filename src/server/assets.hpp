@@ -3,7 +3,7 @@
 
 namespace skybox {
 struct AssetHost {
-    Planet planet;
+    Planet planet, homeDefaults;
     int port = 25565, maxPlayers = 16;
     std::string bind, tool, triangles, palette = "255 255 255";
     bool allowClear = true, enabled = false, allowFlight = false, allowTeleport = true;
@@ -18,7 +18,7 @@ struct AssetHost {
     std::string scanAssets();
     std::string diagnostics();
     std::string name, critters, growth;
-    bool saveSeed(uint32_t current, uint32_t next, const std::string& newName);
+    bool saveSeed(uint32_t current, uint32_t next, const std::string& newName, int radius = 0, int allBiomes = -1);
     double range(int material) const { return (material < tv || building(material)) ? reach : 7.; }
     double cell(int material) const { return !structural(material) && (material < tv || building(material)) ? size : 1.; }
     std::string payload(int slot, bool icon = false);

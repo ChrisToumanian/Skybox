@@ -1,6 +1,7 @@
 #include "client/plants.hpp"
 #include "client/ground_cover.hpp"
 #include "scenery.hpp"
+#include "ocean.hpp"
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -89,12 +90,64 @@ static void riverMaskCheck() {
     }
     require(found,"no terrain at the river sample");
     RiverMask b;
-    b.build(p,chart,{9.,0.,-4.});
+    b.build(p,chart,{RiverMask::spacing+.5,0.,-.5});
     for (int j=0; j<side-1; ++j) for (int i=1; i<side; ++i)
-        require(a.values[j*side+i]==b.values[(j+1)*side+i-1],"river texture moved with camera");
+        require(a.values[j*side+i]==b.values[(j+1)*side+i-1] &&
+                a.shelf[j*side+i]==b.shelf[(j+1)*side+i-1],"water mask moved with camera");
     p.ocean=false;
     b.build(p,chart,{});
     for (auto v:b.values) require(!v,"stale river texture on dry planet");
+    for (auto v:b.shelf) require(!v,"stale wave exposure on dry planet");
+}
+
+static void swellCheck() {
+    Planet p;
+    Sample oceanBed{-20.,0.,0.}, shore{-.42,0.,0.};
+    Sample inland=oceanBed;
+    inland.river=1.;
+    require(ocean::exposure(oceanBed)>.99 && ocean::exposure(shore)<.01 &&
+            ocean::exposure(inland)<.04, "shelf and river must shelter waves");
+    for(double radius:{500.,45000.,6371000.}) {
+        p.radius=radius;
+        Vec n{0.,1.,0.};
+        const double bedLimit=radius<4000. ? -3. : -12.;
+        for(int i=0;i<250 && sample(p,n).height>bedLimit;++i) {
+            double y=.996-.008*i,r=sqrt(1.-y*y);
+            n={r*cos(2.4*i),y,r*sin(2.4*i)};
+        }
+        const auto seaFloor=sample(p,n);
+        require(seaFloor.height<bedLimit, "missing open water for wave checks");
+        const Vec at=n*p.radius, feet=at-n*1.28;
+        const Block boat{7,at+n*canoeFreeboard,northFrame(n),1.,0};
+        double low=1.,high=0.,last=0.;
+        for(int frame=0;frame<14400;++frame) {
+            const ocean::Sea sea(p,frame/60.);
+            double h=sea.height(at,seaFloor);
+            low=std::min(low,sea.energy);
+            high=std::max(high,sea.energy);
+            require(std::abs(h)<=ocean::crestLimit && (!frame || std::abs(h-last)<.06),
+                    "unbounded water or discontinuous swell");
+            last=h;
+            if (frame%31) continue;
+            auto hull=sea.floatHull(boat,p);
+            require(std::abs((hull.center.length()-radius)-canoeFreeboard-h)<1.e-7 &&
+                    std::abs(sea.swimmer(feet,p)-h)<1.e-7,"hull and swimmer lost the waterline");
+            require(dot(hull.axes.y,n)>.93 && std::abs(dot(hull.axes.x,hull.axes.y))<1.e-8,
+                    "unstable deck orientation");
+            // Reconstruct phase exactly as the GPU does from an offset chart.
+            Frame chart=northFrame(unit(at+boat.axes.x*31.+boat.axes.z*12.));
+            Vec local=chart.local(at);
+            double r2=local.x*local.x+local.z*local.z;
+            double sag=-r2/(radius+sqrt(radius*radius-r2));
+            auto phase=[&](ocean::Wave wave) {
+                Vec parts=wave.local(chart,chart.y*radius);
+                return sin(dot(parts,{local.x,local.z,1.})+sag*dot(wave.k,chart.y));
+            };
+            double w=.55*phase(sea.a)+.29*phase(sea.b)+.16*phase(sea.c);
+            require(std::abs(sea.wave(at)-w)<1.e-8, "swell restarted on chart rebase");
+        }
+        require(low<.1 && high>.85,"sea never changes state");
+    }
 }
 
 // Exercise the near/far split off the chart origin and both sides of a
@@ -1143,6 +1196,7 @@ int main(int argc, char** argv) {
         for (int n : samples)
             require(n > 500 && n < 120000, "missing foliage cutout");
         riverMaskCheck();
+        swellCheck();
         landscapeCheck();
         snowContactCheck();
         groundFloraCheck();

@@ -1,8 +1,10 @@
-# One planet per server. Changing the seed or radius selects a separate save.
+# Each seed, radius and home biome setting has its own solar system save.
 # Leave blank for a first-start console prompt.
 world_name: ""
 seed: 3081991
 radius_m: 45000
+# Set false for a seeded subset of biomes or an airless home world.
+all_biomes: true
 port: 25565
 # Listen on all IPv4 interfaces. Set 127.0.0.1 for local-only play.
 bind: 0.0.0.0

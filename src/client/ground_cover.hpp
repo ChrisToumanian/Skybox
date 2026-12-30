@@ -2,6 +2,12 @@
 #include "world.hpp"
 
 namespace skybox::groundCover {
+// Palette shared by the orbital atlas, map and local ground. Basaltic
+// lowlands are a cool grey while freshly exposed ejecta are nearly white.
+inline Vec lunarTint(const Sample& s) {
+    return Vec{179.,177.,172.}+Vec{-90.,-84.,-72.}*s.rock+Vec{49.,50.,52.}*s.wash;
+}
+
 // Linear terrain pigments for the lighting pass, paired with the overhead
 // canopy colours on the illustrated map. Snow is added after the substrate.
 struct Palette {

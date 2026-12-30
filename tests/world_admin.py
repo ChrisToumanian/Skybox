@@ -20,9 +20,12 @@ def local_hour(env, foot, elapsed):
     return (float(env[1]) + elapsed * .4 / float(env[2]) - longitude * 12 / math.pi) % 24
 
 
-def transition(client, seed, *, event="PLANET"):
+def transition(client, seed, *, event="PLANET", radius=None):
     msg = client.read(event)
     assert msg[2] == str(seed)
+    if radius is not None:
+        assert int(msg[-1]) == radius, msg
+        assert abs(math.hypot(*map(float, msg[3:6])) - radius) < 500
     result = []
     while True:
         row = client.read()
@@ -61,7 +64,7 @@ def check(stage, folder):
         b.send("CHAT Yes")
         assert b.read("CHAT") == a.read("CHAT") == ["CHAT","Dune","Yes"]
         print("PASS: global chat, server names, Unicode, rate limit and command isolation")
-        for cmd in ("ENV 0 1 1", "REGENERATE 4567 42", "SETSPAWN"):
+        for cmd in ("ENV 0 1 1", "REGENERATE 4567 42", 'REGENERATE 4567 4567 "Skybox" 16000 45000', "SETSPAWN"):
             b.send(cmd)
             b.read("WORLD_ERROR")
         b.send("TELEPORT .9 .4")
@@ -195,6 +198,25 @@ def check(stage, folder):
             assert math.dist(visitor.foot, foot) < .01
             visitor.send("GO Dunes")
             assert visitor.read("ARRIVE")[-1] == "Dunes"
+        # Reject stale or partial keys and sizes outside the supported range.
+        for sizes in ("4000 45000", "16000", "16000 499", "16000 6378138", "16000 45000 extra"):
+            time.sleep(.3)
+            a.send(f'REGENERATE 4567 4567 "Skybox" {sizes}')
+            a.read("WORLD_ERROR")
+            assert yaml.read_bytes() == original
+        time.sleep(2.1)
+        a.send('REGENERATE 4567 4567 "Skybox" 16000 45000')
+        for peer in (a, b):
+            assert transition(peer, 4567, radius=45000)[0] == [["MARK", "Dunes"]]
+        assert yaml.read_bytes() == original.replace(b"radius_m: 16000", b"radius_m: 45000")
+        with contextlib.closing(Client(port, "Visitor")) as visitor:
+            assert int(visitor.welcome[3]) == 45000
+        time.sleep(2.1)
+        a.send('REGENERATE 4567 4567 "Skybox" 45000 16000')
+        assert transition(a, 4567, radius=16000)[0] == snap
+        assert transition(b, 4567, radius=16000)[0] == [["MARK", "Dunes"], ["MARK", "Lookout"]]
+        assert yaml.read_bytes() == original
+        print("PASS: admin-only resizing, both clients updated and original save restored")
         admins.write_text("admins: []\n")
         assert a.read("FLIGHT")[1] == "0"
         a.send("REGENERATE 4567 42")
