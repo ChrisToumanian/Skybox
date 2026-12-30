@@ -351,7 +351,7 @@ void trackHead(double dt) {
     }
     // An inactive OpenXR action also reads as zero. Require a real release
     // with the pointer tracked before a trigger can press Continue.
-    const bool lobbyUnavailable=ui.page==Page::Welcome &&
+    const bool lobbyUnavailable=(ui.page==Page::Welcome || ui.welcomeControls) &&
         (!vr.aim.tracked || vr.aim.direction.length2()<.01 || !vr.throttleActive);
     if (!vr.focused || lobbyUnavailable) {
         if (ui.micLive) {
@@ -368,7 +368,7 @@ void trackHead(double dt) {
         vr={};
     }
     if (vr.recenter) resetHead();
-    const bool free=ui.inWorld && (!boatId || ui.scene()) && !ui.chatting && !ui.help && !ui.worldInput() && !ui.vrTyping;
+    const bool free=ui.inWorld && !ui.welcomeControls && (!boatId || ui.scene()) && !ui.chatting && !ui.help && !ui.worldInput() && !ui.vrTyping;
     if (fabs(vr.turnX)<.35) turnHeld=false;
     if (free && !turnHeld && fabs(vr.turnX)>.72 && fabs(vr.turnX)>fabs(vr.turnY)) {
         snapYaw=remainder(snapYaw+copysign(turnStep*vrOptions.turnDegrees/15.,vr.turnX),6.28318530718);
@@ -387,6 +387,12 @@ void trackHead(double dt) {
     if (!vr.focused) return;
     pointVR(dt);
     const bool inside=ui.vrPointer;
+    if (ui.welcomeControls) {
+        vrClicks(inside && ui.space.target==Pane::Help);
+        vrGrip=vr.grip;
+        vr={};
+        return;
+    }
     if (ui.vrTyping) {
         releaseProp();
         if (vr.exit) {

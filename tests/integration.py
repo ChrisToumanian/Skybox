@@ -24,6 +24,9 @@ class Client:
         self.icons = {}
         self.presence = []
         self.world = self.read("WORLD")
+        self.atlas_capable = self.world[-1] == "ATLAS"
+        if self.atlas_capable:
+            self.world.pop()
         self.clear_capable = self.world[-1] == "CLEAR"
         if self.clear_capable:
             self.world.pop()

@@ -112,10 +112,17 @@ enum Button {
     TerrainButton = 250,
     GridToggle = TerrainButton + int(TerrainTool::Clear) + 1, MapClose,
     WorldTab=7860, SolarTab, AllBiomes, BodyTravel,
+    MapSelector=7880, MapDismiss, MapBodyRow,
+    WelcomeContinue=7890,
     GeneralTab=7900, GraphicsTab, GroundDensityBar, TreeVisibilityBar,
     AudioTab=8000, MicSelect, SpeakerSelect, MicToggle, AudioUp, AudioDown, AudioRow,
     VrKey = 10000
 };
+inline constexpr int mapBodyCount=7;
+inline bool isMapButton(int id) {
+    return id==MapClose || id==MapView || id==Radar || id==Teleport ||
+           (id>=MapSelector && id<MapBodyRow+mapBodyCount);
+}
 // Keep editing in the same handlers as the desktop fields. Only the
 // physical arrangement of characters and special keys belongs to the panel.
 inline constexpr char vrKeys[]="1234567890qwertyuiopasdfghjkl-zxcvbnm./:";
@@ -149,7 +156,11 @@ struct UiState {
         std::string name;
         Vec foot;
     };
-    std::vector<TravelPin> travelPins;
+    std::vector<TravelPin> travelPins, mapPlayers;
+    // Same slots as the solar system. Unavailable bodies have no menu entry.
+    std::array<std::string,mapBodyCount> mapBodies{};
+    int mapBody=0;
+    bool mapMenu=false, mapHasSpawn=false, mapShowSelf=true;
     // Occupied 16384 x 8192 map cells, independent of the local object list.
     std::vector<std::pair<int,int>> settlements;
     bool travelCapable = false, teleportPolicy = false;
@@ -231,6 +242,7 @@ struct UiState {
     bool worldInput() const { return environment() && (world.typing || world.confirm); }
     std::string address = "127.0.0.1:25565", message;
     bool editing = false, selectAll = false, hasBlocks = true, tool = false, help = false;
+    bool welcomeControls = false;
     std::array<std::string, 4> labels{"Concrete", "Place", "Remove", "Change finish"};
     int hover = 0, material = 0;
     bool naming = false;
@@ -415,8 +427,10 @@ inline bool accepts(int id, int item) {
     return isHand(id) && item > 0;
 }
 void chooseMapSpot(UiState&, int w, int h);
-// -2 is empty map space, -1 is spawn, other results index travelPins.
+// -2 is empty space, -1 spawn, nonnegative values index travelPins.
+// Player markers use -3-index into mapPlayers.
 int travelPinAt(const UiState&, int w, int h, int x, int y);
+std::pair<int,int> travelLabelCenter(const UiState&,int w,int h,int id);
 void stepWorldSize(WorldControls&, int direction);
 void changeWorldSlider(UiState&, int w, int h, int x);
 void changeVegetation(UiState&, int w, int h, int x);
@@ -441,7 +455,7 @@ struct Ui {
         void render(const std::wstring& line);
     };
     std::map<std::string, Bubble> bubbles;
-    void drawTags(int w, int h, const TrackedPose& camera, const StereoEye* eye, double lens,
+    void drawTags(int w, int h, const TrackedPose& camera, const StereoEye* eye, double lens, double cameraFar,
                   const std::vector<Visitor>& people, const Visitor* self,
                   const UiState& state, gl::Program& shader);
     std::atomic_bool cancelMap{false}, cancelDetail{false};

@@ -22,6 +22,7 @@
 #include <thread>
 #include <unordered_set>
 #include <atomic>
+#include <utility>
 
 namespace skybox {
 using Clock = std::chrono::steady_clock;
@@ -129,10 +130,18 @@ struct BuildUndo {
     std::vector<uint32_t> contacts;
     Block edited{};
 };
+struct TravelTarget {
+    std::string name;
+    uint32_t player=0; // Session ID, never a client-supplied position.
+};
 struct Peer {
     Channel net;
     bool systemCapable=false;
     int pendingOrbit=-1;
+    TravelTarget pendingTarget;
+    int atlasSlot=-1;
+    bool atlasSnapshot=false;
+    Clock::time_point nextAtlas{};
     std::optional<std::pair<double,double>> landing;
     bool watchesWild = false, watchesFish = false, watchesBiomes = false;
     Vec wildCenter{};
@@ -296,6 +305,9 @@ class Server {
     // The root owns the only listener, asset catalog, admission list and
     // clock. Simulation, saves and player interest are local to each body.
     std::map<int,std::unique_ptr<Server>> satellites;
+    // Index only public destinations for bodies that have not been visited
+    // since startup. As soon as a body is live, its journal takes precedence.
+    std::map<int,std::optional<Journal>> archivedPlaces;
     template<class F> void eachWorld(F apply) {
         apply(root);
         for (auto& child:root.satellites) apply(*child.second);
@@ -305,12 +317,14 @@ class Server {
         eachWorld([&](Server& s){ n+=s.players.size(); });
         return n;
     }
-    const Peer* activeName(const std::string& label) {
+    const Peer* activeName(const std::string& label, int* slot=nullptr) {
         const Peer* found=nullptr;
         eachWorld([&](Server& s) {
             for (auto& peer:s.players)
-                if (peer.ready && _stricmp(peer.label.c_str(),label.c_str())==0)
+                if (peer.ready && _stricmp(peer.label.c_str(),label.c_str())==0) {
                     found=&peer;
+                    if (slot) *slot=s.world.planet.bodyIndex;
+                }
         });
         return found;
     }
@@ -320,14 +334,25 @@ class Server {
     std::list<Peer> players;
     Clock::time_point startTime = Clock::now();
     double seconds() const { return std::chrono::duration<double>(Clock::now() - root.startTime).count(); }
+    static auto landmarkNamed(const std::map<std::string,Body>& sites, const std::string& name) {
+        // Old saves could contain several spellings. Keep exact matches usable.
+        auto entry=sites.find(name);
+        if (entry!=sites.end()) return entry;
+        return std::find_if(sites.begin(),sites.end(),[&](const auto& row) {
+            return _stricmp(row.first.c_str(),name.c_str())==0;
+        });
+    }
     void travel(Peer& p, const std::string& name, bool mark) {
         if (Clock::now() - p.lastTravel < std::chrono::milliseconds(500)) {
             p.net.sendLine("NOTE", "Please wait a moment before traveling again.");
             return;
         }
         p.lastTravel = Clock::now();
+        auto generated=landmarkNamed(world.atlas,name);
+        auto saved=landmarkNamed(world.journal.landmarks,name);
         if (mark) {
-            if (world.atlas.count(name) || !world.journal.mark(name, dismountedPosition(p))) {
+            if (generated!=world.atlas.end() || saved!=world.journal.landmarks.end() ||
+                !world.journal.mark(name, dismountedPosition(p))) {
                 p.net.sendLine("NOTE", "Choose another name or check the 32 landmark limit.");
                 return;
             }
@@ -337,45 +362,165 @@ class Server {
             p.net.sendLine("NOTE", "Saved", name);
             return;
         }
-        Body site;
-        const bool landmark = world.atlas.count(name) != 0;
-        if (landmark)
-            site = world.atlas.at(name);
-        else if (world.journal.landmarks.count(name))
-            site = world.journal.landmarks.at(name);
-        else {
-            p.net.sendLine("NOTE", "Unknown destination");
-            return;
-        }
+        const bool landmark=generated!=world.atlas.end();
+        if (!landmark && saved==world.journal.landmarks.end())
+            return p.net.sendLine("NOTE","Unknown destination");
+        const auto& entry=landmark ? *generated : *saved;
+        Body site=entry.second;
         if (!world.supported(site,landmark)) {
             p.net.sendLine("NOTE", "The arrival point is occupied.");
             return;
         }
-        arrive(p, site, name);
+        arrive(p, site, entry.first);
     }
-    void publicTravel(Peer& p, std::string name) {
-        // Only resolve admin-defined destinations here.
-        if (name.empty())
-            return p.net.sendLine("NOTE","Enter a valid destination name.");
-        Body site;
-        if (_stricmp(name.c_str(),"Spawn")==0) {
-            if (!world.journal.spawnPoint)
-                return p.net.sendLine("NOTE","Spawn has not been set.");
-            site=*world.journal.spawnPoint;
-            name="Spawn";
-        } else {
-            auto i=world.journal.teleports.find(name);
-            if (i==world.journal.teleports.end())
-                return p.net.sendLine("NOTE","Unknown destination.");
-            site=i->second;
-            name=i->first;
+    bool solidSlot(int slot) const {
+        const auto system=systemSpec(root.world.planet);
+        return slot>=0 && slot<system.count && system.bodies[slot].kind!=2;
+    }
+    Server* liveWorld(int slot) {
+        if (!slot) return &root;
+        auto i=root.satellites.find(slot);
+        return i==root.satellites.end() ? nullptr : i->second.get();
+    }
+    const Journal* placesFor(int slot) {
+        if (auto* live=liveWorld(slot)) return &live->world.journal;
+        auto [entry,added]=root.archivedPlaces.try_emplace(slot);
+        if (added) {
+            try {
+                Journal places;
+                places.load(bodyPlanet(cfg.planet,slot),true);
+                entry->second=std::move(places);
+            } catch (const std::exception& e) {
+                console.log(std::string("Could not index destinations: ")+e.what());
+            }
         }
-        if (Clock::now() - p.lastTravel < std::chrono::milliseconds(500))
+        return entry->second ? &*entry->second : nullptr;
+    }
+    // Prefer a local pin if an old system already contains duplicate names.
+    // A missing journal must never allow a potentially duplicate registration.
+    bool locatePin(const std::string& name,int& slot) {
+        if (world.journal.teleports.count(name)) {
+            slot=world.planet.bodyIndex;
+            return true;
+        }
+        const auto system=systemSpec(root.world.planet);
+        bool complete=true;
+        slot=-1;
+        for (int i=0;i<system.count;++i) {
+            if (i==world.planet.bodyIndex || system.bodies[i].kind==2) continue;
+            auto* places=placesFor(i);
+            if (!places) complete=false;
+            else if (places->teleports.count(name)) {
+                slot=i;
+                return true;
+            }
+        }
+        return complete;
+    }
+    void refreshAtlas() {
+        eachWorld([&](Server& s) {
+            for (auto& peer:s.players)
+                if (peer.atlasSlot==world.planet.bodyIndex) peer.atlasSnapshot=true;
+        });
+    }
+    void sendAtlas(Peer& p, Clock::time_point now) {
+        const int slot=p.atlasSlot;
+        if (slot<0 || now<p.nextAtlas || p.net.out.size()>32768) return;
+        p.nextAtlas=now+std::chrono::milliseconds(500);
+        if (p.atlasSnapshot) {
+            p.atlasSnapshot=false;
+            auto* places=placesFor(slot);
+            p.net.sendLine("ATLAS_BEGIN",slot);
+            if (places) {
+                if (places->spawnPoint) p.net.sendLine("ATLAS_SPAWN",places->spawnPoint->foot);
+                for (const auto& [name,site]:places->teleports)
+                    p.net.sendLine("ATLAS_PIN",site.foot,name);
+            }
+            p.net.sendLine("ATLAS_END");
+            if (!places) p.net.sendLine("NOTE","Could not load map destinations.");
+        }
+        // This separate, opt-in snapshot never expands the avatar stream or
+        // forces a remote world to start simulating just to view its map.
+        p.net.sendLine("ATLAS_PLAYERS",slot);
+        if (auto* live=liveWorld(slot))
+            for (const auto& other:live->players)
+                if (other.ready && other.id!=p.id && !other.disconnectAfter && other.pendingOrbit<0)
+                    p.net.sendLine("ATLAS_PLAYER",other.body.foot,other.label);
+        p.net.sendLine("ATLAS_DONE");
+    }
+    const char* resolveTravel(const Peer& p,TravelTarget& target,Body& site) const {
+        if (target.player) {
+            // Recheck the session on the destination world at transfer time.
+            // A player may have left, changed planets or moved since the click.
+            auto other=std::find_if(players.begin(),players.end(),[&](const Peer& peer) {
+                return peer.id==target.player && peer.ready && !peer.disconnectAfter && peer.pendingOrbit<0;
+            });
+            if (other==players.end()) return "Player is no longer online here.";
+            const Vec foot=other->body.foot;
+            const Frame frame=orient(unit(foot),other->body.axes.x);
+            for (double distance:{1.5,2.5,.85}) for (int i=0;i<8;++i) {
+                const Vec up=unit(foot+frame.forward(i*3*turnStep)*distance);
+                site={orient(up,frame.x),up*foot.length()};
+                if (!world.supported(site) || fabs(site.foot.length()-world.planet.radius)>=world.planet.altitudeLimit())
+                    continue;
+                if (std::none_of(players.begin(),players.end(),[&](const Peer& peer) {
+                    return peer.ready && peer.id!=p.id && (peer.body.foot-site.foot).length2()<.64;
+                })) return nullptr;
+            }
+            return "No safe arrival point near this player.";
+        }
+        if (_stricmp(target.name.c_str(),"Spawn")==0) {
+            if (!world.journal.spawnPoint) return "Spawn has not been set.";
+            site=*world.journal.spawnPoint;
+            target.name="Spawn";
+        } else {
+            auto i=world.journal.teleports.find(target.name);
+            if (i==world.journal.teleports.end()) return "Unknown destination.";
+            site=i->second;
+            target.name=i->first;
+        }
+        return world.supported(site) ? nullptr : "The arrival point is occupied.";
+    }
+    void publicTravel(Peer& p,const std::string& name,int slot=-1,bool playerOnly=false) {
+        if (name.empty()) return p.net.sendLine("NOTE","Enter a valid destination name.");
+        TravelTarget target{name};
+        if (slot<0) {
+            if (!playerOnly && _stricmp(name.c_str(),"Spawn")==0) {
+                slot=world.journal.spawnPoint ? world.planet.bodyIndex : 0;
+                if (!slot && !root.world.journal.spawnPoint)
+                    return p.net.sendLine("NOTE","Spawn has not been set.");
+            } else if (const Peer* player=activeName(name,&slot)) {
+                if (player==&p) return p.net.sendLine("NOTE","You are already there.");
+                target={player->label,player->id};
+            } else if (playerOnly)
+                return p.net.sendLine("NOTE","Player is no longer online.");
+            else if (!locatePin(name,slot))
+                return p.net.sendLine("NOTE","Could not load all destinations.");
+            else if (slot<0)
+                return p.net.sendLine("NOTE","Unknown destination.");
+        } else {
+            // A map click is scoped to one body. Never fall through to a
+            // player, or load an entire world for a stale or forged pin.
+            auto* places=placesFor(slot);
+            if (!places) return p.net.sendLine("NOTE","Could not load map destinations.");
+            if (_stricmp(name.c_str(),"Spawn")==0) {
+                if (!places->spawnPoint) return p.net.sendLine("NOTE","Spawn has not been set.");
+            } else if (!places->teleports.count(name))
+                return p.net.sendLine("NOTE","Unknown destination.");
+        }
+        if (Clock::now()-p.lastTravel<std::chrono::milliseconds(500))
             return p.net.sendLine("NOTE","Please wait a moment before traveling again.");
-        if (!world.supported(site))
-            return p.net.sendLine("NOTE","The arrival point is occupied.");
-        p.lastTravel = Clock::now();
-        arrive(p,site,name);
+        if (slot!=world.planet.bodyIndex) {
+            if (!p.systemCapable) return p.net.sendLine("NOTE","A newer client is required to travel between planets.");
+            p.pendingOrbit=slot;
+            p.pendingTarget=target;
+            p.lastTravel=Clock::now();
+            return;
+        }
+        Body site;
+        if (auto error=resolveTravel(p,target,site)) return p.net.sendLine("NOTE",error);
+        p.lastTravel=Clock::now();
+        arrive(p,site,target.name);
     }
     bool vehiclesDirty = false;
     bool recoverVehicle(Block& car,const Block& grounded,const Blocks& poses) const {
@@ -921,7 +1066,7 @@ class Server {
                        p.body.foot, p.body.axes.x, cfg.tool);
         p.net.sendLine("WORLD", world.planet.ocean, world.planet.hour, world.planet.dayMinutes, world.planet.weather,
                        world.planet.avatars, seconds(), cfg.palette, world.planet.continents, std::quoted(cfg.name), "EDIT", "WEAR", "WOOD", "FLY", p.admin, canFly(p), canTeleport(p),
-                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE", "CAMERA", "TPPOLICY", "CLEAR");
+                       "FURNITURE", p.label, "SPAWN", "FLASH", "TP", "TARGET", "TURN", "UNDO_DELETE", "WILD", "ANALOG", "ADMIN", "TERRAIN", "VOICE", "SNAP", "XRPOSE", "CLIMATE", world.planet.climate, "STYLE", "CAMERA", "TPPOLICY", "CLEAR", "ATLAS");
         for (auto& row : catalog)
             if (!row.empty())
                 p.net.sendLine("ASSET", row);
@@ -1446,6 +1591,8 @@ class Server {
         peer.sync = token;
         peer.watchesSpawn = false;
         peer.watchesTeleport = false;
+        peer.atlasSlot=-1;
+        peer.atlasSnapshot=false;
         peer.terrain = {};
         peer.flattenStroke.reset();
         peer.mapRevision = 0;
@@ -1495,6 +1642,8 @@ class Server {
             const int index=peer.pendingOrbit;
             if (index<0) continue;
             peer.pendingOrbit=-1;
+            auto named=std::exchange(peer.pendingTarget,TravelTarget{});
+            auto coordinates=std::exchange(peer.landing,std::nullopt);
             if (!canTeleport(peer)) {
                 peer.net.sendLine("WORLD_ERROR","Permission to teleport is required.");
                 continue;
@@ -1504,8 +1653,13 @@ class Server {
             Body site;
             try {
                 target=&destinationServer(gas ? 0 : index);
-                if (peer.landing) {
-                    auto landing=target->mapSite(peer.landing->first,peer.landing->second);
+                if (!named.name.empty()) {
+                    if (auto error=target->resolveTravel(peer,named,site)) {
+                        peer.net.sendLine("WORLD_ERROR",error);
+                        continue;
+                    }
+                } else if (coordinates) {
+                    auto landing=target->mapSite(coordinates->first,coordinates->second);
                     if (!landing) {
                         peer.net.sendLine("WORLD_ERROR","The arrival point is occupied.");
                         continue;
@@ -1527,7 +1681,6 @@ class Server {
                 presence(peer,false);
                 target->players.splice(target->players.end(),players,current);
             }
-            peer.landing.reset();
             target->enterWorld(peer,site,nextTransition(),true);
             target->world.journal.remember(peer.name,site);
             target->world.journal.flush();
@@ -1600,6 +1753,7 @@ class Server {
             coasting.clear();
             coastSteps=0;
             satellites.clear();
+            archivedPlaces.clear();
             cfg.planet=std::move(settings);
             const auto token=nextTransition();
             for (auto& peer:players) if (peer.ready)
@@ -1702,8 +1856,11 @@ class Server {
                     return p.net.sendLine("NOTE","Enter a valid destination name.");
                 if (_stricmp(name.c_str(),"Spawn")==0)
                     return p.net.sendLine("NOTE","Use /setspawn to change Spawn.");
-                auto& pins=world.journal.teleports;
-                if (pins.size()>=maxTravelPins && !pins.count(name))
+                int slot;
+                if (activeName(name)) return p.net.sendLine("NOTE","Name is taken.");
+                if (!locatePin(name,slot)) return p.net.sendLine("NOTE","Could not check all destinations.");
+                if (slot>=0) return p.net.sendLine("NOTE","Name is taken.");
+                if (world.journal.teleports.size()>=maxTravelPins)
                     return p.net.sendLine("NOTE","The world has reached its teleport limit.");
                 if (world.blocked(site.foot))
                     return p.net.sendLine("NOTE","Choose an unobstructed destination.");
@@ -1712,6 +1869,7 @@ class Server {
                 for (auto& peer : players)
                     if (peer.ready && peer.watchesTeleport)
                         peer.net.sendLine("TPPIN",site.foot,name);
+                refreshAtlas();
                 return p.net.sendLine("NOTE","Saved teleport",name);
             }
             if (input >> extra || world.blocked(site.foot))
@@ -1720,6 +1878,7 @@ class Server {
                 return p.net.sendLine("WORLD_ERROR","Could not save the spawn point.");
             for (auto& peer : players)
                 if (peer.ready && peer.watchesSpawn) peer.net.sendLine("SPAWN",site.foot);
+            refreshAtlas();
             return p.net.sendLine("SPAWN_OK");
         }
         if (command == "REGENERATE") {
@@ -1808,6 +1967,7 @@ class Server {
         std::istringstream s(line);
         std::string kind;
         s >> kind;
+        for (char& c:kind) if (c>='a' && c<='z') c=char(c-'a'+'A');
         p.last = Clock::now();
         if (!p.ready) {
             int version;
@@ -1936,14 +2096,20 @@ class Server {
             return true;
         }
         // Check all travel requests here, including pins clicked by older clients.
-        if ((kind == "TP" || kind == "TELEPORT" || kind == "GO" || kind == "SAVE") && !canTeleport(p)) {
+        if ((kind=="TP" || kind=="TPPLAYER" || kind=="TPPINTO" || kind=="TELEPORT" ||
+             kind=="GO" || kind=="SAVE") && !canTeleport(p)) {
             p.net.sendLine("NOTE", "Teleportation is disabled.");
             return true;
         }
-        if (kind == "TP") {
+        if (kind=="TP" || kind=="TPPLAYER" || kind=="TPPINTO") {
+            int slot=-1;
+            if (kind=="TPPINTO" && (!(s>>slot) || s.peek()!=' ' || !solidSlot(slot))) {
+                p.net.sendLine("NOTE","Invalid map destination.");
+                return true;
+            }
             std::string name;
             std::getline(s,name);
-            publicTravel(p,travelName(name));
+            publicTravel(p,travelName(name),slot,kind=="TPPLAYER");
             return true;
         }
         // Legacy SAVE writes permanent shared landmarks, just like SETTP.
@@ -2012,6 +2178,17 @@ class Server {
             if ((s >> tool >> point >> radius >> stroke) && readCamera(s,camera) &&
                 stroke >= 0 && stroke <= UINT32_MAX)
                 sculpt(p, TerrainTool(tool), point, radius, uint32_t(stroke),camera);
+            return true;
+        }
+        if (kind=="WATCHMAP") {
+            int slot;
+            std::string extra;
+            if (!(s>>slot) || s>>extra || (slot!=-1 && !solidSlot(slot))) {
+                p.net.sendLine("NOTE","Invalid map destination.");
+                return true;
+            }
+            p.atlasSlot=slot;
+            p.atlasSnapshot=slot>=0;
             return true;
         }
         if (kind == "WATCHSPAWN") {
@@ -2532,6 +2709,7 @@ class Server {
             }
             if (ok) {
                 if (p.ready) {
+                    if (!p.sync && p.pendingOrbit<0) sendAtlas(p,now);
                     p.terrain.pump(world.terrain,p.net);
                     p.stream.pump(world.regions,p.net,p.body.foot);
                 }
@@ -2567,7 +2745,7 @@ public:
                         std::to_string(world.blocks.size()) + " objects   |   TCP " + std::to_string(cfg.port));
             console.log(names.empty() ? "No players connected." : "Online: " + names);
         };
-        console.log("Skybox 0.22.1 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
+        console.log("Skybox 0.22.2 is listening on " + cfg.bind + ":" + std::to_string(cfg.port));
         if (adminByDefault)
             console.log("Admin by default, including guests. Use /admin list to see exceptions.");
         status();

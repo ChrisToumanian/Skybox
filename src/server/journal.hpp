@@ -83,11 +83,12 @@ public:
     std::map<std::string, Body> landmarks;
     std::map<std::string, Body, PinLess> teleports;
     std::optional<Body> spawnPoint;
-    void load(const Planet& p) {
+    void load(const Planet& p, bool destinationsOnly=false) {
         path = fs::path("data") / (worldName(p) + ".places");
         if (!fs::exists(path))
             return;
         std::ifstream file(path);
+        if (!file) throw std::runtime_error("Cannot read " + path.string());
         std::string row;
         while (std::getline(file, row)) {
             std::istringstream in(row);
@@ -95,6 +96,7 @@ public:
             std::string name;
             Vec foot, east;
             in >> kind;
+            if (destinationsOnly && kind!='T' && kind!='S') continue;
             if (kind == 'T') in >> std::quoted(name);
             else in >> name;
             bool valid = kind == 'T'
@@ -159,14 +161,10 @@ public:
         return false;
     }
     bool setTeleport(const std::string& name, const Body& site) {
-        // Replacing the key updates the displayed spelling too. Hold on to
-        // the old entry until the replacement journal has reached disk.
-        auto old = teleports.extract(name);
-        teleports.emplace(name,site);
+        if (!teleports.emplace(name,site).second) return false;
         dirty = true;
         if (flush()) return true;
         teleports.erase(name);
-        if (old) teleports.insert(std::move(old));
         return false;
     }
     bool mark(const std::string& name, const Body& b) {

@@ -639,7 +639,7 @@ class Game {
     void syncCursor() {
         ui.firstPerson = zoomSteps == 0;
         if (testing) return;
-        bool lock = !headset && (slewing() || (ui.firstPerson && ui.page == Page::Play && !ui.menu() && !ui.chatting)) &&
+        bool lock = !ui.welcomeControls && !headset && (slewing() || (ui.firstPerson && ui.page == Page::Play && !ui.menu() && !ui.chatting)) &&
                     GetForegroundWindow() == win.hwnd;
         if (win.captured == lock) return;
         win.capture(lock);
@@ -675,10 +675,33 @@ class Game {
     ProfileSlot profileSlot;
     fs::path profile;
     std::string lastServer;
+    std::vector<std::string> controlsSeen;
+    bool atlasProbe=false;
+    std::string controlsKey() const {
+        std::string key=ui.address;
+        const auto colon=key.find(':');
+        const int port=colon==std::string::npos ? 25565 : std::stoi(key.substr(colon+1));
+        key=key.substr(0,colon)+":"+std::to_string(port)+"/"+ui.player;
+        for (char& c:key) if (c>='A' && c<='Z') c=char(c-'A'+'a');
+        return key;
+    }
+    bool firstVisit() const {
+        return std::find(controlsSeen.begin(),controlsSeen.end(),controlsKey())==controlsSeen.end();
+    }
+    void dismissControls() {
+        controlsSeen.push_back(controlsKey());
+        ui.welcomeControls=false;
+        ui.hover=None;
+        ui.space[Pane::Help].open=false;
+        clearInput();
+        syncCursor();
+        if (!saveProfile()) reportFailure("Could not remember the controls guide.");
+    }
     int preferredZoom = followSteps;
     bool preferFullscreen = false, preferSnap = false;
     double saveViewAt = 0.;
     void loadProfile() {
+        controlsSeen.clear();
         auto source = profile;
         if (!fs::exists(profile) && !profileSlot.shared.empty())
             source = profileSlot.shared;
@@ -767,6 +790,10 @@ class Game {
                     std::string mic, out;
                     if (row >> std::quoted(mic) >> std::quoted(out) && !mic.empty() && !out.empty())
                         audioDevices = {mic, out};
+                } else if (format == "controls_seen") {
+                    std::string key;
+                    if (row>>std::quoted(key) && key.size()<=288 && !key.empty())
+                        controlsSeen.push_back(key);
                 } else if (format == "server") {
                     std::string address;
                     if (row >> address && address.size() <= 259 && validAddress(address))
@@ -821,6 +848,7 @@ class Game {
         file << "\nopenxr " << preferVR << ' ' << vrOptions.leftHanded << ' '
              << vrOptions.turnDegrees << ' ' << vrOptions.smoothing;
         file << "\naudio " << std::quoted(audioDevices[0]) << ' ' << std::quoted(audioDevices[1]);
+        for (const auto& key:controlsSeen) file << "\ncontrols_seen " << std::quoted(key);
         if (!lastServer.empty()) file << "\nserver " << lastServer;
         file << "\nvegetation2 " << ui.groundDensity << ' ' << ui.treeVisibility;
         file << "\nview2 " << preferFullscreen << ' ' << ui.radar << ' '
@@ -838,6 +866,9 @@ class Game {
     }
     void menu(const std::string& problem = "") {
         skew.reset(); visiting.reset(); gasDive=-1.;
+        atlasCapable=false;
+        mapBatch={};
+        resetMap();
         clearInput();
         sound.microphone({},false);
         sound.silenceVoices();
@@ -1046,6 +1077,7 @@ class Game {
         std::istringstream data(line);
         std::string key;
         data >> key;
+        if (atlasCapable && key.rfind("ATLAS_",0)==0) return receiveMap(key,data);
         if (key=="SYSTEM") {
             Planet home;
             int index=0;
@@ -1114,18 +1146,20 @@ class Game {
                 !std::getline(data >> std::ws,label)) return false;
             label=travelName(label);
             if (label.empty() || !_stricmp(label.c_str(),"Spawn")) return false;
-            auto& pins = ui.travelPins;
+            auto& pins = localPins;
             auto it=std::find_if(pins.begin(),pins.end(),[&](const auto& pin) {
                 return !_stricmp(pin.name.c_str(),label.c_str());
             });
             if (it!=pins.end()) *it={label,point};
             else if (pins.size()<maxTravelPins) pins.push_back({label,point});
             else return false;
+            if (!ui.remoteMap) ui.travelPins=pins;
             renderer->ui.cached.clear();
         } else if (key == "SPAWN" && ui.spawnCapable) {
             Vec homePoint;
             if (!(data >> homePoint) || !(fabs(homePoint.length()-planet.radius)<planet.altitudeLimit())) return false;
-            ui.setHome(homePoint,true);
+            localSpawn=homePoint;
+            if (!ui.remoteMap) ui.setHome(homePoint,true);
         } else if (key == "ENV") {
             if (!(data >> planet.hour >> planet.dayMinutes >> planet.weather) ||
                 !(planet.hour >= 0 && planet.hour < 24 && planet.dayMinutes >= 0 &&
@@ -1191,7 +1225,7 @@ class Game {
             clearRegion();
             view = {};
             landmarks.clear();
-            ui.travelPins.clear();
+            resetMap();
             ui.settlements.clear();
             survey.clear();
             carEntry={};
@@ -1289,11 +1323,12 @@ class Game {
             cameraBuild=styleCapable && bool(data>>capability) && capability=="CAMERA";
             ui.teleportPolicy=cameraBuild && bool(data>>capability) && capability=="TPPOLICY";
             ui.canClearScenery=ui.teleportPolicy && bool(data>>capability) && capability=="CLEAR";
+            atlasCapable=ui.canClearScenery && !legacyHello && bool(data>>capability) && capability=="ATLAS";
             if (planet.basin && !(planet.ocean && planet.continents && planet.climate)) return false;
             ui.gridSnap = ui.canSnap && preferSnap;
             planet.foliageRules.clear();
             bearing.reset();
-            ui.travelPins.clear();
+            resetMap();
             if (!ui.canFurnish)
                 for (auto& item : ui.hands)
                     if (item > 6)
@@ -1699,7 +1734,13 @@ class Game {
             renderer->reset(planet, view.body, blocks);
             checkFloor = true;
             ui.hasModel = !renderer->model.empty();
-            ui.setHome(view.body.foot,false);
+            if (!planet.bodyIndex) {
+                mapHome=planet;
+                mapHome.terrain.reset();
+                mapHome.foliageRules.clear();
+            }
+            entryPoint=view.body.foot;
+            restoreLocalMap();
             wildlife={};
             view.wildlife=&wildlife;
             if (ui.voiceAvailable) net->sendLine("VOICE ON");
@@ -1712,6 +1753,11 @@ class Game {
                 net->sendLine("FLASH", int(ui.flash));
             shareOutfit();
             updateCamera(1.);
+            ui.welcomeControls=(!testing || atlasProbe) && firstVisit();
+            if (ui.welcomeControls) {
+                ui.draftControls=vrOptions;
+                vrArmed=false;
+            }
             play();
             if (!planet.avatars) playerVisibilityNotice();
             lastServer = ui.address;
@@ -1864,6 +1910,7 @@ class Game {
                 return;
             }
             if (!receive(line)) {
+                if (atlasProbe) throw std::runtime_error("Invalid test reply: "+line.substr(0,96));
                 menu("Incompatible server response.");
                 return;
             }
@@ -1979,7 +2026,7 @@ class Game {
         view.seconds = now() - epoch;
         view.self.clock = view.seconds;
         if(skew) flyCamera(dt);
-        pad=gamepad.poll(!skew && !testing && boatId && ui.page==Page::Play && !ui.chatting && !ui.menu() &&
+        pad=gamepad.poll(!ui.welcomeControls && !skew && !testing && boatId && ui.page==Page::Play && !ui.chatting && !ui.menu() &&
                           !carEntry.active(view.seconds) && GetForegroundWindow()==win.hwnd);
         if (presenting && boatId) {
             pad.lookX=pad.lookY=0.;
@@ -2261,22 +2308,21 @@ class Game {
     void draw(const fs::path* scenePhoto=nullptr) {
         ui.slewing=skew.has_value();
         ui.canLand=landingPoint().has_value();
+        if (!ui.mapOpen() && (watchedMap>=0 || ui.remoteMap)) stopMap();
         if (ui.mapOpen()) {
             if (ui.floatingMap && now()>=mapMarkerAt) {
                 mapMarkerAt=now()+.20;
                 updateMapMarker();
             }
-            ui.solarMinute = int(hourAt(planet,view.seconds)*60) % 1440;
-            ui.climate=cameraPlanet().lunar ? 1 : cameraPlanet().weather;
-            const auto& focus=cameraPlanet();
-            ui.mapAirless=focus.lunar;
-            ui.remoteMap=visiting.has_value();
-            ui.mapTitle=focus.bodyIndex ? systemSpec(focus).bodies[focus.bodyIndex].name(focus.bodyIndex) : ui.worldName;
-            ui.localWeather=visiting ? cartography::radar::at(focus,{},unit(skew->eye)*focus.radius,view.seconds).band :
-                cartography::radar::at(planet,view.fronts,skew ? unit(skew->eye)*focus.radius : view.body.foot,view.seconds).band;
+            const auto& focus=selectedPlanet();
+            ui.solarMinute=int(hourAt(focus,view.seconds)*60) % 1440;
+            ui.climate=focus.lunar ? 1 : focus.weather;
+            const Vec here=ui.mapShowSelf && skew ? unit(skew->eye)*focus.radius : view.body.foot;
+            ui.localWeather=ui.remoteMap ? cartography::radar::at(focus,{},here,view.seconds).band :
+                cartography::radar::at(planet,view.fronts,here,view.seconds).band;
             if (ui.radar) {
                 ui.weatherSecond=view.seconds;
-                ui.radarFronts=visiting || planet.lunar ? Forecasts{} : view.fronts;
+                ui.radarFronts=ui.remoteMap || planet.lunar ? Forecasts{} : view.fronts;
             }
         }
         if (ui.environment() && !pendingEnvironment) {
@@ -2445,14 +2491,7 @@ class Game {
             shown.wildlife=nullptr;
             shown.flashes.clear();
             shown.self={};
-            if(ui.mapOpen()) {
-                UiState mapUI=ui;
-                mapUI.travelPins.clear();
-                mapUI.settlements.clear();
-                mapUI.sharedSpawn=false;
-                mapUI.travelCapable=false;
-                renderer->draw(shown,emptySurface,win.w,win.h,mapUI,scenePhoto);
-            } else renderer->draw(shown,emptySurface,win.w,win.h,ui,scenePhoto);
+            renderer->draw(shown,emptySurface,win.w,win.h,ui,scenePhoto);
         } else {
             weatherCamera(shown);
             renderer->draw(shown,blocks,win.w,win.h,ui,scenePhoto);
@@ -3099,8 +3138,13 @@ class Game {
         syncCursor();
         pointer(ui.mx,ui.my);
     }
+#include "atlas.inl"
     double mapMarkerAt=0.;
     void updateMapMarker() {
+        if (!ui.mapShowSelf) {
+            ui.playerX=ui.playerY=.5;
+            return;
+        }
         const Vec n=skew ? unit(skew->eye) : view.body.axes.y;
         ui.playerX=.5+atan2(n.z,n.x)/6.283185307179586;
         ui.playerY=acos(std::clamp(n.y,-1.,1.))/3.141592653589793;
@@ -3112,6 +3156,7 @@ class Game {
         panMap(ui,win.w,win.h,0,0);
     }
     void closeMap() {
+        stopMap();
         ui.targetMap=ui.panning=ui.mapDragged=false;
         if (ui.page==Page::Map) play();
         ui.floatingMap=false;
@@ -3129,23 +3174,33 @@ class Game {
             ui.hover=hitButton(win.w,win.h,ui.mx,ui.my,ui);
         }
         if (page==Page::Map) {
-            renderer->ui.prepareMap(cameraPlanet());
-            if (net && !visiting) net->sendLine("SURVEY");
-            // Show the whole planet when there are shared destinations.
-            ui.mapZoom=(skew || !ui.travelPins.empty() || (ui.sharedSpawn && ui.travelCapable))
-                ? 1. : std::clamp(planet.radius / 3400., 2., 128.);
-            centerMap();
+            openMap();
+            ui.hover=hitButton(win.w,win.h,ui.mx,ui.my,ui);
         }
     }
     void mapButton(int id) {
         if (id==MapClose) return closeMap();
+        if (id==MapSelector || id==MapDismiss) {
+            ui.targetMap=false;
+            ui.mapMenu=id==MapSelector && !ui.mapMenu;
+            return;
+        }
+        if (id>=MapBodyRow && id<MapBodyRow+mapBodyCount) {
+            int slot=id-MapBodyRow;
+            if (atlasCapable && ui.mapMenu && !ui.mapBodies[slot].empty() && slot!=ui.mapBody)
+                selectMap(slot);
+            ui.mapMenu=false;
+            return;
+        }
         if (id==Teleport && ui.targetMap && ui.canTeleport && net) {
             if (ui.page==Page::Edit) saveEdit();
-            landCamera(ui.targetX,ui.targetY);
+            if (ui.remoteMap) net->sendLine("ORBIT",selectedPlanet().systemSeed,ui.mapBody,ui.targetX,ui.targetY);
+            else net->sendLine("TELEPORT",ui.targetX,ui.targetY);
             return closeMap();
         }
         if (id==MapView) {
             ui.targetMap=false;
+            pressedDestination=mapDestination();
             ui.mapDownX=ui.mx;
             ui.mapDownY=ui.my;
             ui.mapDragged=false;
@@ -3583,8 +3638,12 @@ class Game {
             ui.naming = ui.selectAll = true;
     }
     void button(int id) {
+        if (ui.welcomeControls) {
+            if (id==WelcomeContinue) dismissControls();
+            return;
+        }
         if (id==OpenSettings) return openSettings();
-        if (ui.mapTarget() && (id==MapClose || id==Teleport || id==MapView || id==Radar))
+        if (ui.mapTarget() && isMapButton(id))
             return mapButton(id);
         if (ui.page==Page::Settings || (ui.floatingSettings && ui.space.target==Pane::Settings && !isAction(id)))
             return settingsButton(id);
@@ -3949,8 +4008,8 @@ class Game {
                               L"/dance   /cheer   /bounce   Move to stop\n"
                               L"/disconnect   Leave world      /quit   Exit Skybox");
                 if (ui.canUsePins()) {
-                    chatLine(L"",L"/tp <name>   Travel to a map marker or use /tp Spawn");
-                    chatLine(L"",L"/set tp <name>   Create or move a public marker here   (admin)",true);
+                    chatLine(L"",L"/tp <name>   Visit a player, shared marker or Spawn");
+                    chatLine(L"",L"/set tp <name>   Create a uniquely named public marker   (admin)",true);
                 } else if (ui.teleportPolicy)
                     chatLine(L"",L"Only admins can teleport on this server.");
                 if (ui.canTeleport && !landmarks.empty()) {
@@ -3994,6 +4053,7 @@ class Game {
         }
     }
     void keyDown(int key) {
+        if (ui.welcomeControls) return;
         if (slewing() && key!=VK_F11) {
             if (ui.logical(key)=='Y') toggleSkew();
             else if (key==VK_ESCAPE) panel(Page::Paused);
@@ -4152,7 +4212,8 @@ class Game {
             return;
         }
         if (ui.page == Page::Map) {
-            if (key == VK_ESCAPE || key == 'M') play();
+            if (key==VK_ESCAPE && ui.mapMenu) ui.mapMenu=false;
+            else if (key==VK_ESCAPE || key=='M') closeMap();
             return;
         }
         if (ui.page == Page::Settings) {
@@ -4318,6 +4379,18 @@ class Game {
         if (!testing && GetCapture() != win.hwnd) SetCapture(win.hwnd);
     }
     LRESULT dispatch(UINT msg, WPARAM wp, LPARAM lp) {
+        if (ui.welcomeControls) {
+            // Keep the simulation and network running, but never start a
+            // movement, chat, inventory or world action behind the guide.
+            if (msg==WM_KEYDOWN || msg==WM_KEYUP || msg==WM_CHAR || msg==WM_INPUT) return 0;
+            if (msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) {
+                if (msg==WM_MOUSEMOVE || msg==WM_LBUTTONDOWN) {
+                    pointer(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
+                    if (msg==WM_LBUTTONDOWN) button(ui.hover);
+                }
+                return 0;
+            }
+        }
         if (slewing() && msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST) {
             if (msg==WM_LBUTTONDOWN) if(auto hit=landingPoint())
                 landCamera(.5+atan2(hit->z,hit->x)/6.283185307179586,
@@ -4441,12 +4514,13 @@ class Game {
                 return 0;
             }
             if (ui.mapTarget()) {
+                if (ui.mapMenu) return 0;
                 ui.targetMap = false;
                 // Zooming out clamps the latitude at the poles. Recover the
                 // player's latitude on the way back in unless they panned away.
                 const double margin=.5/ui.mapZoom;
                 if (ui.mapY==std::clamp(ui.playerY,margin,1.-margin)) ui.mapY=ui.playerY;
-                ui.mapZoom = std::clamp(ui.mapZoom*std::pow(1.5,GET_WHEEL_DELTA_WPARAM(wp)/double(WHEEL_DELTA)),1.,cameraPlanet().largeWorld() ? 32768. : 256.);
+                ui.mapZoom = std::clamp(ui.mapZoom*std::pow(1.5,GET_WHEEL_DELTA_WPARAM(wp)/double(WHEEL_DELTA)),1.,selectedPlanet().largeWorld() ? 32768. : 256.);
                 panMap(ui, win.w, win.h, 0, 0);
                 return 0;
             }
@@ -4569,16 +4643,7 @@ class Game {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (ui.mapTarget() && ui.panning && !ui.mapDragged) {
                 pointer(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
-                if (!ui.mapDragged && ui.hover==MapView) {
-                    const int pin=!visiting && ui.travelCapable ? travelPinAt(ui,win.w,win.h,ui.mx,ui.my) : -2;
-                    if (pin!=-2 && net &&
-                        pin==travelPinAt(ui,win.w,win.h,ui.mapDownX,ui.mapDownY)) {
-                        if (ui.page==Page::Edit) saveEdit();
-                        net->sendLine("TP",pin<0 ? "Spawn" : ui.travelPins.at(pin).name);
-                        closeMap();
-                    } else if (pin==-2 && ui.canTeleport)
-                        chooseMapSpot(ui,win.w,win.h);
-                }
+                if (!ui.mapDragged && ui.hover==MapView) releaseMapDestination();
             }
             if (ui.drag > 0) {
                 pointer(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
@@ -4779,6 +4844,7 @@ class Game {
         button(ApplySettings);
         if (ui.groundDensity!=250 || ui.treeVisibility!=250)
             throw std::runtime_error("Graphics defaults did not apply");
+        atlasProbe=fs::exists(folder/"atlas.probe");
         ui.address = "127.0.0.1:" + std::to_string(port);
         connect(true);
         auto waitFor = [&](auto condition,double timeout=8.) {
@@ -4798,7 +4864,7 @@ class Game {
             });
         };
         waitFor(localModelsReady,20.);
-        if (!fs::exists(folder/"tour.probe") && !fs::exists(folder/"landscape.probe") && !fs::exists(folder/"biomes.probe")) {
+        if (!atlasProbe && !fs::exists(folder/"tour.probe") && !fs::exists(folder/"landscape.probe") && !fs::exists(folder/"biomes.probe")) {
             fullCatalogProbe=true;
             waitFor([&]() { return previewsReady && assets[tv].ready && assets[litTable].ready &&
                 std::all_of(assets.begin()+tv,assets.end(),[](const auto& a){return !a.bytes || a.ready;}); },20.);
@@ -4834,6 +4900,7 @@ class Game {
             dispatch(WM_LBUTTONDOWN, 0, xy);
             dispatch(WM_LBUTTONUP, 0, xy);
         };
+#include "atlas-probe.inl"
 #include "biome-probe.inl"
 #include "landscape-probe.inl"
 #include "tour-probe.inl"
@@ -5924,6 +5991,8 @@ class Game {
         if (!ui.buildMode()) throw std::runtime_error("Map hid build tools");
         keyDown(VK_TAB);
         keyDown('M');
+        // The system map starts at globe scale. Zoom in to request detail.
+        if (ui.mapZoom<=1.75) dispatch(WM_MOUSEWHEEL,MAKEWPARAM(0,3*WHEEL_DELTA),0);
         waitFor([&]() {
             frame();
             return !renderer->ui.atlas.pixels.empty() && !renderer->ui.detail.pixels.empty();

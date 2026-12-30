@@ -102,16 +102,15 @@ def check(folder, port):
         travel(guest,"spawn","Spawn",position(home))
         admin.send("GO Cove")
         changed=position(admin.read("ARRIVE"))
-        admin.send("SETTP DESERT Lookout")
-        moved=admin.read("TPPIN")
-        assert moved==guest.read("TPPIN") and moved[4:]==["DESERT","Lookout"]
-        assert math.dist(position(moved),changed)<.05 and math.dist(changed,origin)>5
-        admin.read("NOTE")
+        assert math.dist(changed,origin)>5
+        assert note(admin, "SETTP DESERT Lookout") == "Name is taken."
+        guest.send("PING")
+        guest.read("PONG")  # Duplicate did not broadcast a move.
         with contextlib.closing(Client(port,"Late")) as late:
             watch(late)
-            assert late.read("SPAWN")==home and late.read("TPPIN")==moved
+            assert late.read("SPAWN")==home and late.read("TPPIN")==first
             late.read("PONG")
-        print("PASS: public pin and spawn, command isolation, admin validation, live move and late join")
+        print("PASS: public pin and spawn, command isolation, admin validation, duplicate and late join")
         policy(admin, guest, False, change=True)
         assert "allow_teleport: false" in config.read_text().splitlines()
         restricted(guest)
@@ -119,7 +118,7 @@ def check(folder, port):
         # Administrators retain both public and unrestricted routes.
         travel(admin, "Spawn", "Spawn", position(home))
         time.sleep(.55)
-        travel(admin, "Desert Lookout", "DESERT Lookout", position(moved))
+        travel(admin, "Desert Lookout", "Desert Lookout", position(first))
         time.sleep(.55)
         admin.send("GO Meadow")
         assert math.dist(position(admin.read("ARRIVE")), origin) < .05
@@ -141,9 +140,9 @@ def check(folder, port):
         assert "allow_teleport: true" in config.read_text().splitlines()
         assert note(guest, "SAVE Guest") == "Administrator access required."
         watch(guest)
-        assert guest.read("SPAWN")==home and guest.read("TPPIN")==moved
+        assert guest.read("SPAWN")==home and guest.read("TPPIN")==first
         guest.read("PONG")
-        travel(guest,"Desert Lookout","DESERT Lookout",position(moved))
+        travel(guest,"Desert Lookout","Desert Lookout",position(first))
         time.sleep(.55)
         guest.send("GO Meadow")
         assert math.dist(position(guest.read("ARRIVE")), origin) < .05

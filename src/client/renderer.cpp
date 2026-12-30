@@ -2461,7 +2461,7 @@ void Renderer::draw(const View& v, const Blocks& blocks, int w, int h, const UiS
                                          !state.speech.empty() || !ui.bubbles.empty());
     if (state.page == Page::Play && planet.avatars && (desktopTags || !state.speaking.empty()))
     {
-        ui.drawTags(w, h, projected, lensEye, v.lens, v.visitors, thirdPerson ? &v.self : nullptr,
+        ui.drawTags(w, h, projected, lensEye, v.lens, planet.cameraFar(), v.visitors, thirdPerson ? &v.self : nullptr,
                     state, tags);
     }
     ui.draw(mirrorW, mirrorH, state, blocks);
